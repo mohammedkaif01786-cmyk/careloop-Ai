@@ -1,0 +1,69 @@
+"""Application settings loaded from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import List
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT_ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
+
+
+class Settings(BaseSettings):
+    """Typed runtime configuration for CareLoop AI."""
+
+    model_config = SettingsConfigDict(
+        env_file=(ROOT_ENV_FILE, ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: str = Field(default="development")
+    app_host: str = Field(default="127.0.0.1")
+    app_port: int = Field(default=8000)
+    cors_origins: str = Field(default="http://localhost:5173,http://127.0.0.1:5173")
+
+    database_url: str = Field(default="")
+    db_sslmode: str = Field(default="require")
+
+    supabase_url: str = Field(default="")
+    supabase_anon_key: str = Field(default="")
+    supabase_jwks_url: str = Field(default="")
+    supabase_jwt_secret: str = Field(default="")
+
+    gemini_api_key: str = Field(default="")
+    gemini_model: str = Field(default="gemini-2.5-flash")
+
+    @property
+    def cors_origin_list(self) -> List[str]:
+        """Return non-empty trimmed CORS origins."""
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def effective_jwks_url(self) -> str:
+        """Return explicit JWKS URL or derive it from SUPABASE_URL."""
+        if self.supabase_jwks_url.strip():
+            return self.supabase_jwks_url.strip()
+        base = self.supabase_url.strip().rstrip("/")
+        if base and "YOUR_PROJECT_REF" not in base:
+            return f"{base}/auth/v1/.well-known/jwks.json"
+        return ""
+
+    @property
+    def is_db_configured(self) -> bool:
+        """True when a real DATABASE_URL (not placeholder) is configured."""
+        url = self.database_url.strip()
+        placeholders = ("YOUR_PASSWORD", "YOUR-PASSWORD", "YOUR_PROJECT_REF")
+        return bool(url) and not any(token in url for token in placeholders)
+
+    @property
+    def is_gemini_configured(self) -> bool:
+        """True when a real GEMINI_API_KEY (not placeholder) is configured."""
+        return bool(self.gemini_api_key) and "YOUR_GEMINI_API_KEY" not in self.gemini_api_key
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()

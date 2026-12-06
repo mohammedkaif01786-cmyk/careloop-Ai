@@ -1,0 +1,9 @@
+[project]
+name = "careloop-ai-backend"
+version = "0.1.0"
+description = "CareLoop AI FastAPI backend: Verified Action Engine, Recovery Ledger, Clinical Safety & Staff Handoff"
+requires-python = ">=3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

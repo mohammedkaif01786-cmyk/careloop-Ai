@@ -1,0 +1,622 @@
+"""Consent management and verified synthetic patient registration services."""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Optional
+from uuid import uuid4
+
+import psycopg
+from fastapi import HTTPException, status
+
+from app.core.database import get_db_connection
+from app.core.security import (
+    canonical_request_hash,
+    generate_confirmation_token,
+    hash_token,
+    verify_token_hash,
+)
+from app.schemas.patients import (
+    NormalizedPatientSummary,
+    PatientRegisterConfirmRequest,
+    PatientRegisterConfirmResponse,
+    PatientRegisterProposeRequest,
+    PatientRegisterProposeResponse,
+)
+from app.schemas.sessions import ConsentActionRequest, ConsentActionResponse
+from app.services.recovery_ledger import append_ledger_event, record_audit_event
+
+NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z\s\-'.]{1,118}$")
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+E164_PATTERN = re.compile(r"^\+[1-9]\d{9,14}$")
+CONFIRMATION_TTL_MINUTES = 15
+
+
+def normalize_full_name(raw_name: str) -> str:
+    """Normalize whitespace and validate synthetic patient full name."""
+    cleaned = " ".join(raw_name.strip().split())
+    if not NAME_PATTERN.match(cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error": "invalid_full_name",
+                "message": "Full name must contain 2-120 alphabetic characters (spaces, hyphens, apostrophes allowed).",
+            },
+        )
+    return cleaned
+
+
+def validate_dob(dob_val: date) -> date:
+    """Reject future or implausible dates of birth."""
+    today = datetime.now(timezone.utc).date()
+    if dob_val > today or dob_val < date(1900, 1, 1):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error": "invalid_dob",
+                "message": "Date of birth must be between 1900-01-01 and today.",
+            },
+        )
+    return dob_val
+
+
+def normalize_synthetic_phone(raw_phone: str) -> str:
+    """Normalize phone into E.164 format and validate digits."""
+    stripped = re.sub(r"[\s\-().]", "", raw_phone.strip())
+    if not stripped.startswith("+"):
+        if re.fullmatch(r"\d{10}", stripped):
+            # Default 10-digit synthetic test numbers to +1 if US 555 test range, else +91
+            prefix = "+1" if stripped.startswith("555") else "+91"
+            stripped = f"{prefix}{stripped}"
+        else:
+            stripped = f"+{stripped}"
+    if not E164_PATTERN.match(stripped):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error": "invalid_phone",
+                "message": "Phone must be a valid E.164 or 10-digit synthetic contact number.",
+            },
+        )
+    return stripped
+
+
+def normalize_email(raw_email: Optional[str]) -> Optional[str]:
+    """Validate optional email address."""
+    if raw_email is None or not raw_email.strip():
+        return None
+    cleaned = raw_email.strip().lower()
+    if not EMAIL_PATTERN.match(cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": "invalid_email", "message": "Email address format is invalid."},
+        )
+    return cleaned
+
+
+def record_patient_consent(
+    session: Dict[str, Any],
+    req: ConsentActionRequest,
+) -> ConsentActionResponse:
+    """Persist explicit consent grant, decline, or withdrawal for an authorized session."""
+    if session.get("is_locked_clinical"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    if req.action == "grant":
+        new_consent_status = "granted"
+        granted_at = now_utc
+        new_fsm = "IDENTIFYING" if not session.get("patient_id") else "SLOT_SELECTION"
+        msg = "Explicit consent recorded. You may proceed with synthetic registration or booking."
+        event_type = "consent_granted"
+    else:
+        new_consent_status = "declined"
+        granted_at = None
+        new_fsm = "CONSENT"
+        msg = (
+            "Consent declined or withdrawn. No demographic registration or booking will proceed."
+        )
+        event_type = "consent_withdrawn" if req.action == "withdraw" else "consent_declined"
+
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE conversation_sessions
+                SET consent_status = %s,
+                    consent_granted_at = %s,
+                    fsm_state = %s,
+                    pending_action = CASE WHEN %s = 'declined' THEN NULL ELSE pending_action END,
+                    collected_slots = jsonb_set(
+                        coalesce(collected_slots, '{}'::jsonb),
+                        '{consent_version}',
+                        to_jsonb(%s::text),
+                        true
+                    ),
+                    updated_at = now()
+                WHERE id = %s
+                """,
+                (
+                    new_consent_status,
+                    granted_at,
+                    new_fsm,
+                    new_consent_status,
+                    req.consent_version,
+                    str(session["id"]),
+                ),
+            )
+            if new_consent_status == "declined":
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = 'rejected',
+                        rejection_reason = %s
+                    WHERE session_id = %s
+                      AND status = 'awaiting_confirmation'
+                    """,
+                    (event_type, str(session["id"])),
+                )
+
+        append_ledger_event(
+            conn,
+            session_id=session["id"],
+            event_type=event_type,
+            input_channel="system",
+            redacted_summary=f"Consent action '{req.action}' recorded (version={req.consent_version}).",
+        )
+        record_audit_event(
+            conn,
+            actor_type="patient_session",
+            actor_id=str(session["id"]),
+            entity_type="conversation_session",
+            entity_id=str(session["id"]),
+            action=event_type,
+            metadata={"consent_version": req.consent_version},
+        )
+        conn.commit()
+
+    return ConsentActionResponse(
+        session_id=session["id"],
+        consent_status=new_consent_status,
+        consent_granted_at=granted_at,
+        fsm_state=new_fsm,
+        message=msg,
+    )
+
+
+def propose_patient_registration(
+    session: Dict[str, Any],
+    req: PatientRegisterProposeRequest,
+) -> PatientRegisterProposeResponse:
+    """Validate synthetic patient registration details and issue single-use confirmation token."""
+    if session.get("is_locked_clinical"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
+        )
+    if session.get("consent_status") != "granted":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "consent_required",
+                "message": "Explicit patient consent must be granted before registration.",
+            },
+        )
+
+    full_name = normalize_full_name(req.full_name)
+    dob = validate_dob(req.dob)
+    phone_e164 = normalize_synthetic_phone(req.phone)
+    email = normalize_email(req.email)
+
+    operation_id = uuid4()
+    conf_token = generate_confirmation_token()
+    conf_hash = hash_token(conf_token)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=CONFIRMATION_TTL_MINUTES)
+
+    normalized_payload = {
+        "full_name": full_name,
+        "full_name_normalized": full_name.lower(),
+        "dob": dob.isoformat(),
+        "phone_e164": phone_e164,
+        "email": email,
+        "preferred_channel": req.preferred_channel,
+        "consent_version": (session.get("collected_slots") or {}).get("consent_version", "synthetic-v1"),
+        "is_synthetic": True,
+        "expires_at": expires_at.isoformat(),
+    }
+
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            # Supersede any prior unconfirmed registration proposals for this session
+            cur.execute(
+                """
+                UPDATE verified_actions
+                SET status = 'rejected', rejection_reason = 'superseded'
+                WHERE session_id = %s
+                  AND action_type = 'register_patient'
+                  AND status = 'awaiting_confirmation'
+                """,
+                (str(session["id"]),),
+            )
+            cur.execute(
+                """
+                INSERT INTO verified_actions (
+                    operation_id, session_id, action_type, proposed_payload,
+                    normalized_payload, status, confirmation_token_hash
+                )
+                VALUES (%s, %s, 'register_patient', %s::jsonb, %s::jsonb, 'awaiting_confirmation', %s)
+                """,
+                (
+                    str(operation_id),
+                    str(session["id"]),
+                    json.dumps(req.model_dump(mode="json")),
+                    json.dumps(normalized_payload),
+                    conf_hash,
+                ),
+            )
+            pending_summary = {
+                "operation_id": str(operation_id),
+                "action_type": "register_patient",
+                "expires_at": expires_at.isoformat(),
+            }
+            cur.execute(
+                """
+                UPDATE conversation_sessions
+                SET fsm_state = 'CONFIRMING_REGISTRATION',
+                    pending_action = %s::jsonb,
+                    updated_at = now()
+                WHERE id = %s
+                """,
+                (json.dumps(pending_summary), str(session["id"])),
+            )
+
+        append_ledger_event(
+            conn,
+            session_id=session["id"],
+            event_type="registration_proposed",
+            input_channel=req.preferred_channel,
+            redacted_summary="Synthetic registration validated; awaiting explicit confirmation.",
+        )
+        conn.commit()
+
+    summary = NormalizedPatientSummary(
+        full_name=full_name,
+        dob=dob,
+        phone_e164=phone_e164,
+        email=email,
+        preferred_channel=req.preferred_channel,
+        is_synthetic=True,
+    )
+    return PatientRegisterProposeResponse(
+        operation_id=operation_id,
+        status="awaiting_confirmation",
+        confirmation_token=conf_token,
+        expires_at=expires_at,
+        patient_summary=summary,
+        confirmation_prompt=(
+            f"Please confirm synthetic registration for {full_name} "
+            f"(DOB {dob.isoformat()}, contact {phone_e164})."
+        ),
+    )
+
+
+def confirm_patient_registration(
+    session: Dict[str, Any],
+    req: PatientRegisterConfirmRequest,
+    idempotency_key: str,
+) -> PatientRegisterConfirmResponse:
+    """Confirm or reject a pending synthetic patient registration atomically."""
+    if not idempotency_key or len(idempotency_key.strip()) < 8:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error": "missing_idempotency_key", "message": "Idempotency-Key header is required."},
+        )
+
+    scoped_idem_key = f"reg:{session['id']}:{idempotency_key.strip()}"
+    req_hash = canonical_request_hash(
+        {
+            "endpoint": "patients/register/confirm",
+            "session_id": str(session["id"]),
+            "confirmation_token": req.confirmation_token,
+            "decision": req.decision,
+        }
+    )
+
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            # 1. Check session-bound idempotency cache
+            cur.execute(
+                """
+                SELECT request_hash, response_status, response_body
+                FROM idempotency_keys
+                WHERE key = %s AND expires_at > now()
+                """,
+                (scoped_idem_key,),
+            )
+            cached = cur.fetchone()
+            if cached is not None:
+                if cached["request_hash"] != req_hash:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "error": "idempotency_payload_mismatch",
+                            "message": "Idempotency-Key was already used with a different payload.",
+                        },
+                    )
+                return PatientRegisterConfirmResponse(**cached["response_body"])
+
+            # 2. Re-verify session consent & clinical lock inside transaction
+            cur.execute(
+                """
+                SELECT id, patient_id, consent_status, consent_granted_at, is_locked_clinical
+                FROM conversation_sessions
+                WHERE id = %s
+                FOR UPDATE
+                """,
+                (str(session["id"]),),
+            )
+            fresh_sess = cur.fetchone()
+            if fresh_sess is None or fresh_sess["is_locked_clinical"]:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
+                )
+            if fresh_sess["consent_status"] != "granted":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"error": "consent_required", "message": "Active patient consent is required."},
+                )
+
+            # 3. Validate confirmation token for this session
+            conf_hash = hash_token(req.confirmation_token)
+            cur.execute(
+                """
+                SELECT id, operation_id, normalized_payload, status, confirmation_token_hash
+                FROM verified_actions
+                WHERE session_id = %s
+                  AND action_type = 'register_patient'
+                  AND confirmation_token_hash = %s
+                FOR UPDATE
+                """,
+                (str(session["id"]), conf_hash),
+            )
+            action = cur.fetchone()
+            if action is None or not verify_token_hash(req.confirmation_token, action["confirmation_token_hash"]):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={"error": "invalid_confirmation_token", "message": "Invalid registration confirmation token."},
+                )
+
+            if action["status"] != "awaiting_confirmation":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "error": "confirmation_token_already_consumed",
+                        "message": f"Registration proposal is already in '{action['status']}' state.",
+                    },
+                )
+
+            payload = action["normalized_payload"]
+            expires_at = datetime.fromisoformat(payload["expires_at"])
+            if expires_at <= datetime.now(timezone.utc):
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = 'rejected', rejection_reason = 'confirmation_expired'
+                    WHERE id = %s
+                    """,
+                    (str(action["id"]),),
+                )
+                conn.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_410_GONE,
+                    detail={"error": "confirmation_expired", "message": "Registration confirmation token expired."},
+                )
+
+            if req.decision == "reject":
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = 'rejected', rejection_reason = 'patient_declined', idempotency_key = %s
+                    WHERE id = %s
+                    """,
+                    (scoped_idem_key, str(action["id"])),
+                )
+                cur.execute(
+                    """
+                    UPDATE conversation_sessions
+                    SET fsm_state = 'REGISTERING', pending_action = NULL, updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (str(session["id"]),),
+                )
+                resp_obj = PatientRegisterConfirmResponse(
+                    operation_id=action["operation_id"],
+                    status="rejected",
+                    consent_given=True,
+                    is_synthetic=True,
+                    message="Registration cancelled before saving. You may submit updated details.",
+                )
+                cur.execute(
+                    """
+                    INSERT INTO idempotency_keys (key, endpoint, request_hash, operation_id, response_status, response_body, expires_at)
+                    VALUES (%s, %s, %s, %s, 200, %s::jsonb, now() + interval '24 hours')
+                    """,
+                    (
+                        scoped_idem_key,
+                        "patients/register/confirm",
+                        req_hash,
+                        str(action["operation_id"]),
+                        json.dumps(resp_obj.model_dump(mode="json")),
+                    ),
+                )
+                append_ledger_event(
+                    conn,
+                    session_id=session["id"],
+                    event_type="registration_rejected",
+                    redacted_summary="Patient declined registration confirmation; zero records created.",
+                )
+                conn.commit()
+                return resp_obj
+
+            # 4. Anti-enumeration duplicate protection + synthetic insert
+            cur.execute(
+                """
+                SELECT id, mrn
+                FROM patients
+                WHERE full_name_normalized = %s AND dob = %s AND phone_e164 = %s
+                """,
+                (payload["full_name_normalized"], payload["dob"], payload["phone_e164"]),
+            )
+            existing_patient = cur.fetchone()
+
+            if existing_patient is not None:
+                # Only allow if THIS SAME authenticated session already owns/linked this patient record
+                if fresh_sess["patient_id"] == existing_patient["id"]:
+                    patient_id = existing_patient["id"]
+                    mrn = existing_patient["mrn"]
+                else:
+                    # Security invariant: prevent duplicate record AND never disclose existing patient details
+                    cur.execute(
+                        """
+                        UPDATE verified_actions
+                        SET status = 'rejected', rejection_reason = 'duplicate_identity_protected'
+                        WHERE id = %s
+                        """,
+                        (str(action["id"]),),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE conversation_sessions
+                        SET pending_action = NULL, updated_at = now()
+                        WHERE id = %s
+                        """,
+                        (str(session["id"]),),
+                    )
+                    record_audit_event(
+                        conn,
+                        actor_type="patient_session",
+                        actor_id=str(session["id"]),
+                        entity_type="verified_action",
+                        entity_id=str(action["operation_id"]),
+                        action="duplicate_registration_blocked",
+                        metadata={"reason": "matching_identity_not_exposed"},
+                    )
+                    conn.commit()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "error": "duplicate_identity_protected",
+                            "message": (
+                                "A matching patient profile already exists. For your privacy, "
+                                "existing records cannot be accessed without staff verification."
+                            ),
+                        },
+                    )
+            else:
+                mrn = f"SYN-{secrets.token_hex(4).upper()}"
+                consent_ts = fresh_sess["consent_granted_at"] or datetime.now(timezone.utc)
+                try:
+                    cur.execute(
+                        """
+                        INSERT INTO patients (
+                            mrn, full_name, full_name_normalized, dob, phone_e164, email,
+                            preferred_channel, consent_given, consent_timestamp, consent_version, is_synthetic
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, true, %s, %s, true)
+                        RETURNING id, mrn
+                        """,
+                        (
+                            mrn,
+                            payload["full_name"],
+                            payload["full_name_normalized"],
+                            payload["dob"],
+                            payload["phone_e164"],
+                            payload.get("email"),
+                            payload["preferred_channel"],
+                            consent_ts,
+                            payload.get("consent_version", "synthetic-v1"),
+                        ),
+                    )
+                    inserted = cur.fetchone()
+                    patient_id = inserted["id"]
+                    mrn = inserted["mrn"]
+                except psycopg.errors.UniqueViolation as exc:
+                    conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "error": "duplicate_identity_protected",
+                            "message": "A matching patient profile already exists; please verify with staff.",
+                        },
+                    ) from exc
+
+            cur.execute(
+                """
+                UPDATE conversation_sessions
+                SET patient_id = %s,
+                    fsm_state = 'SLOT_SELECTION',
+                    pending_action = NULL,
+                    updated_at = now()
+                WHERE id = %s
+                """,
+                (str(patient_id), str(session["id"])),
+            )
+            cur.execute(
+                """
+                UPDATE verified_actions
+                SET status = 'verified',
+                    idempotency_key = %s,
+                    executed_at = now(),
+                    post_commit_verified_at = now()
+                WHERE id = %s
+                """,
+                (scoped_idem_key, str(action["id"])),
+            )
+
+            resp_obj = PatientRegisterConfirmResponse(
+                operation_id=action["operation_id"],
+                status="verified",
+                patient_id=patient_id,
+                mrn=mrn,
+                consent_given=True,
+                is_synthetic=True,
+                message=f"Synthetic patient profile verified and registered (MRN {mrn}).",
+            )
+            cur.execute(
+                """
+                INSERT INTO idempotency_keys (key, endpoint, request_hash, operation_id, response_status, response_body, expires_at)
+                VALUES (%s, %s, %s, %s, 200, %s::jsonb, now() + interval '24 hours')
+                """,
+                (
+                    scoped_idem_key,
+                    "patients/register/confirm",
+                    req_hash,
+                    str(action["operation_id"]),
+                    json.dumps(resp_obj.model_dump(mode="json")),
+                ),
+            )
+            append_ledger_event(
+                conn,
+                session_id=session["id"],
+                event_type="registration_verified",
+                input_channel=payload["preferred_channel"],
+                redacted_summary=f"Synthetic patient registered with consent (MRN {mrn}).",
+            )
+            record_audit_event(
+                conn,
+                actor_type="patient_session",
+                actor_id=str(session["id"]),
+                entity_type="patient",
+                entity_id=str(patient_id),
+                action="synthetic_patient_registered",
+                metadata={"mrn": mrn, "operation_id": str(action["operation_id"])},
+            )
+            conn.commit()
+            return resp_obj

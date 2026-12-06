@@ -1,0 +1,885 @@
+"""Verified booking execution, independent post-commit read-back, and unknown-outcome reconciliation."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+from uuid import UUID
+
+import psycopg
+from fastapi import HTTPException, status
+
+from app.core.database import get_db_connection
+from app.core.security import canonical_request_hash, hash_token, verify_token_hash
+from app.schemas.bookings import (
+    BookingConfirmRequest,
+    BookingOperationResponse,
+    BookingProposeRequest,
+    BookingProposeResponse,
+    BookingSummary,
+)
+from app.services.availability_service import format_ist_range, is_within_clinic_hours
+from app.services.recovery_ledger import append_ledger_event, record_audit_event
+from app.services.verified_actions import ActionStatus, validate_and_stage_booking_proposal
+
+
+class SimulatedBookingFaultError(RuntimeError):
+    """Test-only exception used to exercise pre-commit and lost-response recovery paths."""
+
+
+@dataclass
+class BookingTestHooks:
+    """Internal test-only fault-injection hooks (never exposed via HTTP endpoints)."""
+
+    fail_before_intent_persist: bool = False
+    fail_before_commit: bool = False
+    fail_after_commit_before_verify: bool = False
+
+
+def propose_booking(
+    session: Dict[str, Any],
+    req: BookingProposeRequest,
+) -> BookingProposeResponse:
+    """Validate booking proposal via Verified Action Engine and issue confirmation token."""
+    with get_db_connection() as conn:
+        staged = validate_and_stage_booking_proposal(
+            conn,
+            session=session,
+            schedule_slot_id=req.schedule_slot_id,
+            reason=req.reason,
+        )
+
+    np = staged["normalized_payload"]
+    summary = BookingSummary(
+        patient_id=UUID(np["patient_id"]),
+        provider_id=UUID(np["provider_id"]),
+        provider_name=np["provider_name"],
+        clinic_id=UUID(np["clinic_id"]),
+        clinic_name=np["clinic_name"],
+        schedule_slot_id=UUID(np["schedule_slot_id"]),
+        specialty=np["specialty"],
+        slot_start_utc=datetime.fromisoformat(np["slot_start_utc"]),
+        slot_end_utc=datetime.fromisoformat(np["slot_end_utc"]),
+        slot_start_ist=np["slot_start_ist"],
+        slot_end_ist=np["slot_end_ist"],
+        reason=np["reason"],
+    )
+    prompt = (
+        f"Please confirm booking with {summary.provider_name} ({summary.specialty}) "
+        f"at {summary.clinic_name} on {staged['label_ist']} for: {summary.reason}."
+    )
+    return BookingProposeResponse(
+        operation_id=staged["operation_id"],
+        status="awaiting_confirmation",
+        confirmation_token=staged["confirmation_token"],
+        expires_at=staged["expires_at"],
+        booking_summary=summary,
+        confirmation_prompt=prompt,
+    )
+
+
+def _build_verified_response(
+    *,
+    operation_id: UUID,
+    appt_row: Dict[str, Any],
+    normalized_payload: Dict[str, Any],
+    reconciled: bool = False,
+) -> BookingOperationResponse:
+    """Deterministic confirmation message built exclusively by backend from committed DB row."""
+    slot_start_utc = appt_row["slot_start"].astimezone(timezone.utc)
+    slot_end_utc = appt_row["slot_end"].astimezone(timezone.utc)
+    slot_start_ist, _, label_ist = format_ist_range(slot_start_utc, slot_end_utc)
+    provider_name = appt_row.get("provider_name") or normalized_payload["provider_name"]
+    clinic_name = appt_row.get("clinic_name") or normalized_payload["clinic_name"]
+    verb = "reconciled and verified" if reconciled else "confirmed and verified"
+
+    return BookingOperationResponse(
+        operation_id=operation_id,
+        status=ActionStatus.VERIFIED.value,
+        verified_post_commit=True,
+        appointment_id=appt_row["id"],
+        schedule_slot_id=appt_row["schedule_slot_id"],
+        slot_start_utc=slot_start_utc,
+        slot_start_ist=slot_start_ist,
+        provider_name=provider_name,
+        clinic_name=clinic_name,
+        recovery_pending=False,
+        message=(
+            f"Appointment {verb} (Reference {appt_row['id']}): "
+            f"{provider_name} at {clinic_name} on {label_ist}."
+        ),
+    )
+
+
+def _independent_post_commit_readback(
+    operation_id: UUID,
+    normalized_payload: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Step E: Open an independent DB connection to read back and compare committed appointment."""
+    with get_db_connection() as verify_conn:
+        with verify_conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT a.id, a.operation_id, a.patient_id, a.provider_id, a.clinic_id,
+                       a.schedule_slot_id, a.slot_start, a.slot_end, a.status,
+                       p.full_name AS provider_name, c.name AS clinic_name
+                FROM appointments a
+                JOIN providers p ON p.id = a.provider_id
+                JOIN clinics c ON c.id = a.clinic_id
+                WHERE a.operation_id = %s
+                """,
+                (str(operation_id),),
+            )
+            appt = cur.fetchone()
+
+    if appt is None:
+        return None
+
+    matches = (
+        str(appt["patient_id"]) == normalized_payload["patient_id"]
+        and str(appt["provider_id"]) == normalized_payload["provider_id"]
+        and str(appt["clinic_id"]) == normalized_payload["clinic_id"]
+        and str(appt["schedule_slot_id"]) == normalized_payload["schedule_slot_id"]
+        and appt["status"] == "confirmed"
+    )
+    if not matches:
+        return None
+    return dict(appt)
+
+
+def _save_idempotency_record(
+    conn: psycopg.Connection,
+    *,
+    scoped_key: str,
+    req_hash: str,
+    operation_id: UUID,
+    response_status: int,
+    response_obj: BookingOperationResponse,
+) -> None:
+    """Persist idempotency cache record for safe retry replay."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO idempotency_keys (
+                key, endpoint, request_hash, operation_id, response_status, response_body, expires_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, now() + interval '24 hours')
+            ON CONFLICT (key) DO UPDATE SET
+                response_status = EXCLUDED.response_status,
+                response_body = EXCLUDED.response_body
+            """,
+            (
+                scoped_key,
+                "bookings/confirm",
+                req_hash,
+                str(operation_id),
+                response_status,
+                json.dumps(response_obj.model_dump(mode="json")),
+            ),
+        )
+
+
+def reconcile_booking_operation(
+    session: Dict[str, Any],
+    operation_id: UUID,
+) -> BookingOperationResponse:
+    """Step F: Reconcile an operation using original operation_id without duplicating bookings."""
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, operation_id, session_id, action_type, normalized_payload,
+                       status, rejection_reason, idempotency_key, resulting_appointment_id, last_error
+                FROM verified_actions
+                WHERE session_id = %s AND operation_id = %s AND action_type = 'book_appointment'
+                """,
+                (str(session["id"]), str(operation_id)),
+            )
+            action = cur.fetchone()
+
+    if action is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": "operation_not_found", "message": "Booking operation not found for this session."},
+        )
+
+    np = action["normalized_payload"] or {}
+    current_status = action["status"]
+
+    if current_status in {
+        ActionStatus.AWAITING_CONFIRMATION.value,
+        ActionStatus.PROPOSED.value,
+    }:
+        return BookingOperationResponse(
+            operation_id=operation_id,
+            status=current_status,
+            verified_post_commit=False,
+            recovery_pending=False,
+            message="Booking is still awaiting explicit patient confirmation.",
+        )
+
+    if current_status in {ActionStatus.REJECTED.value, ActionStatus.FAILED.value}:
+        return BookingOperationResponse(
+            operation_id=operation_id,
+            status=current_status,
+            verified_post_commit=False,
+            recovery_pending=False,
+            message=f"Booking did not succeed ({action['rejection_reason'] or action['last_error'] or current_status}).",
+        )
+
+    # For VERIFIED, COMMITTED_UNVERIFIED, EXECUTING, INTENT_PERSISTED, or UNKNOWN:
+    # Always inspect the actual PostgreSQL appointments table by original operation_id.
+    committed_appt = _independent_post_commit_readback(operation_id, np)
+    if committed_appt is not None:
+        resp_obj = _build_verified_response(
+            operation_id=operation_id,
+            appt_row=committed_appt,
+            normalized_payload=np,
+            reconciled=(current_status != ActionStatus.VERIFIED.value),
+        )
+        if current_status != ActionStatus.VERIFIED.value:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE verified_actions
+                        SET status = %s,
+                            resulting_appointment_id = %s,
+                            post_commit_verified_at = now(),
+                            executed_at = coalesce(executed_at, now())
+                        WHERE id = %s
+                        """,
+                        (ActionStatus.VERIFIED.value, str(committed_appt["id"]), str(action["id"])),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE conversation_sessions
+                        SET fsm_state = 'BOOKED', pending_action = NULL, updated_at = now()
+                        WHERE id = %s
+                        """,
+                        (str(session["id"]),),
+                    )
+                    if action.get("idempotency_key"):
+                        cur.execute(
+                            """
+                            UPDATE idempotency_keys
+                            SET response_status = 200,
+                                response_body = %s::jsonb
+                            WHERE key = %s
+                            """,
+                            (json.dumps(resp_obj.model_dump(mode="json")), action["idempotency_key"]),
+                        )
+                append_ledger_event(
+                    conn,
+                    session_id=session["id"],
+                    event_type="booking_reconciled_verified",
+                    redacted_summary=f"Reconciled appointment {committed_appt['id']} via operation_id.",
+                )
+                record_audit_event(
+                    conn,
+                    actor_type="system",
+                    actor_id="reconciliation_service",
+                    entity_type="appointment",
+                    entity_id=str(committed_appt["id"]),
+                    action="operation_reconciled_verified",
+                    metadata={"operation_id": str(operation_id), "previous_status": current_status},
+                )
+                conn.commit()
+        return resp_obj
+
+    # No committed appointment row exists for operation_id
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE verified_actions
+                SET status = %s,
+                    last_error = coalesce(last_error, 'reconciled_no_committed_appointment')
+                WHERE id = %s
+                  AND status IN ('intent_persisted', 'executing', 'committed_unverified', 'unknown')
+                """,
+                (ActionStatus.FAILED.value, str(action["id"])),
+            )
+            cur.execute(
+                """
+                UPDATE conversation_sessions
+                SET fsm_state = 'SLOT_SELECTION', pending_action = NULL, updated_at = now()
+                WHERE id = %s AND fsm_state = 'CONFIRMING_BOOKING'
+                """,
+                (str(session["id"]),),
+            )
+        record_audit_event(
+            conn,
+            actor_type="system",
+            actor_id="reconciliation_service",
+            entity_type="verified_action",
+            entity_id=str(operation_id),
+            action="operation_reconciled_not_committed",
+            metadata={"previous_status": current_status},
+        )
+        conn.commit()
+
+    return BookingOperationResponse(
+        operation_id=operation_id,
+        status=ActionStatus.FAILED.value,
+        verified_post_commit=False,
+        recovery_pending=False,
+        message="Reconciliation confirmed no appointment was committed for this operation. You may select a slot again.",
+    )
+
+
+def confirm_and_execute_booking(
+    session: Dict[str, Any],
+    req: BookingConfirmRequest,
+    idempotency_key: str,
+    test_hooks: Optional[BookingTestHooks] = None,
+) -> BookingOperationResponse:
+    """Steps C, D, E, F: Persist intent, execute atomic booking TX, verify post-commit, handle unknown."""
+    if not idempotency_key or len(idempotency_key.strip()) < 8:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error": "missing_idempotency_key", "message": "Idempotency-Key header is required."},
+        )
+
+    hooks = test_hooks or BookingTestHooks()
+    scoped_idem_key = f"book:{session['id']}:{idempotency_key.strip()}"
+    req_hash = canonical_request_hash(
+        {
+            "endpoint": "bookings/confirm",
+            "session_id": str(session["id"]),
+            "confirmation_token": req.confirmation_token,
+            "decision": req.decision,
+        }
+    )
+
+    # 0. Check session-bound idempotency cache first
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT request_hash, operation_id, response_status, response_body
+                FROM idempotency_keys
+                WHERE key = %s AND expires_at > now()
+                """,
+                (scoped_idem_key,),
+            )
+            cached = cur.fetchone()
+            if cached is not None:
+                if cached["request_hash"] != req_hash:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "error": "idempotency_payload_mismatch",
+                            "message": "Idempotency-Key was already used with an altered payload.",
+                        },
+                    )
+                cached_body = cached["response_body"]
+                if cached_body.get("status") in {"unknown", "committed_unverified", "executing", "intent_persisted"}:
+                    return reconcile_booking_operation(session, UUID(cached_body["operation_id"]))
+                return BookingOperationResponse(**cached_body)
+
+            # 1. Validate confirmation token for this session
+            conf_hash = hash_token(req.confirmation_token)
+            cur.execute(
+                """
+                SELECT id, operation_id, normalized_payload, status, confirmation_token_hash
+                FROM verified_actions
+                WHERE session_id = %s
+                  AND action_type = 'book_appointment'
+                  AND confirmation_token_hash = %s
+                """,
+                (str(session["id"]), conf_hash),
+            )
+            action = cur.fetchone()
+
+    if action is None or not verify_token_hash(req.confirmation_token, action["confirmation_token_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error": "invalid_confirmation_token", "message": "Invalid booking confirmation token."},
+        )
+
+    operation_id = action["operation_id"]
+    np = action["normalized_payload"]
+
+    if action["status"] != ActionStatus.AWAITING_CONFIRMATION.value:
+        if action["status"] in {
+            ActionStatus.INTENT_PERSISTED.value,
+            ActionStatus.EXECUTING.value,
+            ActionStatus.COMMITTED_UNVERIFIED.value,
+            ActionStatus.UNKNOWN.value,
+        }:
+            return reconcile_booking_operation(session, operation_id)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "confirmation_token_already_consumed",
+                "message": f"Booking proposal is already in '{action['status']}' state.",
+            },
+        )
+
+    expires_at = datetime.fromisoformat(np["expires_at"])
+    if expires_at <= datetime.now(timezone.utc):
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s, rejection_reason = 'confirmation_expired'
+                    WHERE id = %s
+                    """,
+                    (ActionStatus.REJECTED.value, str(action["id"])),
+                )
+            conn.commit()
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail={"error": "confirmation_expired", "message": "Booking confirmation token has expired."},
+        )
+
+    if req.decision == "reject":
+        resp_obj = BookingOperationResponse(
+            operation_id=operation_id,
+            status=ActionStatus.REJECTED.value,
+            verified_post_commit=False,
+            recovery_pending=False,
+            message="Booking cancelled prior to execution. No appointment was created.",
+        )
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s, rejection_reason = 'patient_declined', idempotency_key = %s
+                    WHERE id = %s
+                    """,
+                    (ActionStatus.REJECTED.value, scoped_idem_key, str(action["id"])),
+                )
+                cur.execute(
+                    """
+                    UPDATE conversation_sessions
+                    SET fsm_state = 'SLOT_SELECTION', pending_action = NULL, updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (str(session["id"]),),
+                )
+            _save_idempotency_record(
+                conn,
+                scoped_key=scoped_idem_key,
+                req_hash=req_hash,
+                operation_id=operation_id,
+                response_status=200,
+                response_obj=resp_obj,
+            )
+            append_ledger_event(
+                conn,
+                session_id=session["id"],
+                event_type="booking_rejected",
+                redacted_summary="Patient declined booking confirmation; zero appointments created.",
+            )
+            conn.commit()
+        return resp_obj
+
+    # 2. Step C — Persist confirmed booking intent BEFORE attempting appointment mutation
+    try:
+        if hooks.fail_before_intent_persist:
+            raise SimulatedBookingFaultError("Simulated database outage before intent persistence.")
+
+        with get_db_connection() as intent_conn:
+            with intent_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s,
+                        idempotency_key = %s,
+                        intent_persisted_at = now()
+                    WHERE id = %s AND status = %s
+                    RETURNING id
+                    """,
+                    (
+                        ActionStatus.INTENT_PERSISTED.value,
+                        scoped_idem_key,
+                        str(action["id"]),
+                        ActionStatus.AWAITING_CONFIRMATION.value,
+                    ),
+                )
+                updated_intent = cur.fetchone()
+                if updated_intent is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={"error": "concurrent_confirmation", "message": "Booking confirmation already in progress."},
+                    )
+            append_ledger_event(
+                intent_conn,
+                session_id=session["id"],
+                event_type="booking_intent_persisted",
+                redacted_summary=f"Confirmed booking intent persisted (operation_id={operation_id}).",
+            )
+            intent_conn.commit()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Step C guarantee: do NOT promise recovery when DB failed before intent persistence
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error": "booking_intent_not_persisted",
+                "recovery_pending": False,
+                "message": "Database unavailable before booking intent could be saved. No booking was made and recovery cannot be promised.",
+            },
+        ) from exc
+
+    # 3. Step D — Execute atomic PostgreSQL booking transaction
+    committed = False
+    try:
+        with get_db_connection() as tx_conn:
+            with tx_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s, execution_started_at = now()
+                    WHERE id = %s
+                    """,
+                    (ActionStatus.EXECUTING.value, str(action["id"])),
+                )
+                # Lock authoritative slot row
+                cur.execute(
+                    """
+                    SELECT ps.id, ps.slot_start, ps.slot_end, ps.is_blocked,
+                           p.id AS provider_id, p.is_active AS provider_active,
+                           c.id AS clinic_id, c.timezone AS clinic_timezone, c.hours_json
+                    FROM provider_schedules ps
+                    JOIN providers p ON p.id = ps.provider_id
+                    JOIN clinics c ON c.id = p.clinic_id
+                    WHERE ps.id = %s
+                    FOR UPDATE OF ps
+                    """,
+                    (np["schedule_slot_id"],),
+                )
+                slot_row = cur.fetchone()
+                if (
+                    slot_row is None
+                    or slot_row["is_blocked"]
+                    or not slot_row["provider_active"]
+                    or slot_row["slot_start"] <= datetime.now(timezone.utc)
+                    or not is_within_clinic_hours(
+                        slot_row["slot_start"],
+                        slot_row["slot_end"],
+                        slot_row["clinic_timezone"],
+                        slot_row["hours_json"],
+                    )
+                ):
+                    tx_conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={"error": "slot_unavailable", "message": "Selected slot is no longer available."},
+                    )
+
+                # Re-verify session consent & clinical lock inside transaction boundary
+                cur.execute(
+                    """
+                    SELECT consent_status, is_locked_clinical
+                    FROM conversation_sessions
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (str(session["id"]),),
+                )
+                sess_row = cur.fetchone()
+                if sess_row is None or sess_row["is_locked_clinical"] or sess_row["consent_status"] != "granted":
+                    tx_conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={"error": "consent_or_lock_invalid", "message": "Consent inactive or clinical lock active."},
+                    )
+
+                if hooks.fail_before_commit:
+                    raise SimulatedBookingFaultError("Simulated database failure before transaction commit.")
+
+                cur.execute(
+                    """
+                    INSERT INTO appointments (
+                        operation_id, patient_id, provider_id, clinic_id,
+                        schedule_slot_id, specialty, slot_start, slot_end,
+                        reason, status, source_session_id
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'confirmed', %s)
+                    RETURNING id
+                    """,
+                    (
+                        str(operation_id),
+                        np["patient_id"],
+                        np["provider_id"],
+                        np["clinic_id"],
+                        np["schedule_slot_id"],
+                        np["specialty"],
+                        np["slot_start_utc"],
+                        np["slot_end_utc"],
+                        np["reason"],
+                        str(session["id"]),
+                    ),
+                )
+                appt_id = cur.fetchone()["id"]
+
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s,
+                        resulting_appointment_id = %s,
+                        executed_at = now()
+                    WHERE id = %s
+                    """,
+                    (ActionStatus.COMMITTED_UNVERIFIED.value, str(appt_id), str(action["id"])),
+                )
+                cur.execute(
+                    """
+                    UPDATE conversation_sessions
+                    SET fsm_state = 'BOOKED',
+                        pending_action = NULL,
+                        updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (str(session["id"]),),
+                )
+                record_audit_event(
+                    tx_conn,
+                    actor_type="patient_session",
+                    actor_id=str(session["id"]),
+                    entity_type="appointment",
+                    entity_id=str(appt_id),
+                    action="appointment_committed_unverified",
+                    metadata={"operation_id": str(operation_id), "schedule_slot_id": np["schedule_slot_id"]},
+                )
+
+            tx_conn.commit()
+            committed = True
+
+            if hooks.fail_after_commit_before_verify:
+                raise SimulatedBookingFaultError("Simulated lost response after real PostgreSQL commit.")
+
+    except HTTPException as http_exc:
+        detail_err = (
+            http_exc.detail.get("error") if isinstance(http_exc.detail, dict) else "booking_rejected"
+        )
+        with get_db_connection() as err_conn:
+            with err_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s, rejection_reason = %s
+                    WHERE id = %s
+                    """,
+                    (ActionStatus.FAILED.value, str(detail_err), str(action["id"])),
+                )
+            err_conn.commit()
+        raise
+    except psycopg.errors.UniqueViolation as exc:
+        with get_db_connection() as err_conn:
+            with err_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s, rejection_reason = 'slot_already_booked'
+                    WHERE id = %s
+                    """,
+                    (ActionStatus.FAILED.value, str(action["id"])),
+                )
+            err_conn.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "slot_already_booked",
+                "message": "This appointment slot was just booked by another request. Please pick another slot.",
+            },
+        ) from exc
+    except psycopg.errors.ExclusionViolation as exc:
+        with get_db_connection() as err_conn:
+            with err_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s, rejection_reason = 'patient_overlapping_appointment'
+                    WHERE id = %s
+                    """,
+                    (ActionStatus.FAILED.value, str(action["id"])),
+                )
+            err_conn.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "patient_overlapping_appointment",
+                "message": "You already have a confirmed overlapping appointment at this time.",
+            },
+        ) from exc
+    except SimulatedBookingFaultError as exc:
+        if not committed:
+            # Known pre-commit rollback: mark FAILED and preserve operation_id
+            with get_db_connection() as err_conn:
+                with err_conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE verified_actions
+                        SET status = %s, last_error = %s
+                        WHERE id = %s
+                        """,
+                        (ActionStatus.FAILED.value, str(exc), str(action["id"])),
+                    )
+                err_conn.commit()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "error": "transaction_rolled_back",
+                    "operation_id": str(operation_id),
+                    "recovery_pending": False,
+                    "message": "Booking transaction rolled back before commit. No appointment was created.",
+                },
+            ) from exc
+
+        # Lost response / post-commit ambiguity: record UNKNOWN & return recovery-pending response
+        unknown_resp = BookingOperationResponse(
+            operation_id=operation_id,
+            status=ActionStatus.UNKNOWN.value,
+            verified_post_commit=False,
+            recovery_pending=True,
+            message=(
+                f"Booking outcome could not be confirmed immediately (operation {operation_id}). "
+                "Recovery pending: check booking operation status before retrying."
+            ),
+        )
+        with get_db_connection() as unk_conn:
+            with unk_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s,
+                        last_error = %s,
+                        next_recovery_at = now() + interval '10 seconds'
+                    WHERE id = %s
+                    """,
+                    (ActionStatus.UNKNOWN.value, str(exc), str(action["id"])),
+                )
+            _save_idempotency_record(
+                unk_conn,
+                scoped_key=scoped_idem_key,
+                req_hash=req_hash,
+                operation_id=operation_id,
+                response_status=202,
+                response_obj=unknown_resp,
+            )
+            unk_conn.commit()
+        return unknown_resp
+    except (psycopg.OperationalError, psycopg.InterfaceError, TimeoutError) as exc:
+        # Network/socket drop with unknown commit outcome
+        unknown_resp = BookingOperationResponse(
+            operation_id=operation_id,
+            status=ActionStatus.UNKNOWN.value,
+            verified_post_commit=False,
+            recovery_pending=True,
+            message=(
+                f"Connection interrupted while finalizing booking (operation {operation_id}). "
+                "Recovery pending: verify status using operation_id."
+            ),
+        )
+        try:
+            with get_db_connection() as unk_conn:
+                with unk_conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE verified_actions
+                        SET status = %s,
+                            last_error = %s,
+                            next_recovery_at = now() + interval '10 seconds'
+                        WHERE id = %s
+                        """,
+                        (ActionStatus.UNKNOWN.value, type(exc).__name__, str(action["id"])),
+                    )
+                _save_idempotency_record(
+                    unk_conn,
+                    scoped_key=scoped_idem_key,
+                    req_hash=req_hash,
+                    operation_id=operation_id,
+                    response_status=202,
+                    response_obj=unknown_resp,
+                )
+                unk_conn.commit()
+        except Exception:
+            pass
+        return unknown_resp
+
+    # 4. Step E — Independent post-commit read-back verification
+    verified_appt = _independent_post_commit_readback(operation_id, np)
+    if verified_appt is None:
+        unknown_resp = BookingOperationResponse(
+            operation_id=operation_id,
+            status=ActionStatus.UNKNOWN.value,
+            verified_post_commit=False,
+            recovery_pending=True,
+            message="Independent post-commit verification did not confirm the appointment. Recovery pending.",
+        )
+        with get_db_connection() as unk_conn:
+            with unk_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = %s,
+                        last_error = 'post_commit_readback_mismatch',
+                        next_recovery_at = now() + interval '10 seconds'
+                    WHERE id = %s
+                    """,
+                    (ActionStatus.UNKNOWN.value, str(action["id"])),
+                )
+            _save_idempotency_record(
+                unk_conn,
+                scoped_key=scoped_idem_key,
+                req_hash=req_hash,
+                operation_id=operation_id,
+                response_status=202,
+                response_obj=unknown_resp,
+            )
+            unk_conn.commit()
+        return unknown_resp
+
+    verified_resp = _build_verified_response(
+        operation_id=operation_id,
+        appt_row=verified_appt,
+        normalized_payload=np,
+        reconciled=False,
+    )
+    with get_db_connection() as fin_conn:
+        with fin_conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE verified_actions
+                SET status = %s,
+                    resulting_appointment_id = %s,
+                    post_commit_verified_at = now()
+                WHERE id = %s
+                """,
+                (ActionStatus.VERIFIED.value, str(verified_appt["id"]), str(action["id"])),
+            )
+        _save_idempotency_record(
+            fin_conn,
+            scoped_key=scoped_idem_key,
+            req_hash=req_hash,
+            operation_id=operation_id,
+            response_status=200,
+            response_obj=verified_resp,
+        )
+        append_ledger_event(
+            fin_conn,
+            session_id=session["id"],
+            event_type="booking_verified",
+            redacted_summary=f"Appointment {verified_appt['id']} independently verified post-commit.",
+        )
+        record_audit_event(
+            fin_conn,
+            actor_type="system",
+            actor_id="verified_action_engine",
+            entity_type="appointment",
+            entity_id=str(verified_appt["id"]),
+            action="appointment_verified_post_commit",
+            metadata={"operation_id": str(operation_id)},
+        )
+        fin_conn.commit()
+
+    return verified_resp
