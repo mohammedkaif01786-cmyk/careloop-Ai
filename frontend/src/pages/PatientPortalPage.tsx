@@ -4,6 +4,7 @@ import { EmergencyGuidanceBanner } from "../components/EmergencyGuidanceBanner";
 import { JourneyProgress } from "../components/JourneyProgress";
 import { RecoveryAndSessionDrawer } from "../components/RecoveryAndSessionDrawer";
 import { StageActionPanel, type TurnDispatchOptions } from "../components/StageActionPanel";
+import { VoiceControlsBar } from "../components/VoiceControlsBar";
 import type {
   AvailableSlotItem,
   BookingOperationResponse,
@@ -32,6 +33,16 @@ import {
   hasUnresolvedBookingOperation,
   reconstructHandoffFromClinicalSafety,
 } from "../utils/safetyAndRecovery.ts";
+import {
+  extractTranscriptParts,
+  getSpeechRecognitionCtor,
+  isSpeechSynthesisSupported,
+  mapRecognitionError,
+  resolveEffectiveVoiceStatus,
+  speakSanitizedResponse,
+  type SpeechLocale,
+  type SpeechRecognitionInstanceLike,
+} from "../utils/voiceController.ts";
 
 function mapFsmToStage(fsm: string, collected: Record<string, unknown>): WorkflowStage {
   switch (fsm) {
@@ -93,6 +104,75 @@ export function PatientPortalPage() {
   const inFlightGuardRef = useRef(new InFlightTurnGuard());
   const pendingConfirmationRef = useRef<PendingConfirmationPayload | null>(null);
   pendingConfirmationRef.current = pendingConfirmation;
+
+  // Phase 5 Voice state
+  const recognitionCtor = getSpeechRecognitionCtor();
+  const recognitionSupported = Boolean(recognitionCtor);
+  const ttsSupported = isSpeechSynthesisSupported();
+  const [speechLocale, setSpeechLocale] = useState<SpeechLocale>("en-IN");
+  const [listening, setListening] = useState(false);
+  const [permissionDenied, setPermissionDenied] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [interimTranscript, setInterimTranscript] = useState("");
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [inputChannelForDraft, setInputChannelForDraft] = useState<"voice" | "text">("text");
+  const [lastLiveAssistantReply, setLastLiveAssistantReply] = useState<string | null>(null);
+
+  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const ttsEnabledRef = useRef(ttsEnabled);
+  ttsEnabledRef.current = ttsEnabled;
+  const speechLocaleRef = useRef(speechLocale);
+  speechLocaleRef.current = speechLocale;
+
+  const stopListening = useCallback(() => {
+    const rec = recognitionRef.current;
+    if (rec) {
+      recognitionRef.current = null;
+      try {
+        rec.abort();
+      } catch {
+        // Ignore browser abort errors
+      }
+    }
+    setListening(false);
+    setInterimTranscript("");
+  }, []);
+
+  const stopSpeaking = useCallback(() => {
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+    setSpeaking(false);
+  }, []);
+
+  const speakAssistantReply = useCallback(
+    (text: string, forceSpeak = false) => {
+      if (!text.trim()) return;
+      setLastLiveAssistantReply(text);
+      if (!forceSpeak && !ttsEnabledRef.current) return;
+      speakSanitizedResponse(text, speechLocaleRef.current, {
+        stopMicBeforeSpeak: stopListening,
+        callbacks: {
+          onStart: () => setSpeaking(true),
+          onEnd: () => setSpeaking(false),
+          onError: () => setSpeaking(false),
+        },
+      });
+    },
+    [stopListening],
+  );
+
+  useEffect(() => {
+    return () => {
+      stopListening();
+      stopSpeaking();
+    };
+  }, [stopListening, stopSpeaking]);
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -391,6 +471,15 @@ export function PatientPortalPage() {
             nluStatus: data.nlu_status,
           });
 
+          // Speak emergency guidance promptly or standard receptionist reply (never on refresh recovery).
+          if (data.safety_status.emergency_guidance_shown) {
+            speakAssistantReply(
+              data.safety_status.guidance_message ?? data.assistant_message,
+            );
+          } else {
+            speakAssistantReply(data.assistant_message);
+          }
+
           try {
             const updatedStatus = await careloopApi.getSessionStatus(creds.id, creds.token);
             setSessionStatus(updatedStatus);
@@ -456,9 +545,78 @@ export function PatientPortalPage() {
     e.preventDefault();
     const trimmed = draftMessage.trim();
     if (!trimmed || busy) return;
+    stopListening();
+    const channelToSend = inputChannelForDraft;
     setDraftMessage("");
-    await executeTurn({ message: trimmed, input_channel: "text" });
+    setInputChannelForDraft("text");
+    setVoiceNotice(null);
+    await executeTurn({ message: trimmed, input_channel: channelToSend });
   };
+
+  const handleToggleListening = useCallback(() => {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    if (!recognitionCtor || busy || speaking) {
+      return;
+    }
+
+    stopSpeaking();
+    setVoiceNotice(null);
+
+    const rec = new recognitionCtor();
+    rec.lang = speechLocale;
+    rec.continuous = false;
+    rec.interimResults = true;
+
+    rec.onstart = () => {
+      setListening(true);
+      setPermissionDenied(false);
+      setInterimTranscript("");
+    };
+
+    rec.onresult = (ev) => {
+      const { finalText, interimText } = extractTranscriptParts(ev);
+      setInterimTranscript(interimText);
+      if (finalText) {
+        // Populate editable draft ONLY — never auto-confirm or bypass explicit confirmation tokens.
+        setDraftMessage((prev) =>
+          (prev.trim() ? `${prev.trim()} ${finalText}` : finalText).slice(0, 1000),
+        );
+        setInputChannelForDraft("voice");
+        setInterimTranscript("");
+      }
+    };
+
+    rec.onerror = (ev) => {
+      const mapped = mapRecognitionError(ev.error);
+      if (mapped.permissionDenied) {
+        setPermissionDenied(true);
+      }
+      setVoiceNotice(mapped.message);
+      setListening(false);
+      setInterimTranscript("");
+      recognitionRef.current = null;
+    };
+
+    rec.onend = () => {
+      recognitionRef.current = null;
+      setListening(false);
+      setInterimTranscript("");
+    };
+
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+    } catch {
+      recognitionRef.current = null;
+      setListening(false);
+      setVoiceNotice(
+        "Unable to start browser voice recognition. Please type your request below.",
+      );
+    }
+  }, [busy, listening, recognitionCtor, speaking, speechLocale, stopListening, stopSpeaking]);
 
   const handleQuickAction = async (message: string) => {
     if (busy) return;
@@ -557,6 +715,8 @@ export function PatientPortalPage() {
       );
       return;
     }
+    stopListening();
+    stopSpeaking();
     clearStoredSession();
     setSessionId(null);
     setSessionToken(null);
@@ -570,15 +730,26 @@ export function PatientPortalPage() {
     setHandoffResult(null);
     setOperationIdInput("");
     setEmergencyAlert(null);
-      setIsLockedClinical(false);
-      setErrorBanner(null);
-      setStageError(null);
-      setPendingRetry(null);
-      confirmIdemKeysRef.current = {};
-      setTranscript([]);
+    setIsLockedClinical(false);
+    setErrorBanner(null);
+    setStageError(null);
+    setPendingRetry(null);
+    setLastLiveAssistantReply(null);
+    setVoiceNotice(null);
+    setInputChannelForDraft("text");
+    confirmIdemKeysRef.current = {};
+    setTranscript([]);
   };
 
   const hasUnresolvedOperation = hasUnresolvedBookingOperation(bookingResult, pendingRetry);
+  const voiceStatus = resolveEffectiveVoiceStatus({
+    hasUnresolvedOperation,
+    processing: busy,
+    speaking,
+    recognitionSupported,
+    permissionDenied,
+    listening,
+  });
 
   return (
     <div className="portal-stack">
@@ -756,37 +927,90 @@ export function PatientPortalPage() {
               <div ref={transcriptEndRef} />
             </div>
 
+            <VoiceControlsBar
+              voiceStatus={voiceStatus}
+              locale={speechLocale}
+              onLocaleChange={setSpeechLocale}
+              recognitionSupported={recognitionSupported}
+              ttsSupported={ttsSupported}
+              listening={listening}
+              speaking={speaking}
+              ttsEnabled={ttsEnabled}
+              busy={busy}
+              hasUnresolvedOperation={hasUnresolvedOperation}
+              hasLastAssistantReply={Boolean(lastLiveAssistantReply)}
+              interimTranscript={interimTranscript}
+              voiceNotice={voiceNotice}
+              onToggleListening={handleToggleListening}
+              onToggleTts={() => {
+                setTtsEnabled((prev) => {
+                  const next = !prev;
+                  if (!next) stopSpeaking();
+                  return next;
+                });
+              }}
+              onStopSpeaking={stopSpeaking}
+              onReplayLastReply={() => {
+                if (lastLiveAssistantReply) {
+                  speakAssistantReply(lastLiveAssistantReply, true);
+                }
+              }}
+            />
+
             <form onSubmit={handleSendText} className="composer-form">
               <div className="composer-input-row">
                 <input
                   type="text"
                   value={draftMessage}
                   maxLength={1000}
-                  onChange={(e) => setDraftMessage(e.target.value)}
-                  placeholder="Type your administrative request (max 1000 characters)…"
-                  disabled={busy}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setDraftMessage(nextVal);
+                    if (!nextVal.trim()) {
+                      setInputChannelForDraft("text");
+                    }
+                  }}
+                  placeholder="Type or dictate your administrative request (editable before sending, max 1000 chars)…"
+                  disabled={busy || hasUnresolvedOperation}
                   aria-label="Patient message input"
                 />
                 <button
                   type="button"
-                  className="btn btn-mic-disabled"
-                  disabled
-                  aria-disabled="true"
-                  title="Microphone voice capture will be enabled in Phase 5"
+                  className={`btn ${
+                    !recognitionSupported
+                      ? "btn-mic-disabled"
+                      : listening
+                      ? "btn-listening-active"
+                      : "btn-secondary"
+                  }`}
+                  disabled={!recognitionSupported || busy || speaking || hasUnresolvedOperation}
+                  aria-pressed={listening}
+                  aria-label={listening ? "Stop microphone" : "Use microphone"}
+                  onClick={handleToggleListening}
                 >
-                  Mic (Phase 5)
+                  {!recognitionSupported
+                    ? "Mic Unavailable"
+                    : listening
+                    ? "Stop Mic"
+                    : "Mic"}
                 </button>
                 <button
                   type="submit"
                   className="btn btn-primary"
-                  disabled={busy || !draftMessage.trim()}
+                  disabled={busy || hasUnresolvedOperation || !draftMessage.trim()}
                 >
                   {busy ? "Sending…" : "Send"}
                 </button>
               </div>
               <div className="composer-footer">
-                <span>{draftMessage.length}/1000 characters</span>
-                <span>Voice capture placeholder — unavailable until Phase 5</span>
+                <span>
+                  {draftMessage.length}/1000 characters · Channel: {inputChannelForDraft}
+                </span>
+                <span>
+                  {recognitionSupported
+                    ? "Review or edit speech transcript before clicking Send"
+                    : "Speech recognition unavailable in this browser — use text input"}
+                </span>
               </div>
             </form>
           </section>

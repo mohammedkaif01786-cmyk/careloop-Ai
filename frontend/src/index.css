@@ -802,6 +802,155 @@ input:focus {
   white-space: nowrap;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Phase 5 Voice Controls */
+.voice-controls-panel {
+  margin-top: 0.75rem;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  border-radius: 10px;
+  padding: 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.voice-top-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.voice-status-group,
+.voice-action-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.voice-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: var(--navy);
+}
+
+.voice-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.voice-status-badge.state-ready {
+  background: #ccfbf1;
+  color: #0f766e;
+}
+
+.voice-status-badge.state-listening {
+  background: #0f766e;
+  color: #ffffff;
+}
+
+.voice-status-badge.state-listening .voice-dot {
+  animation: micPulse 1.1s infinite ease-in-out;
+}
+
+.voice-status-badge.state-processing {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.voice-status-badge.state-speaking {
+  background: var(--navy);
+  color: #99f6e4;
+}
+
+.voice-status-badge.state-permission_denied,
+.voice-status-badge.state-mic_unavailable {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.voice-status-badge.state-recovery_pending {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.voice-locale-select {
+  padding: 0.35rem 0.55rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 0.8rem;
+  background: #ffffff;
+  color: var(--navy);
+}
+
+.btn-listening-active {
+  background: #b91c1c;
+  color: #ffffff;
+}
+
+.btn-listening-active:hover:not(:disabled) {
+  background: #991b1b;
+}
+
+.interim-transcript-box {
+  background: var(--teal-tint);
+  border: 1px solid #99f6e4;
+  color: var(--navy);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.85rem;
+}
+
+.voice-notice-box {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  border-radius: 8px;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.82rem;
+}
+
+.voice-privacy-note {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+@keyframes micPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.45);
+    opacity: 0.45;
+  }
+}
+
 .btn-link {
   background: none;
   border: none;
