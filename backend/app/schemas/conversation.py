@@ -10,6 +10,9 @@ from app.schemas.bookings import AvailableSlotItem, BookingOperationResponse
 from app.schemas.safety import ClinicalClassification, HandoffTicketResult
 
 
+SupportedLanguage = Literal["en-IN", "en-US", "hi-IN", "kn-IN", "ur-IN"]
+
+
 class StructuredRegistrationInput(BaseModel):
     """Structured synthetic demographic fields processed locally (never sent to Gemini)."""
 
@@ -28,6 +31,7 @@ class ConversationTurnRequest(BaseModel):
     selected_schedule_slot_id: Optional[UUID] = None
     confirmation_token: Optional[str] = Field(default=None, min_length=16, max_length=128)
     confirm_decision: Optional[Literal["confirm", "reject"]] = None
+    preferred_language: SupportedLanguage = "en-IN"
     registration_data: Optional[StructuredRegistrationInput] = None
 
 
@@ -88,3 +92,4 @@ class ConversationTurnResponse(BaseModel):
     booking_verification_status: Optional[BookingOperationResponse] = None
     recovery_pending: bool = False
     nlu_status: str = "not_invoked"
+    response_language: str = "en-IN"

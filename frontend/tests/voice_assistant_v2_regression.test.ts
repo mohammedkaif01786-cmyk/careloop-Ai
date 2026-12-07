@@ -3,12 +3,17 @@ import test from "node:test";
 import type { ConversationTurnResponse } from "../src/types/api.ts";
 import { InFlightTurnGuard } from "../src/utils/idempotency.ts";
 import {
+  getLanguageMetadata,
+  getMissingNativeVoiceNotice,
+} from "../src/utils/i18n.ts";
+import {
   applyContextualPhraseHints,
   buildCareLoopJsgfGrammar,
   classifyRecognitionRecovery,
   detachAndAbortRecognition,
   formatVoiceMachineStateLabel,
   MAX_SMART_RECOVERY_RETRIES,
+  pickPreferredVoiceForLanguage,
   probeSpeechCapabilities,
   resolveEffectiveVoiceMachineState,
   SILENCE_GRACE_MS,
@@ -607,4 +612,81 @@ test("Phase 6 end-to-end voice-assisted journey preserves explicit confirmation 
     },
   });
   assert.match(buildProactiveSpokenReply(bookedResp), /confirmed and verified/i);
+});
+
+test("Multilingual Hindi, Kannada, and Urdu voice normalization, RTL metadata, and native TTS fallback", () => {
+  // Hindi & Kannada spoken digits normalize cleanly to 10 ASCII digits
+  const hiPhone = prepareVoiceTranscript(
+    "नौ नौ शून्य शून्य शून्य शून्य सात सात दो दो",
+    { expectedField: "phone" },
+  );
+  assert.equal(hiPhone.normalizedText, "9900007722");
+  assert.equal(hiPhone.safeForAutoSubmit, true);
+
+  const knPhone = prepareVoiceTranscript(
+    "ಒಂಬತ್ತು ಒಂಬತ್ತು ಸೊನ್ನೆ ಸೊನ್ನೆ ಸೊನ್ನೆ ಸೊನ್ನೆ ಏಳು ಏಳು ಎರಡು ಎರಡು",
+    { expectedField: "phone" },
+  );
+  assert.equal(knPhone.normalizedText, "9900007722");
+  assert.equal(knPhone.safeForAutoSubmit, true);
+
+  // RTL metadata for Urdu vs LTR for Hindi/Kannada/English
+  assert.equal(getLanguageMetadata("ur-IN").dir, "rtl");
+  assert.equal(getLanguageMetadata("hi-IN").dir, "ltr");
+  assert.equal(getLanguageMetadata("kn-IN").dir, "ltr");
+  assert.equal(getLanguageMetadata("en-IN").dir, "ltr");
+
+  // Native TTS voice selection must NOT silently fall back to an English voice for Hindi/Kannada/Urdu
+  const englishOnlyVoices = [{ name: "English India", lang: "en-IN" }];
+  assert.equal(pickPreferredVoiceForLanguage(englishOnlyVoices, "hi-IN"), null);
+  assert.equal(pickPreferredVoiceForLanguage(englishOnlyVoices, "kn-IN"), null);
+  assert.equal(pickPreferredVoiceForLanguage(englishOnlyVoices, "ur-IN"), null);
+
+  let missingVoiceNotified = false;
+  const spoke = speakSanitizedResponse("ज़रूर। आप किस विभाग में अपॉइंटमेंट लेना चाहते हैं?", "hi-IN", {
+    env: {
+      speechSynthesis: {
+        cancel() {},
+        speak() {
+          throw new Error("Should not speak Hindi text with English-only voice");
+        },
+        getVoices() {
+          return englishOnlyVoices;
+        },
+      },
+      SpeechSynthesisUtterance: class implements SpeechSynthesisUtteranceLike {
+        text = "";
+        lang = "";
+        voice = null;
+        rate = 1;
+        pitch = 1;
+        onstart = null;
+        onend = null;
+        onerror = null;
+      },
+    },
+    onNativeVoiceUnavailable: () => {
+      missingVoiceNotified = true;
+    },
+  });
+  assert.equal(spoke, false);
+  assert.equal(missingVoiceNotified, true);
+  assert.match(getMissingNativeVoiceNotice("hi-IN"), /No native Hindi/i);
+
+  // Non-English backend responses are preserved cleanly in buildProactiveSpokenReply
+  const hiSlotResp = makeBaseTurnResponse({
+    response_language: "hi-IN",
+    session_state: {
+      fsm_state: "SLOT_SELECTION",
+      workflow_stage: "DEPARTMENT_SELECTION",
+      consent_status: "granted",
+      patient_id: "pat-1",
+      last_checkpoint_seq: 3,
+    },
+    assistant_message: "ज़रूर। आप किस विभाग में अपॉइंटमेंट लेना चाहते हैं?",
+  });
+  assert.equal(
+    buildProactiveSpokenReply(hiSlotResp),
+    "ज़रूर। आप किस विभाग में अपॉइंटमेंट लेना चाहते हैं?",
+  );
 });

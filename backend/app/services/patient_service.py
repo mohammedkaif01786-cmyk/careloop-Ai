@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 from uuid import uuid4
@@ -30,16 +31,25 @@ from app.schemas.sessions import ConsentActionRequest, ConsentActionResponse
 from app.services.clinical_safety import is_session_clinically_locked
 from app.services.recovery_ledger import append_ledger_event, record_audit_event
 
-NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z\s\-'.]{1,118}$")
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 E164_PATTERN = re.compile(r"^\+[1-9]\d{9,14}$")
 CONFIRMATION_TTL_MINUTES = 15
 
 
+def _is_name_char(ch: str) -> bool:
+    cat = unicodedata.category(ch)
+    return cat.startswith(("L", "M")) or ch in " -'."
+
+
 def normalize_full_name(raw_name: str) -> str:
-    """Normalize whitespace and validate synthetic patient full name."""
+    """Normalize whitespace and validate synthetic patient full name (supports Unicode letters & marks)."""
     cleaned = " ".join(raw_name.strip().split())
-    if not NAME_PATTERN.match(cleaned):
+    if (
+        len(cleaned) < 2
+        or len(cleaned) > 120
+        or not unicodedata.category(cleaned[0]).startswith("L")
+        or not all(_is_name_char(ch) for ch in cleaned)
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={

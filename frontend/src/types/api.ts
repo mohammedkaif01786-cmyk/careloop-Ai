@@ -176,6 +176,7 @@ export interface ConversationTurnRequest {
   session_id: string;
   message: string;
   input_channel: "voice" | "text";
+  preferred_language?: string;
   selected_schedule_slot_id?: string | null;
   confirmation_token?: string | null;
   confirm_decision?: "confirm" | "reject" | null;
@@ -195,6 +196,7 @@ export interface ConversationTurnResponse {
   booking_verification_status?: BookingOperationResponse | null;
   recovery_pending: boolean;
   nlu_status: string;
+  response_language?: string;
 }
 
 export interface EmergencyGuidanceAlert {

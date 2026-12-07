@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { SUPPORTED_LANGUAGES } from "../utils/i18n.ts";
 import {
   formatVoiceMachineStateLabel,
   type SilenceGracePreset,
@@ -151,12 +152,15 @@ export function VoiceControlsBar({
             <select
               value={locale}
               onChange={(e) => onLocaleChange(e.target.value as SpeechLocale)}
-              disabled={listening || busy}
+              disabled={busy}
               aria-label="Speech recognition language"
               className="voice-locale-select"
             >
-              <option value="en-IN">English (India · en-IN)</option>
-              <option value="en-US">English (US · en-US)</option>
+              {SUPPORTED_LANGUAGES.map((lang) => (
+                <option key={lang.code} value={lang.code}>
+                  {lang.nativeLabel} · {lang.code}
+                </option>
+              ))}
             </select>
           </label>
         </div>

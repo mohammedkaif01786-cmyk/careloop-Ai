@@ -728,6 +728,27 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
   const stage = response.session_state.workflow_stage;
   const missing = response.missing_fields ?? [];
   const backendMsg = response.assistant_message.trim();
+  const respLang = response.response_language ?? "en-IN";
+
+  if (!respLang.startsWith("en")) {
+    if (stage === "REGISTRATION_CONFIRMATION" || stage === "BOOKING_CONFIRMATION") {
+      if (respLang.startsWith("hi"))
+        return "कृपया स्क्रीन पर अपने विवरण की समीक्षा करें और जारी रखने के लिए Confirm पर क्लिक करें।";
+      if (respLang.startsWith("kn"))
+        return "ದಯವಿಟ್ಟು ಪರದೆಯ ಮೇಲೆ ನಿಮ್ಮ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು Confirm ಒತ್ತಿರಿ.";
+      if (respLang.startsWith("ur"))
+        return "براہِ کرم اسکرین پر اپنی تفصیلات دیکھیں اور Confirm پر کلک کریں۔";
+    }
+    if (stage === "VERIFIED_BOOKING" && response.booking_verification_status?.verified_post_commit) {
+      if (respLang.startsWith("hi"))
+        return "आपका अपॉइंटमेंट पक्का और सत्यापित हो गया है। कृपया अपनी रसीद सुरक्षित रखें।";
+      if (respLang.startsWith("kn"))
+        return "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ ಮತ್ತು ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ.";
+      if (respLang.startsWith("ur"))
+        return "آپ کی اپائنٹمنٹ تصدیق شدہ اور محفوظ ہو گئی ہے۔";
+    }
+    return backendMsg;
+  }
 
   if (response.session_state.consent_status !== "granted") {
     return backendMsg;

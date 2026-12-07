@@ -54,6 +54,11 @@ import {
   type VoiceMode,
 } from "../utils/voiceController.ts";
 import {
+  getLanguageMetadata,
+  getLanguageSwitchNotice,
+  getMissingNativeVoiceNotice,
+} from "../utils/i18n.ts";
+import {
   buildProactiveSpokenReply,
   prepareVoiceTranscript,
   resolveExpectedField,
@@ -266,6 +271,9 @@ export function PatientPortalPage() {
       const started = speakSanitizedResponse(text, speechLocaleRef.current, {
         rate: voiceRateRef.current,
         stopMicBeforeSpeak: stopListening,
+        onNativeVoiceUnavailable: () => {
+          setVoiceNotice(getMissingNativeVoiceNotice(speechLocaleRef.current));
+        },
         callbacks: {
           onStart: () => {
             setSpeaking(true);
@@ -287,6 +295,32 @@ export function PatientPortalPage() {
       }
     },
     [stopListening],
+  );
+
+  const handleLocaleChange = useCallback(
+    (nextLocale: SpeechLocale) => {
+      if (nextLocale === speechLocaleRef.current) return;
+      const wasListening = listening || Boolean(recognitionRef.current);
+      stopListening();
+      stopSpeaking();
+      setSpeechLocale(nextLocale);
+      speechLocaleRef.current = nextLocale;
+      setVoiceNotice(getLanguageSwitchNotice(nextLocale));
+      if (
+        wasListening &&
+        voiceModeRef.current === "smart" &&
+        smartWantedRef.current &&
+        consentGrantedRef.current &&
+        !isLockedClinicalRef.current &&
+        !pendingConfirmationRef.current &&
+        !hasUnresolvedOpRef.current
+      ) {
+        window.setTimeout(() => {
+          startListeningRef.current?.();
+        }, 120);
+      }
+    },
+    [listening, stopListening, stopSpeaking],
   );
 
   useEffect(() => {
@@ -546,6 +580,7 @@ export function PatientPortalPage() {
           const { httpStatus, data } = await careloopApi.sendConversationTurn(
             {
               ...turnPayload,
+              preferred_language: turnPayload.preferred_language ?? speechLocaleRef.current,
               session_id: creds.id,
             },
             creds.token,
@@ -1435,7 +1470,11 @@ export function PatientPortalPage() {
           />
 
           {/* Conversation Transcript & Text Composer */}
-          <section className="card chat-card" aria-label="Conversation transcript">
+          <section
+            className="card chat-card"
+            dir={getLanguageMetadata(speechLocale).dir}
+            aria-label="Conversation transcript"
+          >
             <div className="panel-header-row">
               <h2 className="section-heading">Reception Conversation</h2>
               <span className="muted-caption">
@@ -1483,7 +1522,7 @@ export function PatientPortalPage() {
               hasPendingConfirmation={Boolean(pendingConfirmation)}
               hasUnresolvedOperation={hasUnresolvedOperation}
               locale={speechLocale}
-              onLocaleChange={setSpeechLocale}
+              onLocaleChange={handleLocaleChange}
               voiceRate={voiceRate}
               onVoiceRateChange={setVoiceRate}
               silenceGracePreset={silenceGracePreset}

@@ -11,7 +11,7 @@
  *   confirmation directly; protected writes require explicit confirmation with a single-use token.
  */
 
-export type SpeechLocale = "en-IN" | "en-US";
+export type SpeechLocale = "en-IN" | "hi-IN" | "kn-IN" | "ur-IN" | "en-US";
 export type VoiceMode = "manual" | "smart";
 export type SilenceGracePreset = "fast" | "balanced" | "patient";
 
@@ -755,22 +755,31 @@ export function mapRecognitionError(errorCode?: string): {
   }
 }
 
-export function pickPreferredEnglishVoice(
+export function pickPreferredVoiceForLanguage(
   voices: SpeechSynthesisVoiceLike[],
   locale: SpeechLocale,
 ): SpeechSynthesisVoiceLike | null {
   if (!voices || voices.length === 0) return null;
   const lowerLocale = locale.toLowerCase();
+  const baseLang = lowerLocale.split("-")[0];
 
   const scoreVoice = (v: SpeechSynthesisVoiceLike): number => {
     const lang = (v.lang || "").toLowerCase();
     const name = (v.name || "").toLowerCase();
     let score = 0;
-    if (lang === lowerLocale) score += 100;
-    else if (lang.startsWith("en-in")) score += 70;
-    else if (lang.startsWith("en-us") || lang.startsWith("en-gb")) score += 50;
-    else if (lang.startsWith("en")) score += 30;
-    else return -1;
+
+    if (baseLang === "en") {
+      if (lang === lowerLocale) score += 100;
+      else if (lang.startsWith("en-in")) score += 70;
+      else if (lang.startsWith("en-us") || lang.startsWith("en-gb")) score += 50;
+      else if (lang.startsWith("en")) score += 30;
+      else return -1;
+    } else {
+      // Strictly require matching non-English language family (never fall back to English voice!)
+      if (lang === lowerLocale) score += 100;
+      else if (lang.startsWith(baseLang)) score += 75;
+      else return -1;
+    }
 
     if (name.includes("natural") || name.includes("google") || name.includes("neural")) score += 15;
     if (v.localService) score += 5;
@@ -788,6 +797,13 @@ export function pickPreferredEnglishVoice(
     }
   }
   return best;
+}
+
+export function pickPreferredEnglishVoice(
+  voices: SpeechSynthesisVoiceLike[],
+  locale: SpeechLocale,
+): SpeechSynthesisVoiceLike | null {
+  return pickPreferredVoiceForLanguage(voices, locale);
 }
 
 /**
@@ -833,6 +849,7 @@ export function speakSanitizedResponse(
     env?: BrowserSpeechEnv;
     rate?: number;
     stopMicBeforeSpeak?: () => void;
+    onNativeVoiceUnavailable?: () => void;
     callbacks?: SpeakCallbacks;
   } = {},
 ): boolean {
@@ -845,6 +862,14 @@ export function speakSanitizedResponse(
 
   const spokenText = sanitizeTextForSpeech(rawText);
   if (!spokenText) return false;
+
+  const voices = env.speechSynthesis.getVoices();
+  const preferredVoice = pickPreferredVoiceForLanguage(voices, locale);
+  if (!locale.startsWith("en") && !preferredVoice) {
+    // Never silently pretend an unrelated English voice speaks Hindi/Kannada/Urdu.
+    options.onNativeVoiceUnavailable?.();
+    return false;
+  }
 
   // Prevent acoustic feedback: stop mic capture and cancel previous utterance first.
   options.stopMicBeforeSpeak?.();
@@ -859,7 +884,6 @@ export function speakSanitizedResponse(
   utterance.rate = clampedRate;
   utterance.pitch = 1.0;
 
-  const preferredVoice = pickPreferredEnglishVoice(env.speechSynthesis.getVoices(), locale);
   if (preferredVoice) {
     utterance.voice = preferredVoice;
   }

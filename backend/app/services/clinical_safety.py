@@ -52,7 +52,8 @@ NON_CLINICAL_IDIOMS = (
 )
 
 NEGATION_CUES = re.compile(
-    r"\b(?:no|not|without|never|denies|denied|free of|none|negative for)\b",
+    r"(?:\b(?:no|not|without|never|denies|denied|free of|none|negative for|nahi|nahin|illa)\b|"
+    r"नहीं|बिना|ಇಲ್ಲ|ನಿಲ್ಲದೆ|نہیں|بغیر)",
     re.IGNORECASE,
 )
 CLAUSE_BREAK = re.compile(r"[.;,!?]|\b(?:but|however|except|although|yet)\b", re.IGNORECASE)
@@ -66,7 +67,10 @@ EMERGENCY_RULES: List[Tuple[str, re.Pattern[str], bool]] = [
     (
         "cardiac_red_flag",
         re.compile(
-            r"\b(?:chest pain|chest tightness|chest pressure|heart attack|crushing pain)\b",
+            r"(?:\b(?:chest pain|chest tightness|chest pressure|heart attack|crushing pain|seene mein dard|dil ka daura|ede novu)\b|"
+            r"सीने\s*में\s*दर्द|छाती\s*में\s*दर्द|दिल\s*का\s*दौरा|"
+            r"ಎದೆ\s*ನೋವು|ಹೃದಯಾಘಾತ|"
+            r"سینے\s*میں\s*درد|دل\s*کا\s*دورہ)",
             re.IGNORECASE,
         ),
         True,
@@ -74,7 +78,10 @@ EMERGENCY_RULES: List[Tuple[str, re.Pattern[str], bool]] = [
     (
         "respiratory_red_flag",
         re.compile(
-            r"\b(?:can't breathe|cannot breathe|trouble breathing|shortness of breath|difficulty breathing|gasping for air|choking)\b",
+            r"(?:\b(?:can't breathe|cannot breathe|trouble breathing|shortness of breath|difficulty breathing|gasping for air|choking|saans nahi|saans lene mein takleef|usirata)\b|"
+            r"सांस\s*(?:नहीं|लेने\s*में\s*तकलीफ|फूलना)|दम\s*घुट|"
+            r"ಉಸಿರಾಟದ\s*ತೊಂದರೆ|ಉಸಿರಾಡಲು\s*ಕಷ್ಟ|"
+            r"سانس\s*(?:نہیں|لینے\s*میں\s*دشواری))",
             re.IGNORECASE,
         ),
         True,
@@ -82,7 +89,10 @@ EMERGENCY_RULES: List[Tuple[str, re.Pattern[str], bool]] = [
     (
         "neuro_stroke_red_flag",
         re.compile(
-            r"\b(?:stroke|slurred speech|facial droop|face drooping|one side weak|sudden numbness|unconscious|passed out|fainted|seizure|convulsion)\b",
+            r"(?:\b(?:stroke|slurred speech|facial droop|face drooping|one side weak|sudden numbness|unconscious|passed out|fainted|seizure|convulsion|behosh|praajne)\b|"
+            r"बेहोश|चक्कर\s*आकर\s*गिर|दौरा\s*पड़|"
+            r"ಪ್ರಜ್ಞೆ\s*ತಪ್ಪಿದೆ|ಮೂರ್ಛೆ|"
+            r"بے\s*ہوش|دورہ)",
             re.IGNORECASE,
         ),
         True,
@@ -90,7 +100,10 @@ EMERGENCY_RULES: List[Tuple[str, re.Pattern[str], bool]] = [
     (
         "bleeding_trauma_red_flag",
         re.compile(
-            r"\b(?:severe bleeding|heavy bleeding|won't stop bleeding|coughing up blood|vomiting blood|head injury|anaphylaxis|throat swelling|swelling tongue)\b",
+            r"(?:\b(?:severe bleeding|heavy bleeding|won't stop bleeding|coughing up blood|vomiting blood|head injury|anaphylaxis|throat swelling|swelling tongue)\b|"
+            r"तेज\s*खून|खून\s*नहीं\s*रुक|खून\s*की\s*उल्टी|"
+            r"ತೀವ್ರ\s*ರಕ್ತಸ್ರಾವ|ರಕ್ತ\s*ವಾಂತಿ|"
+            r"شدید\s*خون)",
             re.IGNORECASE,
         ),
         True,
@@ -126,19 +139,22 @@ UNCERTAIN_SYMPTOM_RULES: List[Tuple[str, re.Pattern[str]]] = [
     (
         "general_symptom_mention",
         re.compile(
-            r"\b(?:dizzy|dizziness|fever|high temperature|vomiting|nausea|chest discomfort|palpitations|rash|swelling|short of breath|feeling faint|hurts|severe pain|abdominal pain|stomach pain|migraine|bleeding)\b",
+            r"(?:\b(?:dizzy|dizziness|fever|high temperature|vomiting|nausea|chest discomfort|palpitations|rash|swelling|short of breath|feeling faint|hurts|severe pain|abdominal pain|stomach pain|migraine|bleeding)\b|"
+            r"बुखार|तेज\s*दर्द|उल्टी|चक्कर|ಜ್ವರ|ತೀವ್ರ\s*ನೋವು|ವಾಂತಿ|بخار|شدید\s*درد)",
             re.IGNORECASE,
         ),
     ),
 ]
 
 HUMAN_ASSISTANCE_PATTERN = re.compile(
-    r"\b(?:human|receptionist|real person|speak to someone|talk to someone|staff member|operator|agent)\b",
+    r"(?:\b(?:human|receptionist|real person|speak to someone|talk to someone|staff member|operator|agent)\b|"
+    r"इंसान|स्टाफ|रिसेप्शनिस्ट|ಸಿಬ್ಬಂದಿ|ರಿಸೆಪ್ಷನಿಸ್ಟ್|عملہ|استقبالیہ)",
     re.IGNORECASE,
 )
 
 ADMIN_INTENT_PATTERN = re.compile(
-    r"\b(?:book|appointment|schedule|register|registration|available|availability|slot|slots|doctor|clinic|primary care|cardiology|pediatrics|urgent care|checkup|annual physical|consent|confirm)\b",
+    r"(?:\b(?:book|appointment|schedule|register|registration|available|availability|slot|slots|doctor|clinic|primary care|cardiology|pediatrics|urgent care|checkup|annual physical|consent|confirm)\b|"
+    r"अपॉइंटमेंट|डॉक्टर|पंजीकरण|विभाग|ಸ್ಲಾಟ್|ಅಪಾಯಿಂಟ್|ವೈದ್ಯ|ನೋಂದಣಿ|اپائنٹمنٹ|ڈاکٹر)",
     re.IGNORECASE,
 )
 
@@ -159,8 +175,14 @@ def _normalize_bounded_text(raw_text: str) -> str:
     return " ".join(lowered.split())
 
 
-def _is_match_negated(text: str, match_start: int) -> bool:
-    """Check local clause window before a match for explicit negation cues.
+POST_NEGATION_CUES = re.compile(
+    r"(?:\b(?:nahi|nahin|illa)\b|नहीं|ಇಲ್ಲ|نہیں)",
+    re.IGNORECASE,
+)
+
+
+def _is_match_negated(text: str, match_start: int, match_end: Optional[int] = None) -> bool:
+    """Check local clause window before (and SOV post-clause after) a match for explicit negation cues.
 
     Does not treat uncertainty phrases ('not sure if ...') as negating clinical risk.
     """
@@ -171,7 +193,16 @@ def _is_match_negated(text: str, match_start: int) -> bool:
     local_clause = clause_parts[-1] if clause_parts else prefix
     if AMBIGUOUS_UNCERTAINTY.search(local_clause):
         return False
-    return bool(NEGATION_CUES.search(local_clause))
+    if NEGATION_CUES.search(local_clause):
+        return True
+    if match_end is not None:
+        suffix = text[match_end : match_end + 24]
+        local_suffix = CLAUSE_BREAK.split(suffix)[0]
+        if AMBIGUOUS_UNCERTAINTY.search(local_suffix):
+            return False
+        if POST_NEGATION_CUES.search(local_suffix):
+            return True
+    return False
 
 
 def classify_patient_input(raw_text: str) -> Tuple[ClinicalClassification, List[str]]:
@@ -183,7 +214,7 @@ def classify_patient_input(raw_text: str) -> Tuple[ClinicalClassification, List[
     matched_emergency: List[str] = []
     for category, pattern, allow_negation in EMERGENCY_RULES:
         for match in pattern.finditer(text):
-            if allow_negation and _is_match_negated(text, match.start()):
+            if allow_negation and _is_match_negated(text, match.start(), match.end()):
                 continue
             matched_emergency.append(category)
             break
