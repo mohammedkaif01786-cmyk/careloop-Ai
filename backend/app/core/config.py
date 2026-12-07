@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     supabase_jwt_secret: str = Field(default="")
 
     gemini_api_key: str = Field(default="")
-    gemini_model: str = Field(default="gemini-2.5-flash")
+    gemini_model: str = Field(default="gemini-3.5-flash")
 
     @property
     def cors_origin_list(self) -> List[str]:
