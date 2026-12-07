@@ -9,6 +9,8 @@ import type {
   WorkflowStage,
 } from "../types/api";
 
+import { formatTicketDeliveryStateLabel } from "../utils/safetyAndRecovery.ts";
+
 export interface TurnDispatchOptions {
   operationId?: string;
 }
@@ -22,6 +24,8 @@ interface StageActionPanelProps {
   availableSlots: AvailableSlotItem[];
   handoffResult: HandoffTicketResult | null;
   stageError?: string | null;
+  isLockedClinical?: boolean;
+  hasUnresolvedOperation?: boolean;
   busy: boolean;
   onSendTurn: (
     payload: Omit<ConversationTurnRequest, "session_id">,
@@ -32,10 +36,28 @@ interface StageActionPanelProps {
 
 const DEPARTMENTS = ["Primary Care", "Cardiology", "Pediatrics", "Urgent Care"];
 
+const FRIENDLY_FIELD_LABELS: Record<string, string> = {
+  full_name: "Full Name",
+  dob: "Date of Birth",
+  phone: "Phone Number",
+  email: "Email Address",
+  consent: "Synthetic Consent",
+  consent_version: "Consent Version",
+  specialty: "Department",
+  preferred_date_ist: "Preferred Date",
+  schedule_slot_id: "Appointment Slot",
+  reason: "Visit Reason",
+  explicit_confirmation: "Confirmation",
+};
+
 function formatSummaryLabel(key: string): string {
   return key
     .replace(/_/g, " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function formatFriendlyField(key: string): string {
+  return FRIENDLY_FIELD_LABELS[key] ?? formatSummaryLabel(key);
 }
 
 function formatIstDateAndTime(isoString?: string | null): { date: string; time: string } {
@@ -85,6 +107,8 @@ export function StageActionPanel({
   availableSlots,
   handoffResult,
   stageError,
+  isLockedClinical = false,
+  hasUnresolvedOperation = false,
   busy,
   onSendTurn,
   onCheckOperation,
@@ -110,6 +134,7 @@ export function StageActionPanel({
 
   const stage: WorkflowStage = lastResponse.session_state.workflow_stage;
   const collected = lastResponse.collected_fields ?? {};
+  const bookingControlsDisabled = busy || isLockedClinical || hasUnresolvedOperation;
 
   const handleSubmitRegistrationFields = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,6 +158,21 @@ export function StageActionPanel({
         <span className="nlu-chip">Engine: {lastResponse.nlu_status}</span>
       </div>
 
+      {isLockedClinical && (
+        <div className="clinical-lock-notice" role="status">
+          <strong>Clinical Safety Lock Active:</strong> Routine synthetic registration and new
+          booking actions are disabled for this session. Any previously confirmed appointment remains
+          preserved below.
+        </div>
+      )}
+
+      {hasUnresolvedOperation && !isLockedClinical && (
+        <div className="unresolved-note" role="status">
+          <strong>Unresolved Booking Outcome:</strong> Reconcile the original booking operation
+          below before starting another appointment action.
+        </div>
+      )}
+
       {/* Consent Card */}
       {(stage === "GREETING" || stage === "CONSENT") && (
         <div className="stage-box">
@@ -150,7 +190,7 @@ export function StageActionPanel({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy}
+              disabled={bookingControlsDisabled}
               onClick={() => onSendTurn({ message: "Yes, I consent", input_channel: "text" })}
             >
               Grant Synthetic Consent
@@ -158,7 +198,7 @@ export function StageActionPanel({
             <button
               type="button"
               className="btn btn-secondary"
-              disabled={busy}
+              disabled={bookingControlsDisabled}
               onClick={() => onSendTurn({ message: "Decline consent", input_channel: "text" })}
             >
               Decline Consent
@@ -172,13 +212,16 @@ export function StageActionPanel({
         <div className="stage-box">
           <p className="stage-intro">
             Provide <strong>synthetic-only</strong> patient details via chat or structured fields
-            below. Missing: <strong>{lastResponse.missing_fields.join(", ") || "none"}</strong>
+            below. Still needed:{" "}
+            <strong>
+              {lastResponse.missing_fields.map(formatFriendlyField).join(", ") || "none"}
+            </strong>
           </p>
           {Object.keys(collected).length > 0 && (
             <div className="collected-box">
               {Object.entries(collected).map(([k, v]) => (
                 <span key={k} className="kv-chip">
-                  {k}: <strong>{String(v)}</strong>
+                  {formatFriendlyField(k)}: <strong>{String(v)}</strong>
                 </span>
               ))}
             </div>
@@ -196,10 +239,10 @@ export function StageActionPanel({
                 />
               </label>
               <label className="field-label">
-                Date of Birth (YYYY-MM-DD)
+                Date of Birth (DD/MM/YYYY or YYYY-MM-DD)
                 <input
                   type="text"
-                  placeholder="1994-05-12"
+                  placeholder="15/06/2002 or 2002-06-15"
                   value={dob}
                   onChange={(e) => setDob(e.target.value)}
                   disabled={busy}
@@ -226,7 +269,7 @@ export function StageActionPanel({
                 />
               </label>
             </div>
-            <button type="submit" className="btn btn-primary" disabled={busy}>
+            <button type="submit" className="btn btn-primary" disabled={bookingControlsDisabled}>
               Submit Synthetic Details
             </button>
           </form>
@@ -324,7 +367,7 @@ export function StageActionPanel({
                   type="button"
                   className="btn btn-primary"
                   disabled={
-                    busy ||
+                    bookingControlsDisabled ||
                     !pendingConfirmation.operation_id ||
                     !pendingConfirmation.confirmation_token
                   }
@@ -350,7 +393,7 @@ export function StageActionPanel({
                   type="button"
                   className="btn btn-danger-outline"
                   disabled={
-                    busy ||
+                    bookingControlsDisabled ||
                     !pendingConfirmation.operation_id ||
                     !pendingConfirmation.confirmation_token
                   }
@@ -484,7 +527,7 @@ export function StageActionPanel({
                   key={dept}
                   type="button"
                   className={`btn ${selected ? "btn-primary" : "btn-secondary"}`}
-                  disabled={busy}
+                  disabled={bookingControlsDisabled}
                   onClick={() =>
                     onSendTurn({
                       message: `I would like ${dept} ${preferredDate ? `on ${preferredDate}` : ""} for ${visitReason}`,
@@ -514,7 +557,7 @@ export function StageActionPanel({
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={busy}
+                      disabled={bookingControlsDisabled}
                       onClick={() =>
                         onSendTurn({
                           message: `Select slot ${slot.display_label_ist}`,
@@ -640,7 +683,7 @@ export function StageActionPanel({
           <dl className="summary-grid">
             <div className="summary-row">
               <dt>Delivery State</dt>
-              <dd>{handoffResult.delivery_state}</dd>
+              <dd>{formatTicketDeliveryStateLabel(handoffResult.delivery_state)}</dd>
             </div>
             <div className="summary-row">
               <dt>Queue Label</dt>

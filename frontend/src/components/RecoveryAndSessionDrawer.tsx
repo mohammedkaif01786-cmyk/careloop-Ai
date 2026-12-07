@@ -8,6 +8,7 @@ interface RecoveryAndSessionDrawerProps {
   recoveryData: SessionRecoverResponse | null;
   operationIdInput: string;
   onOperationIdChange: (val: string) => void;
+  hasUnresolvedOperation?: boolean;
   busy: boolean;
   onRefreshStatus: () => Promise<void>;
   onRecoverSession: () => Promise<void>;
@@ -23,6 +24,7 @@ export function RecoveryAndSessionDrawer({
   recoveryData,
   operationIdInput,
   onOperationIdChange,
+  hasUnresolvedOperation = false,
   busy,
   onRefreshStatus,
   onRecoverSession,
@@ -126,12 +128,24 @@ export function RecoveryAndSessionDrawer({
             <button
               type="button"
               className="btn btn-danger-outline btn-sm"
-              disabled={busy}
+              disabled={busy || hasUnresolvedOperation}
+              title={
+                hasUnresolvedOperation
+                  ? "Reconcile the pending booking operation before clearing this session"
+                  : "Clear session credentials stored in this browser tab"
+              }
               onClick={onResetSession}
             >
               Clear Tab Session
             </button>
           </div>
+
+          {hasUnresolvedOperation && (
+            <p className="unresolved-note" role="status">
+              Unresolved booking outcome pending reconciliation. Check operation status above before
+              starting a new booking or clearing this session.
+            </p>
+          )}
 
           <div className="op-lookup">
             <label className="field-label">

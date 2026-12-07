@@ -65,10 +65,18 @@ def validate_dob(dob_val: date) -> date:
 
 
 def normalize_synthetic_phone(raw_phone: str) -> str:
-    """Normalize phone into E.164 format and validate digits."""
+    """Normalize phone into E.164 format, supporting Indian 10-digit, 0-prefix, 91, and +91 formats."""
     stripped = re.sub(r"[\s\-().]", "", raw_phone.strip())
+    if stripped.startswith("00"):
+        stripped = f"+{stripped[2:]}"
+    if stripped.startswith("+910") and len(stripped) == 14:
+        stripped = f"+91{stripped[4:]}"
     if not stripped.startswith("+"):
-        if re.fullmatch(r"\d{10}", stripped):
+        if re.fullmatch(r"0[6-9]\d{9}", stripped):
+            stripped = f"+91{stripped[1:]}"
+        elif re.fullmatch(r"91[6-9]\d{9}", stripped):
+            stripped = f"+{stripped}"
+        elif re.fullmatch(r"\d{10}", stripped):
             # Default 10-digit synthetic test numbers to +1 if US 555 test range, else +91
             prefix = "+1" if stripped.startswith("555") else "+91"
             stripped = f"{prefix}{stripped}"
@@ -79,7 +87,7 @@ def normalize_synthetic_phone(raw_phone: str) -> str:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "error": "invalid_phone",
-                "message": "Phone must be a valid E.164 or 10-digit synthetic contact number.",
+                "message": "Please provide a valid 10-digit or +91 Indian contact number (for example: 9900007722 or +91 99000 07722).",
             },
         )
     return stripped

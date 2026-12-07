@@ -27,6 +27,7 @@ from app.schemas.safety import ClinicalClassification, DestinationQueue
 from app.schemas.sessions import ConsentActionRequest
 from app.services.availability_service import IST_TZ, list_available_slots
 from app.services.booking_service import confirm_and_execute_booking, propose_booking
+from app.services.demographic_parser import extract_local_demographics, parse_dob_indian
 from app.services.clinical_safety import (
     EMERGENCY_112_GUIDANCE,
     classify_patient_input,
@@ -150,7 +151,7 @@ def _missing_fields_for_stage(stage: str, collected: Dict[str, Any], consent_sta
 
 
 def _deterministic_fallback_extraction(user_text: str, fsm_state: str) -> NLUExtractionPayload:
-    """Fallback extraction when Gemini times out or quota is exhausted."""
+    """Deterministic local extraction when NLU is skipped, falls back, or during registration."""
     fields = ExtractedNLUFields()
     dept = _normalize_department(user_text)
     if dept:
@@ -161,30 +162,16 @@ def _deterministic_fallback_extraction(user_text: str, fsm_state: str) -> NLUExt
         fields.preferred_date_text = "tomorrow"
     elif "today" in lowered:
         fields.preferred_date_text = "today"
-    else:
+    elif fsm_state not in {"REGISTERING", "IDENTIFYING"}:
         iso_m = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", user_text)
         if iso_m:
-            if fsm_state in {"REGISTERING", "IDENTIFYING"}:
-                fields.dob = iso_m.group(1)
-            else:
-                fields.preferred_date_text = iso_m.group(1)
+            fields.preferred_date_text = iso_m.group(1)
 
-    phone_m = re.search(r"(\+?\d[\d\s\-]{8,16}\d)", user_text)
-    if phone_m:
-        fields.phone = phone_m.group(1)
-
-    email_m = re.search(r"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})", user_text)
-    if email_m:
-        fields.email = email_m.group(1)
-
-    name_m = re.search(
-        r"\b(?:my\s+(?:full\s+)?name\s+is|full\s+name\s*[:=]\s*|patient\s+name\s*[:=]\s*)"
-        r"\s*([A-Za-z][A-Za-z\s\-'.]{1,60}?)(?=\s*(?:,|;|\.|dob\b|date\s+of\s+birth\b|born\b|phone\b|email\b|$))",
-        user_text,
-        re.IGNORECASE,
-    )
-    if name_m:
-        fields.full_name = name_m.group(1).strip()
+    demo = extract_local_demographics(user_text, fsm_state=fsm_state)
+    fields.full_name = demo.full_name
+    fields.dob = demo.dob
+    fields.phone = demo.phone
+    fields.email = demo.email
 
     reason_m = re.search(r"\b(?:reason|for)\s+(?:is\s+)?([A-Za-z0-9\s,.\-]{4,120})", user_text, re.IGNORECASE)
     if reason_m and fsm_state == "SLOT_SELECTION":
@@ -202,7 +189,7 @@ def _deterministic_fallback_extraction(user_text: str, fsm_state: str) -> NLUExt
         ]
     )
     intent = "book_appointment" if (fields.specialty or fields.preferred_date_text or fsm_state == "SLOT_SELECTION") else (
-        "register_patient" if (fields.full_name or fields.dob or fields.phone or fsm_state in {"REGISTERING", "IDENTIFYING"}) else "clarify"
+        "register_patient" if (fields.full_name or fields.dob or fields.phone or demo.validation_errors or fsm_state in {"REGISTERING", "IDENTIFYING"}) else "clarify"
     )
     return NLUExtractionPayload(
         intent=intent,  # type: ignore[arg-type]
@@ -210,6 +197,60 @@ def _deterministic_fallback_extraction(user_text: str, fsm_state: str) -> NLUExt
         clarification_required=not has_any,
         proposed_next_step="ask_clarification" if not has_any else "propose_booking",
     )
+
+
+def _format_patient_registration_prompt(
+    missing_reg: List[str],
+    validation_errors: List[str],
+) -> str:
+    """Build friendly patient-facing guidance without exposing internal field names."""
+    label_map = {
+        "full_name": "full name",
+        "dob": "date of birth",
+        "phone": "phone number",
+        "email": "email address",
+    }
+    friendly_missing = [label_map.get(f, f) for f in missing_reg]
+
+    hints: List[str] = []
+    if "dob_ambiguous" in validation_errors:
+        hints.append(
+            "Your date of birth could match more than one day/month order; please clarify using "
+            "YYYY-MM-DD (for example: 2002-07-04) or month name (for example: 04 July 2002)."
+        )
+    elif "dob" in validation_errors:
+        hints.append(
+            "The date of birth could not be verified as a valid calendar date; try 15/06/2002, "
+            "2002-06-15, or 15 June 2002."
+        )
+    if "phone" in validation_errors:
+        hints.append(
+            "Please provide a valid 10-digit or +91 Indian phone number (for example: 9900007722 or +91 99000 07722)."
+        )
+    if "full_name" in validation_errors:
+        hints.append(
+            "Please share your full name using letters only (for example: My full name is Rohan Synthetic)."
+        )
+    if "email" in validation_errors:
+        hints.append(
+            "Please check the email address format (for example: name@example.invalid)."
+        )
+
+    if len(friendly_missing) == 1:
+        missing_text = friendly_missing[0]
+    elif len(friendly_missing) > 1:
+        missing_text = ", ".join(friendly_missing[:-1]) + f" and {friendly_missing[-1]}"
+    else:
+        missing_text = "registration details"
+
+    base = f"To complete your synthetic registration, please share your {missing_text}."
+    if hints:
+        return f"{' '.join(hints)} {base}"
+    if missing_reg == ["dob"]:
+        return f"{base} You can enter DD/MM/YYYY (e.g. 15/06/2002), YYYY-MM-DD, or '15 June 2002'."
+    if missing_reg == ["phone"]:
+        return f"{base} You can enter a 10-digit or +91 number (e.g. 9900007722 or +91 99000 07722)."
+    return base
 
 
 def _refresh_session_row(session_id: UUID) -> Dict[str, Any]:
@@ -699,13 +740,23 @@ def process_conversation_turn(
 
     # 6. Local deterministic extraction + Privacy-Hardened Gemini NLU (NO DB lock held!)
     expected_seq = session["last_checkpoint_seq"]
+    local_demo = extract_local_demographics(req.message, fsm_state=session["fsm_state"])
     local_proposal = _deterministic_fallback_extraction(req.message, session["fsm_state"])
+    pre_validation_errors: List[str] = list(local_demo.validation_errors)
 
     if req.registration_data is not None:
+        pre_validation_errors = []
         if req.registration_data.full_name and req.registration_data.full_name.strip():
             local_proposal.extracted_fields.full_name = req.registration_data.full_name.strip()
         if req.registration_data.dob and req.registration_data.dob.strip():
-            local_proposal.extracted_fields.dob = req.registration_data.dob.strip()
+            dob_parsed = parse_dob_indian(req.registration_data.dob.strip())
+            if dob_parsed.iso_date:
+                local_proposal.extracted_fields.dob = dob_parsed.iso_date
+            elif dob_parsed.ambiguous:
+                local_proposal.extracted_fields.dob = None
+                pre_validation_errors.append("dob_ambiguous")
+            else:
+                local_proposal.extracted_fields.dob = req.registration_data.dob.strip()
         if req.registration_data.phone and req.registration_data.phone.strip():
             local_proposal.extracted_fields.phone = req.registration_data.phone.strip()
         if req.registration_data.email and req.registration_data.email.strip():
@@ -717,6 +768,7 @@ def process_conversation_turn(
             local_proposal.extracted_fields.dob,
             local_proposal.extracted_fields.phone,
             local_proposal.extracted_fields.email,
+            bool(pre_validation_errors),
         ]
     )
     privacy_report = sanitize_administrative_text_for_gemini(req.message)
@@ -804,13 +856,14 @@ def process_conversation_turn(
                 target_fsm = "SLOT_SELECTION"
 
             # Merge validated fields incrementally (never overwrite valid patient_id or bypass VAE)
-            validation_errors: List[str] = []
+            validation_errors: List[str] = list(pre_validation_errors)
             if extracted.full_name:
                 try:
                     new_slots["full_name"] = normalize_full_name(extracted.full_name)
                     progress_made = True
                 except HTTPException:
-                    validation_errors.append("full_name")
+                    if "full_name" not in validation_errors:
+                        validation_errors.append("full_name")
 
             if extracted.dob:
                 try:
@@ -819,14 +872,16 @@ def process_conversation_turn(
                     new_slots["dob"] = parsed_dob.isoformat()
                     progress_made = True
                 except (ValueError, HTTPException):
-                    validation_errors.append("dob")
+                    if "dob" not in validation_errors:
+                        validation_errors.append("dob")
 
             if extracted.phone:
                 try:
                     new_slots["phone"] = normalize_synthetic_phone(extracted.phone)
                     progress_made = True
                 except HTTPException:
-                    validation_errors.append("phone")
+                    if "phone" not in validation_errors:
+                        validation_errors.append("phone")
 
             if extracted.email:
                 try:
@@ -835,7 +890,8 @@ def process_conversation_turn(
                         new_slots["email"] = norm_email
                         progress_made = True
                 except HTTPException:
-                    validation_errors.append("email")
+                    if "email" not in validation_errors:
+                        validation_errors.append("email")
 
             dept = _normalize_department(extracted.specialty)
             if dept:
@@ -963,10 +1019,10 @@ def process_conversation_turn(
                 )
             )
 
-        err_hint = f" Invalid format for: {', '.join(validation_errors)}." if validation_errors else ""
+        friendly_prompt = _format_patient_registration_prompt(missing_reg, validation_errors)
         return _finalize(
             ConversationTurnResponse(
-                assistant_message=f"To complete synthetic registration, please provide your {', '.join(missing_reg)}.{err_hint}",
+                assistant_message=friendly_prompt,
                 session_state=SessionStageInfo(
                     fsm_state=fresh["fsm_state"],
                     workflow_stage="REGISTRATION",

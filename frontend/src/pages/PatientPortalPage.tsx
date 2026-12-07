@@ -28,6 +28,10 @@ import {
   loadStoredSession,
   saveStoredSession,
 } from "../utils/sessionStorage";
+import {
+  hasUnresolvedBookingOperation,
+  reconstructHandoffFromClinicalSafety,
+} from "../utils/safetyAndRecovery.ts";
 
 function mapFsmToStage(fsm: string, collected: Record<string, unknown>): WorkflowStage {
   switch (fsm) {
@@ -109,19 +113,20 @@ export function PatientPortalPage() {
   );
 
   const applyRecoveredState = useCallback(
-    (rec: SessionRecoverResponse, token: string) => {
+    (rec: SessionRecoverResponse, token: string, fallbackOperationId?: string) => {
       const s = rec.session;
       setSessionId(s.session_id);
       setSessionToken(token);
       setExpiresAt(s.expires_at);
       setSessionStatus(s);
       setRecoveryData(rec);
-      setIsLockedClinical(Boolean(s.is_locked_clinical));
+      const locked = Boolean(s.is_locked_clinical || s.fsm_state === "ESCALATED");
+      setIsLockedClinical(locked);
 
       const opId =
         s.pending_action && typeof s.pending_action.operation_id === "string"
           ? s.pending_action.operation_id
-          : undefined;
+          : fallbackOperationId;
       if (opId) {
         setOperationIdInput(opId);
       }
@@ -133,11 +138,19 @@ export function PatientPortalPage() {
         lastOperationId: opId,
       });
 
-      if (s.clinical_safety?.is_locked_clinical || s.clinical_safety?.emergency_guidance_code) {
+      const recoveredHandoff = reconstructHandoffFromClinicalSafety(
+        s.session_id,
+        s.clinical_safety,
+      );
+      if (recoveredHandoff) {
+        setHandoffResult(recoveredHandoff);
+      }
+
+      if (locked || s.clinical_safety?.emergency_guidance_code) {
         setEmergencyAlert({
-          code: s.clinical_safety.emergency_guidance_code ?? "112",
+          code: s.clinical_safety?.emergency_guidance_code ?? "112",
           message:
-            s.clinical_safety.guidance_message ??
+            s.clinical_safety?.guidance_message ??
             "Clinical safety escalation is active for this session. Call 112 immediately for emergencies.",
         });
       }
@@ -158,24 +171,25 @@ export function PatientPortalPage() {
         missing_fields: [],
         available_slots: prev?.available_slots ?? [],
         pending_confirmation: prev?.pending_confirmation ?? null,
-        permitted_next_action: s.is_locked_clinical ? "call_112_emergency_services" : "continue",
+        permitted_next_action: locked ? "call_112_emergency_services" : "continue",
         safety_status: {
-          classification: s.is_locked_clinical ? "possible_emergency" : "administrative_request",
-          is_locked_clinical: s.is_locked_clinical,
-          emergency_guidance_shown: Boolean(s.clinical_safety?.emergency_guidance_code),
-          emergency_guidance_code: s.clinical_safety?.emergency_guidance_code ?? null,
+          classification: locked ? "possible_emergency" : "administrative_request",
+          is_locked_clinical: locked,
+          emergency_guidance_shown: Boolean(locked || s.clinical_safety?.emergency_guidance_code),
+          emergency_guidance_code: s.clinical_safety?.emergency_guidance_code ?? (locked ? "112" : null),
           guidance_message: s.clinical_safety?.guidance_message ?? null,
         },
-        handoff_status: prev?.handoff_status ?? null,
+        handoff_status: recoveredHandoff ?? prev?.handoff_status ?? null,
         booking_verification_status: prev?.booking_verification_status ?? null,
         recovery_pending: prev?.recovery_pending ?? false,
         nlu_status: "recovered_from_ledger",
       }));
+      return opId;
     },
     [],
   );
 
-  // Recover active tab session automatically on page refresh
+  // Recover active tab session automatically on page refresh (including clinical safety & operation reconciliation)
   useEffect(() => {
     const stored = loadStoredSession();
     if (!stored) return;
@@ -187,24 +201,52 @@ export function PatientPortalPage() {
     setBusy(true);
     careloopApi
       .recoverSession(stored.sessionId, stored.sessionToken)
-      .then((rec) => {
+      .then(async (rec) => {
         if (!active) return;
-        applyRecoveredState(rec, stored.sessionToken);
+        const opId = applyRecoveredState(rec, stored.sessionToken, stored.lastOperationId);
         appendMessage({
           role: "system",
           text: `Session recovered after page refresh (state: ${rec.session.fsm_state}, checkpoint #${rec.session.last_checkpoint_seq}).`,
         });
+
+        if (opId) {
+          try {
+            const op = await careloopApi.getBookingOperationStatus(
+              opId,
+              rec.session.session_id,
+              stored.sessionToken,
+            );
+            if (!active) return;
+            setBookingResult(op);
+            appendMessage({
+              role: "system",
+              text: `Reconciled operation ${opId.slice(0, 8)}…: ${op.status} (verified_post_commit=${op.verified_post_commit}).`,
+            });
+          } catch {
+            // Non-booking operation IDs (e.g. registration) are safely ignored here.
+          }
+        }
       })
       .catch((err: unknown) => {
         if (!active) return;
         if (err instanceof ApiClientError) {
           if (err.emergencyGuidance) {
             setEmergencyAlert(err.emergencyGuidance);
+            setIsLockedClinical(true);
           }
           if (err.status === 401 || err.status === 404) {
             clearStoredSession();
           }
-          setErrorBanner(err.message);
+          const expiredMsg =
+            err.status === 401
+              ? `Session expired or unauthorized (HTTP 401): ${err.message}`
+              : err.message;
+          setErrorBanner(expiredMsg);
+          appendMessage({
+            role: "system",
+            text: expiredMsg,
+            httpStatus: err.status || undefined,
+          });
         }
       })
       .finally(() => {
@@ -484,6 +526,19 @@ export function PatientPortalPage() {
     try {
       const op = await careloopApi.getBookingOperationStatus(operationId, sessionId, sessionToken);
       setBookingResult(op);
+      if (op.operation_id) {
+        saveStoredSession({
+          sessionId,
+          sessionToken,
+          expiresAt: expiresAt ?? "",
+          lastOperationId: op.operation_id,
+        });
+      }
+      if (!op.recovery_pending && op.status !== "unknown") {
+        setPendingRetry((prev) =>
+          prev?.operationId === op.operation_id ? null : prev,
+        );
+      }
       appendMessage({
         role: "system",
         text: `Operation ${operationId.slice(0, 8)}… status: ${op.status} (verified_post_commit=${op.verified_post_commit}).`,
@@ -496,6 +551,12 @@ export function PatientPortalPage() {
   };
 
   const handleResetSession = () => {
+    if (hasUnresolvedBookingOperation(bookingResult, pendingRetry)) {
+      setErrorBanner(
+        "Cannot clear an unresolved booking session before reconciling the pending operation.",
+      );
+      return;
+    }
     clearStoredSession();
     setSessionId(null);
     setSessionToken(null);
@@ -516,6 +577,8 @@ export function PatientPortalPage() {
       confirmIdemKeysRef.current = {};
       setTranscript([]);
   };
+
+  const hasUnresolvedOperation = hasUnresolvedBookingOperation(bookingResult, pendingRetry);
 
   return (
     <div className="portal-stack">
@@ -586,7 +649,7 @@ export function PatientPortalPage() {
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy}
+            disabled={busy || isLockedClinical || hasUnresolvedOperation}
             onClick={() => handleQuickAction("I want to book an appointment")}
           >
             Book Appointment
@@ -594,7 +657,7 @@ export function PatientPortalPage() {
           <button
             type="button"
             className="btn btn-secondary"
-            disabled={busy}
+            disabled={busy || isLockedClinical || hasUnresolvedOperation}
             onClick={() => handleQuickAction("I want to register as a new patient")}
           >
             New Patient Registration
@@ -610,7 +673,7 @@ export function PatientPortalPage() {
           <button
             type="button"
             className="btn btn-navy-outline"
-            disabled={busy}
+            disabled={busy || isLockedClinical}
             onClick={() => handleQuickAction("Connect me to a human receptionist")}
           >
             Human Assistance
@@ -647,6 +710,8 @@ export function PatientPortalPage() {
             availableSlots={availableSlots}
             handoffResult={handoffResult}
             stageError={stageError}
+            isLockedClinical={isLockedClinical}
+            hasUnresolvedOperation={hasUnresolvedOperation}
             busy={busy}
             onSendTurn={(payload, opts) => executeTurn(payload, opts)}
             onCheckOperation={handleCheckOperation}
@@ -734,6 +799,7 @@ export function PatientPortalPage() {
           recoveryData={recoveryData}
           operationIdInput={operationIdInput}
           onOperationIdChange={setOperationIdInput}
+          hasUnresolvedOperation={hasUnresolvedOperation}
           busy={busy}
           onRefreshStatus={handleRefreshStatus}
           onRecoverSession={handleRecoverSession}

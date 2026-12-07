@@ -52,5 +52,22 @@ Response Body (`ConversationTurnResponse`):
 - `session_state`: `{ fsm_state, workflow_stage, consent_status, patient_id, last_checkpoint_seq }`.
 - `collected_fields` & `missing_fields`: Safe non-secret progress fields (`unclear_clarification_count` omitted).
 - `available_slots`: Real PostgreSQL slots (`Asia/Kolkata` + UTC + `schedule_slot_id`).
-- `pending_confirmation`: `{ operation_id, action_type, confirmation_token, expires_at, summary, confirmation_prompt }` (never sent to Gemini).
+- `pending_confirmation`: `{ operation_id, action_type, confirmation_token, expires_at, summary, confirmation_prompt }` (never sent to Gemini and never displayed to users in the UI).
 - `permitted_next_action`, `safety_status` (`112` guidance & `is_locked_clinical`), `handoff_status`, `booking_verification_status`, `recovery_pending` (`HTTP 202` when `true`), and `nlu_status`.
+
+---
+
+## Day 2 Phase 4 Privacy, Safety & Recovery Behavior
+
+- **Local Demographic Processing (`demographic_parser.py`) & Privacy Hardening**:
+  - Clinical safety screening runs **first** on raw user input before any sanitization or extraction.
+  - Structured synthetic registration (`registration_data`) and natural-language demographic collection (`REGISTERING` / `IDENTIFYING`) run deterministically on the backend (supporting Indian `DD/MM/YYYY`, `DD-MM-YYYY`, `15 June 2002`, `YYYY-MM-DD`, `+91` / 10-digit phones, and flagging ambiguous dates like `04/07/2002` for clarification while masking date spans so date fragments never match phone numbers). **Gemini is not invoked for routine registration (`not_invoked_local_registration`).**
+  - Non-registration administrative turns pass through `sanitize_administrative_text_for_gemini` to strip obvious PII and block secret-like values (`AIza...`, JWTs, `Bearer ...`, `postgres://...`, `session_token=...`) before `generate_content`. Regex/heuristic filtering does **not** guarantee complete privacy protection on arbitrary free text.
+- **Browser Session Recovery & Duplicate Prevention**:
+  - Confirmation `Idempotency-Key`s are scoped to `(sessionId, operationId, confirm_decision, confirmationToken, message)` via `resolveScopedTurnIdempotencyKey` and protected against same-tick double clicks via `InFlightTurnGuard` (never falling back to generic keys).
+  - Page refresh calls `GET /api/v1/sessions/{session_id}/recover`, restores `clinical_safety` (`112` banner, lock state disabling routine registration/booking, and reconstructed `HandoffTicketResult` distinguishing pending vs acknowledged vs resolved vs failed persistence), and reconciles `lastOperationId` via `GET /api/v1/bookings/operations/{operation_id}`.
+  - Unresolved `HTTP 202` (`recovery_pending=true` / `status='unknown'`) outcomes disable new booking creation and session abandonment (`Clear Tab Session`) until the original `operation_id` is reconciled.
+- **Verification Evidence (Day 2 Phase 4)**:
+  - Verified live React + FastAPI + Supabase PostgreSQL end-to-end synthetic booking (`session_id=2de5a511...`, `appointment_id=6e9405ba-1ad8-45d3-983b-c04a8c1461c1`, `operation_id=07ead7c3-58a8-41d0-a1b0-107769e4aaae`, `APPOINTMENT_COUNT=1`, `verified_actions.status='verified'`).
+  - Verified controlled `BookingTestHooks` HTTP failure recovery (`503` pre-intent failure with 0 rows, `202 recovery_pending=true` lost-response reconciliation to exact 1 appointment, and post-escalation appointment preservation).
+  - **Outstanding for Phase 5**: Browser Speech Recognition (`en-IN`/`en-US`), Staff Dashboard (`handoff_tickets` acknowledgement), and autonomous background recovery worker.

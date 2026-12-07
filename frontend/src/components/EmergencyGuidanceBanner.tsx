@@ -1,4 +1,5 @@
 import type { EmergencyGuidanceAlert, HandoffTicketResult } from "../types/api";
+import { formatTicketDeliveryStateLabel } from "../utils/safetyAndRecovery.ts";
 
 interface EmergencyGuidanceBannerProps {
   emergency: EmergencyGuidanceAlert;
@@ -32,7 +33,7 @@ export function EmergencyGuidanceBanner({
         <div className="emergency-handoff-box">
           <div>
             <strong>Handoff Status:</strong>{" "}
-            <span>{handoff.delivery_state}</span>
+            <span>{formatTicketDeliveryStateLabel(handoff.delivery_state)}</span>
           </div>
           {handoff.destination_queue && (
             <div>
@@ -46,6 +47,12 @@ export function EmergencyGuidanceBanner({
             </div>
           )}
           <div>{handoff.status_message}</div>
+          {!handoff.staff_acknowledged && (
+            <div className="muted-inline">
+              No live staff acknowledgement has been received. If this is a medical emergency, dial{" "}
+              <strong>112</strong> directly.
+            </div>
+          )}
         </div>
       )}
 

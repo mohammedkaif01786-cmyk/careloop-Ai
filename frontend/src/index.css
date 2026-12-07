@@ -440,6 +440,24 @@ code {
   gap: 0.75rem;
 }
 
+.clinical-lock-notice {
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #991b1b;
+  border-radius: 8px;
+  padding: 0.65rem 0.85rem;
+  font-size: 0.86rem;
+}
+
+.unresolved-note {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  border-radius: 8px;
+  padding: 0.65rem 0.85rem;
+  font-size: 0.85rem;
+}
+
 .consent-declined-note {
   background: #fef2f2;
   border: 1px solid #fecaca;

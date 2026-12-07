@@ -95,10 +95,11 @@ Or run the Day 1 direct verified-booking script:
 .\.venv\Scripts\python.exe -m pytest tests/integration -v
 ```
 
-### 6. Build Frontend Foundation
+### 6. Run Frontend Regression Tests & Build
 ```powershell
 cd C:\Users\moham\CareLoop-AI\frontend
 npm.cmd install
+node --test tests/confirmation_and_error_regression.test.ts
 npm.cmd run build
 ```
 
@@ -107,10 +108,12 @@ npm.cmd run build
 ## Known Limitations & Remaining Roadmap
 
 - **Current Verified Limitations**:
-  - Autonomous background recovery worker (for unattended `unknown` operations and SLA overdue handoff sweeps) and Supabase Auth JWKS staff dashboard endpoints remain for the next milestone.
-  - Frontend currently renders the Day 1 health-connected shell; English Web Speech API intake, interactive confirmation cards, `112` banner, and staff dashboard UI ship next.
-  - Deterministic clinical pre-screening cannot guarantee detection of all atypical or non-English clinical emergencies; formal hospital governance approval is required prior to real deployment.
+  - **Voice Input**: Microphone button is a disabled Phase 5 placeholder; browser `SpeechRecognition` is not enabled yet.
+  - **Staff Dashboard & Background Worker**: Supabase Auth JWKS staff acknowledgement/resolution UI and autonomous background recovery/SLA sweeps remain for later milestones (`Emergency assistance`, `Clinical staff`, `Reception` remain demonstration queue labels).
+  - **Privacy & Redaction Boundaries**: Local demographic intake (`demographic_parser.py` & `registration_data`) avoids sending routine registration details to Gemini, and pre-Gemini regex sanitization blocks secret-like tokens; however, heuristic filtering on arbitrary free text does not guarantee complete privacy protection.
+  - **Session Storage Trade-off**: Demonstration credentials (`sessionId`, `X-Session-Token`) are stored in browser `sessionStorage` (tab-scoped, vulnerable to XSS if untrusted scripts ran); production healthcare deployments should use `HttpOnly`, `Secure`, `SameSite` cookies.
+  - **Gemini Free-Tier Quota**: External Gemini calls fall back automatically to local deterministic extraction on upstream `429` (`quota_exhausted`) or `504` (`timeout`).
+  - **Clinical Pre-Screening**: Deterministic keyword/negation rules cannot detect every atypical clinical emergency; formal hospital governance approval is required before any real-world use.
 - **Remaining Roadmap**:
-  - **Next (Staff / Worker)**: Accountable Human Handoff SLA sweeps, Staff JWKS auth/RBAC, background recovery worker.
-  - **Frontend**: English browser voice (`en-IN` / `en-US`) + text fallback UI connected to `POST /api/v1/conversation/turn`, consent/confirmation cards, `112` emergency banner, Staff Dashboard.
-  - **Final Hardening**: Full 30-scenario scripted acceptance test suite and CODERED ’26 demo readiness.
+  - **Phase 5 (Next)**: Browser speech recognition (`en-IN` / `en-US`) with text fallback, Staff JWKS auth/dashboard (`handoff_tickets` acknowledgement), and autonomous background recovery worker.
+  - **Final Hardening**: Full acceptance verification and CODERED ’26 demo readiness.

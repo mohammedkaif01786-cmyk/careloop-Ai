@@ -7,6 +7,11 @@ import {
   InFlightTurnGuard,
   resolveScopedTurnIdempotencyKey,
 } from "../src/utils/idempotency.ts";
+import {
+  formatTicketDeliveryStateLabel,
+  hasUnresolvedBookingOperation,
+  reconstructHandoffFromClinicalSafety,
+} from "../src/utils/safetyAndRecovery.ts";
 
 test("registration confirmation followed by booking confirmation produces distinct scoped keys in same session", () => {
   const cache: Record<string, string> = {};
@@ -177,4 +182,72 @@ test("expired HTTP 410 confirmation clears pending confirmation and prompts fres
   assert.equal(netPlan.retryable, true);
   assert.equal(netPlan.shouldReconcileOperation, true);
   assert.match(netPlan.transcriptMessage, /Reconcile the existing operation status/i);
+});
+
+test("clinical safety ticket states distinguish pending, acknowledged, resolved, and failed without false claims", () => {
+  const pendingLabel = formatTicketDeliveryStateLabel("ticket_created_staff_acknowledgement_pending");
+  const ackLabel = formatTicketDeliveryStateLabel("staff_acknowledged");
+  const resolvedLabel = formatTicketDeliveryStateLabel("ticket_resolved");
+  const failedLabel = formatTicketDeliveryStateLabel("ticket_persistence_failed");
+
+  assert.match(pendingLabel, /Pending/i);
+  assert.match(ackLabel, /Acknowledged/i);
+  assert.match(resolvedLabel, /Resolved/i);
+  assert.match(failedLabel, /Failed/i);
+
+  const recoveredPending = reconstructHandoffFromClinicalSafety("sess-1", {
+    is_locked_clinical: true,
+    emergency_guidance_code: "112",
+    guidance_message: "Call 112 immediately.",
+    active_handoff_ticket_id: "ticket-123",
+    handoff_delivery_state: "ticket_created_staff_acknowledgement_pending",
+    destination_queue: "Emergency assistance",
+  });
+  assert.ok(recoveredPending);
+  assert.equal(recoveredPending.persisted, true);
+  assert.equal(recoveredPending.staff_acknowledged, false);
+  assert.equal(recoveredPending.destination_queue, "Emergency assistance");
+
+  const recoveredFailed = reconstructHandoffFromClinicalSafety("sess-2", {
+    is_locked_clinical: true,
+    emergency_guidance_code: "112",
+    handoff_delivery_state: "ticket_persistence_failed",
+    destination_queue: "Emergency assistance",
+  });
+  assert.ok(recoveredFailed);
+  assert.equal(recoveredFailed.persisted, false);
+  assert.equal(recoveredFailed.staff_acknowledged, false);
+});
+
+test("unresolved HTTP 202 recovery_pending blocks new mutations until reconciled", () => {
+  assert.equal(
+    hasUnresolvedBookingOperation(
+      {
+        operation_id: "op-202",
+        status: "unknown",
+        verified_post_commit: false,
+        recovery_pending: true,
+        message: "Outcome unknown",
+      },
+      null,
+    ),
+    true,
+  );
+
+  assert.equal(
+    hasUnresolvedBookingOperation(
+      {
+        operation_id: "op-202",
+        status: "verified",
+        verified_post_commit: true,
+        appointment_id: "appt-1",
+        recovery_pending: false,
+        message: "Verified",
+      },
+      null,
+    ),
+    false,
+  );
+
+  assert.equal(hasUnresolvedBookingOperation(null, { operationId: "op-retry" }), true);
 });
