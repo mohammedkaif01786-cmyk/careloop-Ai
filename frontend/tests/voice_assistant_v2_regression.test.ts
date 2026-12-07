@@ -22,10 +22,13 @@ import {
 } from "../src/utils/voiceController.ts";
 import {
   buildProactiveSpokenReply,
+  formatDateDDMMYYYY,
   normalizeAdministrativeTerminology,
   normalizeSpokenDates,
   normalizeSpokenPhoneExpressions,
+  normalizeUnicodeDigits,
   prepareVoiceTranscript,
+  resolveExpectedField,
 } from "../src/utils/voiceSpeechNormalizer.ts";
 
 function makeBaseTurnResponse(
@@ -157,13 +160,64 @@ test("Voice conversation state machine enforces recovery, safety lock, confirmat
   assert.equal(formatVoiceMachineStateLabel("STOPPED"), "Paused / Stopped");
 });
 
-test("Indian English spoken dates and phone numbers normalize safely without guessing or altering symptoms", () => {
+test("Indian English spoken dates (DD-MM-YYYY) and context-aware phone numbers normalize safely", () => {
   const dob1 = normalizeSpokenDates("My date of birth is fifteenth June two thousand two");
-  assert.equal(dob1.text, "My date of birth is 15 June 2002");
+  assert.equal(dob1.text, "My date of birth is 15-06-2002");
   assert.equal(dob1.invalidDateDetected, false);
 
   const dob2 = normalizeSpokenDates("Born first of August nineteen ninety five phone 9900007722");
-  assert.equal(dob2.text, "Born 01 August 1995 phone 9900007722");
+  assert.equal(dob2.text, "Born 01-08-1995 phone 9900007722");
+
+  assert.equal(formatDateDDMMYYYY("2002-06-15"), "15-06-2002");
+  assert.equal(formatDateDDMMYYYY("2026-12-09T10:00:00+05:30"), "09-12-2026");
+
+  // Stage 2: Bare phone expressions without "My phone number is" when expectedField === "phone"
+  assert.equal(
+    prepareVoiceTranscript("Nine nine zero zero zero zero seven seven two two", { expectedField: "phone" }).normalizedText,
+    "9900007722",
+  );
+  assert.equal(
+    prepareVoiceTranscript("Double nine double zero double zero double seven double two", { expectedField: "phone" }).normalizedText,
+    "9900007722",
+  );
+  assert.equal(
+    prepareVoiceTranscript("Nine nine zero zero 007722", { expectedField: "phone" }).normalizedText,
+    "9900007722",
+  );
+  assert.equal(
+    prepareVoiceTranscript("Triple nine triple zero double seven double two", { expectedField: "phone" }).normalizedText,
+    "9990007722",
+  );
+  assert.equal(
+    prepareVoiceTranscript("plus nine one nine eight seven six five four three two one zero", { expectedField: "phone" }).normalizedText,
+    "+919876543210",
+  );
+
+  // Native Unicode digits convert cleanly to ASCII
+  assert.equal(normalizeUnicodeDigits("९९००००७७२२"), "9900007722");
+  assert.equal(normalizeUnicodeDigits("೯೯೦೦೦೦೭೭೨೨"), "9900007722");
+
+  // Acoustic substitution in explicit phone context flags review instead of silent auto-submit
+  const acoustic = prepareVoiceTranscript("nine nine zero zero oh oh seven seven to too", {
+    expectedField: "phone",
+  });
+  assert.equal(acoustic.normalizedText, "9900007722");
+  assert.equal(acoustic.safeForAutoSubmit, false);
+
+  // Incomplete 8 digits gives clear feedback and blocks auto-submit
+  const eightDigits = prepareVoiceTranscript("nine nine zero zero zero zero seven seven", {
+    expectedField: "phone",
+  });
+  assert.equal(eightDigits.safeForAutoSubmit, false);
+  assert.equal(eightDigits.phoneIssueDetected, true);
+  assert.match(eightDigits.clarificationNotice ?? "", /8 digits/i);
+
+  // Excess digits must NEVER truncate silently
+  const excessDigits = prepareVoiceTranscript("nine nine zero zero zero zero seven seven two two one two", {
+    expectedField: "phone",
+  });
+  assert.equal(excessDigits.safeForAutoSubmit, false);
+  assert.match(excessDigits.clarificationNotice ?? "", /12 digits/i);
 
   // Multi-field sentence does not let year pattern swallow subsequent words
   const combined = prepareVoiceTranscript(
@@ -171,20 +225,21 @@ test("Indian English spoken dates and phone numbers normalize safely without gue
   );
   assert.equal(
     combined.normalizedText,
-    "My name is Arjun Demo DOB 15 June 2002 phone 9900007722",
+    "My name is Arjun Demo DOB 15-06-2002 phone 9900007722",
   );
   assert.equal(combined.safeForAutoSubmit, true);
   assert.equal(combined.clarificationNotice, null);
+
+  // resolveExpectedField uses trusted backend missing_fields
+  assert.equal(
+    resolveExpectedField(makeBaseTurnResponse({ missing_fields: ["phone"] })),
+    "phone",
+  );
 
   // Invalid calendar date must NOT be guessed and blocks auto-submit
   const invalidDob = prepareVoiceTranscript("My DOB is thirty first February two thousand two");
   assert.equal(invalidDob.safeForAutoSubmit, false);
   assert.match(invalidDob.clarificationNotice ?? "", /valid calendar date/i);
-
-  // Incomplete spoken phone number flags clarification and blocks auto-submit
-  const shortPhone = prepareVoiceTranscript("My phone number is nine eight seven six five");
-  assert.equal(shortPhone.safeForAutoSubmit, false);
-  assert.match(shortPhone.clarificationNotice ?? "", /10 digits/i);
 
   // Clinical emergency phrasing must NEVER be rewritten into Cardiology
   assert.equal(
@@ -488,7 +543,7 @@ test("Phase 6 end-to-end voice-assisted journey preserves explicit confirmation 
   const regPrepared = prepareVoiceTranscript(regEv.draftText);
   assert.equal(
     regPrepared.normalizedText,
-    "My name is Arjun Demo DOB 15 June 2002 phone 9900007722",
+    "My name is Arjun Demo DOB 15-06-2002 phone 9900007722",
   );
   assert.equal(regPrepared.safeForAutoSubmit, true);
 

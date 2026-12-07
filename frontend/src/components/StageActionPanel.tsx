@@ -10,6 +10,7 @@ import type {
 } from "../types/api";
 
 import { formatTicketDeliveryStateLabel } from "../utils/safetyAndRecovery.ts";
+import { formatDateDDMMYYYY } from "../utils/voiceSpeechNormalizer.ts";
 
 export interface TurnDispatchOptions {
   operationId?: string;
@@ -66,13 +67,7 @@ function formatIstDateAndTime(isoString?: string | null): { date: string; time: 
   if (Number.isNaN(parsed.getTime())) {
     return { date: isoString, time: "IST" };
   }
-  const date = new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    weekday: "short",
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(parsed);
+  const date = formatDateDDMMYYYY(isoString);
   const time = new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",
     hour: "2-digit",
@@ -221,7 +216,12 @@ export function StageActionPanel({
             <div className="collected-box">
               {Object.entries(collected).map(([k, v]) => (
                 <span key={k} className="kv-chip">
-                  {formatFriendlyField(k)}: <strong>{String(v)}</strong>
+                  {formatFriendlyField(k)}:{" "}
+                  <strong>
+                    {k === "dob" || k === "preferred_date_ist"
+                      ? formatDateDDMMYYYY(String(v))
+                      : String(v)}
+                  </strong>
                 </span>
               ))}
             </div>
@@ -239,20 +239,21 @@ export function StageActionPanel({
                 />
               </label>
               <label className="field-label">
-                Date of Birth (DD/MM/YYYY or YYYY-MM-DD)
+                Date of Birth (DD-MM-YYYY)
                 <input
                   type="text"
-                  placeholder="15/06/2002 or 2002-06-15"
+                  placeholder="15-06-2002"
                   value={dob}
                   onChange={(e) => setDob(e.target.value)}
                   disabled={busy}
                 />
               </label>
               <label className="field-label">
-                Synthetic Phone
+                Synthetic Phone (10 digits or +91)
                 <input
-                  type="text"
-                  placeholder="+919900001234"
+                  type="tel"
+                  inputMode="numeric"
+                  placeholder="9900007722 or +919900007722"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   disabled={busy}
@@ -349,7 +350,11 @@ export function StageActionPanel({
                   </div>
                   <div className="summary-row">
                     <dt>Date of Birth</dt>
-                    <dd>{String(summary.dob ?? "—")}</dd>
+                    <dd>
+                      {typeof summary.dob === "string"
+                        ? formatDateDDMMYYYY(summary.dob)
+                        : "—"}
+                    </dd>
                   </div>
                   <div className="summary-row">
                     <dt>Synthetic Phone</dt>
@@ -504,7 +509,7 @@ export function StageActionPanel({
                 type="text"
                 value={preferredDate}
                 onChange={(e) => setPreferredDate(e.target.value)}
-                placeholder="tomorrow or YYYY-MM-DD"
+                placeholder="tomorrow or DD-MM-YYYY"
                 disabled={busy}
               />
             </label>

@@ -1,5 +1,106 @@
 import type { ConversationTurnResponse } from "../types/api.ts";
 
+export type ExpectedInputField =
+  | "full_name"
+  | "dob"
+  | "phone"
+  | "specialty"
+  | "preferred_date"
+  | "consent"
+  | "confirmation"
+  | "general";
+
+const UNICODE_DIGIT_RANGES: Array<[number, number]> = [
+  [0x0966, 0x096f], // Devanagari (Hindi / Marathi)
+  [0x0ce6, 0x0cef], // Kannada
+  [0x0660, 0x0669], // Arabic-Indic
+  [0x06f0, 0x06f9], // Extended Arabic-Indic (Urdu / Persian)
+  [0x0c66, 0x0c6f], // Telugu
+  [0x0be6, 0x0bef], // Tamil
+  [0x0d66, 0x0d6f], // Malayalam
+];
+
+/** Convert native-script Unicode decimal digits (Devanagari, Kannada, Urdu, etc.) to ASCII 0-9. */
+export function normalizeUnicodeDigits(input: string): string {
+  if (!input) return input;
+  let out = "";
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    let mapped = false;
+    for (const [start, end] of UNICODE_DIGIT_RANGES) {
+      if (code >= start && code <= end) {
+        out += String(code - start);
+        mapped = true;
+        break;
+      }
+    }
+    if (!mapped) {
+      out += input[i];
+    }
+  }
+  return out;
+}
+
+/** Determine what backend field the receptionist is currently expecting from trusted state. */
+export function resolveExpectedField(
+  response: ConversationTurnResponse | null,
+): ExpectedInputField {
+  if (!response) return "general";
+  const stage = response.session_state.workflow_stage;
+  if (response.session_state.consent_status !== "granted" || stage === "CONSENT") {
+    return "consent";
+  }
+  if (stage === "REGISTRATION_CONFIRMATION" || stage === "BOOKING_CONFIRMATION") {
+    return "confirmation";
+  }
+  if (stage === "DEPARTMENT_SELECTION") {
+    return "specialty";
+  }
+  if (stage === "SLOT_SELECTION") {
+    return "preferred_date";
+  }
+  const missing = response.missing_fields ?? [];
+  if (stage === "REGISTRATION") {
+    if (missing.includes("phone") && !missing.includes("full_name") && !missing.includes("dob")) {
+      return "phone";
+    }
+    if (missing.includes("dob") && !missing.includes("full_name")) {
+      return "dob";
+    }
+    if (missing.includes("full_name")) {
+      return "full_name";
+    }
+    if (missing.includes("phone")) {
+      return "phone";
+    }
+  }
+  return "general";
+}
+
+/** Format an ISO date (YYYY-MM-DD) or ISO timestamp into Indian DD-MM-YYYY (Asia/Kolkata). */
+export function formatDateDDMMYYYY(raw: string | null | undefined): string {
+  if (!raw || !raw.trim()) return "—";
+  const trimmed = raw.trim();
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (isoMatch) {
+    return `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}`;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return trimmed;
+  }
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).formatToParts(parsed);
+  const dd = parts.find((p) => p.type === "day")?.value ?? "01";
+  const mm = parts.find((p) => p.type === "month")?.value ?? "01";
+  const yyyy = parts.find((p) => p.type === "year")?.value ?? "2026";
+  return `${dd}-${mm}-${yyyy}`;
+}
+
 const SPOKEN_DAY_MAP: Record<string, number> = {
   "1": 1, "1st": 1, first: 1, one: 1,
   "2": 2, "2nd": 2, second: 2, two: 2,
@@ -59,6 +160,31 @@ const MONTH_CANONICAL: Record<string, { num: number; label: string }> = {
   november: { num: 11, label: "November" },
   dec: { num: 12, label: "December" },
   december: { num: 12, label: "December" },
+  // Hindi & Kannada month names
+  "जनवरी": { num: 1, label: "January" },
+  "फरवरी": { num: 2, label: "February" },
+  "मार्च": { num: 3, label: "March" },
+  "अप्रैल": { num: 4, label: "April" },
+  "मई": { num: 5, label: "May" },
+  "जून": { num: 6, label: "June" },
+  "जुलाई": { num: 7, label: "July" },
+  "अगस्त": { num: 8, label: "August" },
+  "सितंबर": { num: 9, label: "September" },
+  "अक्टूबर": { num: 10, label: "October" },
+  "नवंबर": { num: 11, label: "November" },
+  "दिसंबर": { num: 12, label: "December" },
+  "ಜನವರಿ": { num: 1, label: "January" },
+  "ಫೆಬ್ರವರಿ": { num: 2, label: "February" },
+  "ಮಾರ್ಚ್": { num: 3, label: "March" },
+  "ಏಪ್ರಿಲ್": { num: 4, label: "April" },
+  "ಮೇ": { num: 5, label: "May" },
+  "ಜೂನ್": { num: 6, label: "June" },
+  "ಜುಲೈ": { num: 7, label: "July" },
+  "ಆಗಸ್ಟ್": { num: 8, label: "August" },
+  "ಸೆಪ್ಟೆಂಬರ್": { num: 9, label: "September" },
+  "ಅಕ್ಟೋಬರ್": { num: 10, label: "October" },
+  "ನವೆಂಬರ್": { num: 11, label: "November" },
+  "ಡಿಸೆಂಬರ್": { num: 12, label: "December" },
 };
 
 const ONES_AND_TEENS: Record<string, number> = {
@@ -97,14 +223,13 @@ function parseSubHundred(tokens: string[]): number | null {
 }
 
 export function parseSpokenYear(rawYear: string): number | null {
-  const cleaned = rawYear.trim().toLowerCase().replace(/-/g, " ");
+  const cleaned = normalizeUnicodeDigits(rawYear).trim().toLowerCase().replace(/-/g, " ");
   if (/^(19\d{2}|20\d{2})$/.test(cleaned)) {
     return Number(cleaned);
   }
   const tokens = cleaned.split(/\s+/).filter((t) => t && t !== "and");
   if (tokens.length === 0) return null;
 
-  // Pattern: "two thousand" [0..99] -> e.g. "two thousand two" (2002), "two thousand twenty six" (2026)
   if (tokens[0] === "two" && tokens[1] === "thousand") {
     if (tokens.length === 2) return 2000;
     const rem = parseSubHundred(tokens.slice(2));
@@ -112,7 +237,6 @@ export function parseSpokenYear(rawYear: string): number | null {
     return null;
   }
 
-  // Pattern: "nineteen ninety five", "nineteen eighty", "twenty twenty six", "twenty zero two"
   if (tokens[0] === "nineteen" && tokens.length >= 2) {
     const rem = parseSubHundred(tokens.slice(1));
     if (rem !== null && rem >= 0 && rem <= 99) return 1900 + rem;
@@ -152,21 +276,22 @@ const YEAR_NUMBER_TOKEN =
 const YEAR_PHRASE_PATTERN = `(?:19\\d{2}|20\\d{2}|(?:two\\s+thousand(?:\\s+and)?(?:\\s+${YEAR_NUMBER_TOKEN}(?:[-\\s]+${YEAR_NUMBER_TOKEN})?)?)|(?:(?:nineteen|twenty)\\s+${YEAR_NUMBER_TOKEN}(?:[-\\s]+${YEAR_NUMBER_TOKEN})?))`;
 
 const SPOKEN_DMY_REGEX = new RegExp(
-  `\\b(${DAY_KEYS_PATTERN})(?:\\s+of)?\\s+(${MONTH_KEYS_PATTERN})\\s+(${YEAR_PHRASE_PATTERN})\\b`,
+  `(?:^|\\b)(${DAY_KEYS_PATTERN})(?:\\s+of)?\\s+(${MONTH_KEYS_PATTERN})\\s+(${YEAR_PHRASE_PATTERN})(?:$|\\b)`,
   "gi",
 );
 
 const SPOKEN_MDY_REGEX = new RegExp(
-  `\\b(${MONTH_KEYS_PATTERN})\\s+(${DAY_KEYS_PATTERN})(?:,|\\s)+(${YEAR_PHRASE_PATTERN})\\b`,
+  `(?:^|\\b)(${MONTH_KEYS_PATTERN})\\s+(${DAY_KEYS_PATTERN})(?:,|\\s)+(${YEAR_PHRASE_PATTERN})(?:$|\\b)`,
   "gi",
 );
 
+/** Normalize unambiguous spoken dates into Indian DD-MM-YYYY format. */
 export function normalizeSpokenDates(text: string): {
   text: string;
   normalizedCount: number;
   invalidDateDetected: boolean;
 } {
-  let out = text;
+  let out = normalizeUnicodeDigits(text);
   let normalizedCount = 0;
   let invalidDateDetected = false;
 
@@ -189,7 +314,8 @@ export function normalizeSpokenDates(text: string): {
     }
     normalizedCount += 1;
     const dd = day < 10 ? `0${day}` : `${day}`;
-    return `${dd} ${monthInfo.label} ${year}`;
+    const mm = monthInfo.num < 10 ? `0${monthInfo.num}` : `${monthInfo.num}`;
+    return `${dd}-${mm}-${year}`;
   };
 
   out = out.replace(SPOKEN_DMY_REGEX, (match, d, m, y) => formatIfValid(match, d, m, y));
@@ -198,42 +324,92 @@ export function normalizeSpokenDates(text: string): {
   return { text: out, normalizedCount, invalidDateDetected };
 }
 
-const SINGLE_DIGIT_WORDS: Record<string, string> = {
+// Primary language digit words (English, Hindi, Kannada)
+const EXACT_DIGIT_WORDS: Record<string, string> = {
   zero: "0", oh: "0", o: "0",
   one: "1", two: "2", three: "3", four: "4", five: "5",
   six: "6", seven: "7", eight: "8", nine: "9",
   "0": "0", "1": "1", "2": "2", "3": "3", "4": "4",
   "5": "5", "6": "6", "7": "7", "8": "8", "9": "9",
+  // Hindi digit words
+  "शून्य": "0", "ज़िरो": "0", "जीरो": "0", "सिफर": "0",
+  "एक": "1", "दो": "2", "तीन": "3", "चार": "4",
+  "पांच": "5", "पाँच": "5", "छह": "6", "छे": "6", "सात": "7", "आठ": "8", "नौ": "9",
+  // Kannada digit words
+  "ಸೊನ್ನೆ": "0", "ಒಂದು": "1", "ಎರಡು": "2", "ಮೂರು": "3", "ನಾಲ್ಕು": "4",
+  "ಐದು": "5", "ಆರು": "6", "ಏಳು": "7", "ಎಂಟು": "8", "ಒಂಬತ್ತು": "9",
 };
 
-const PHONE_SEQUENCE_REGEX =
-  /\b((?:my\s+)?(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?)\s*(?::|=|\bis\b)?\s*)((?:\+|plus\s+|zero|oh|o|one|two|three|four|five|six|seven|eight|nine|double|triple|\d)[\w\s+\-]{4,70})/gi;
+// Common acoustic confusions ONLY considered inside verified numerical phone sequences
+const ACOUSTIC_DIGIT_ALIASES: Record<string, string> = {
+  to: "2",
+  too: "2",
+  for: "4",
+  ate: "8",
+  line: "9",
+};
 
-export function parseSpokenPhoneDigits(rawSeq: string): {
+const MULTIPLIER_WORDS: Record<string, number> = {
+  double: 2,
+  triple: 3,
+  "डबल": 2,
+  "ट्रिपल": 3,
+  "ಡಬಲ್": 2,
+  "ಟ್ರಿಪಲ್": 3,
+};
+
+export interface ParsedSpokenPhoneResult {
   formatted: string | null;
+  rawDigits: string;
   digitCount: number;
-} {
-  const cleaned = rawSeq.trim();
-  const tokens = cleaned.toLowerCase().replace(/-/g, " ").split(/\s+/);
-  let hasPlus = cleaned.startsWith("+") || tokens[0] === "plus";
+  usedAcousticSubstitution: boolean;
+  incomplete: boolean;
+  excess: boolean;
+}
+
+export function parseSpokenPhoneDigits(
+  rawSeq: string,
+  options: { allowAcousticAliases?: boolean } = {},
+): ParsedSpokenPhoneResult {
+  const cleaned = normalizeUnicodeDigits(rawSeq).trim();
+  const tokens = cleaned.toLowerCase().replace(/-/g, " ").split(/\s+/).filter(Boolean);
+  let hasPlus = cleaned.startsWith("+") || tokens[0] === "plus" || tokens[0] === "प्लस";
   let digits = "";
+  let usedAcousticSubstitution = false;
+
+  const lookupDigit = (tok: string): string | null => {
+    if (tok in EXACT_DIGIT_WORDS) return EXACT_DIGIT_WORDS[tok];
+    if (options.allowAcousticAliases && tok in ACOUSTIC_DIGIT_ALIASES) {
+      usedAcousticSubstitution = true;
+      return ACOUSTIC_DIGIT_ALIASES[tok];
+    }
+    return null;
+  };
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
-    if (tok === "plus" && i === 0) {
+    if ((tok === "plus" || tok === "प्लस") && i === 0) {
       hasPlus = true;
       continue;
     }
-    if ((tok === "double" || tok === "triple") && i + 1 < tokens.length) {
-      const nextDigit = SINGLE_DIGIT_WORDS[tokens[i + 1]];
-      if (nextDigit !== undefined) {
-        digits += nextDigit.repeat(tok === "double" ? 2 : 3);
+    const mult = MULTIPLIER_WORDS[tok];
+    if (mult && i + 1 < tokens.length) {
+      const nextRaw = tokens[i + 1];
+      if (/^\d$/.test(nextRaw)) {
+        digits += nextRaw.repeat(mult);
+        i += 1;
+        continue;
+      }
+      const nextDigit = lookupDigit(nextRaw);
+      if (nextDigit !== null) {
+        digits += nextDigit.repeat(mult);
         i += 1;
         continue;
       }
     }
-    if (tok in SINGLE_DIGIT_WORDS) {
-      digits += SINGLE_DIGIT_WORDS[tok];
+    const exact = lookupDigit(tok);
+    if (exact !== null) {
+      digits += exact;
       continue;
     }
     if (/^\+?\d+$/.test(tok)) {
@@ -241,43 +417,106 @@ export function parseSpokenPhoneDigits(rawSeq: string): {
       digits += tok.replace(/\D/g, "");
       continue;
     }
-    // Stop cleanly if trailing non-numeric words begin (e.g. "9900007722 and email ...")
     if (digits.length > 0) {
       break;
     }
   }
 
+  // Canonical Indian 10-digit or +91 formatting
   if (digits.length === 10) {
-    return { formatted: hasPlus ? `+91${digits}` : digits, digitCount: 10 };
+    return {
+      formatted: hasPlus ? `+91${digits}` : digits,
+      rawDigits: digits,
+      digitCount: 10,
+      usedAcousticSubstitution,
+      incomplete: false,
+      excess: false,
+    };
   }
   if (digits.length === 12 && digits.startsWith("91")) {
-    return { formatted: `+91 ${digits.slice(2)}`, digitCount: 12 };
+    return {
+      formatted: `+91${digits.slice(2)}`,
+      rawDigits: digits,
+      digitCount: 12,
+      usedAcousticSubstitution,
+      incomplete: false,
+      excess: false,
+    };
   }
   if (digits.length === 11 && digits.startsWith("0")) {
-    return { formatted: digits.slice(1), digitCount: 10 };
+    return {
+      formatted: digits.slice(1),
+      rawDigits: digits,
+      digitCount: 11,
+      usedAcousticSubstitution,
+      incomplete: false,
+      excess: false,
+    };
   }
-  return { formatted: null, digitCount: digits.length };
+
+  return {
+    formatted: null,
+    rawDigits: digits,
+    digitCount: digits.length,
+    usedAcousticSubstitution,
+    incomplete: digits.length > 0 && digits.length < 10,
+    excess: digits.length > 10 && !(digits.length === 12 && digits.startsWith("91")),
+  };
 }
 
-export function normalizeSpokenPhoneExpressions(text: string): {
+const PHONE_LABELED_REGEX =
+  /\b((?:my\s+)?(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?|फ़ोन(?:\s*नंबर)?|मोबाइल(?:\s*नंबर)?|ಫೋನ್(?:\s*ನಂಬರ್)?|ಮೊಬೈಲ್)\s*(?::|=|\bis\b|\bहै\b|\bಇದೆ\b)?\s*)([^\n,.;|]{3,120})/gi;
+
+function isDigitLikeToken(tok: string, allowAcoustic: boolean): boolean {
+  const lower = tok.toLowerCase();
+  return (
+    lower in EXACT_DIGIT_WORDS ||
+    lower in MULTIPLIER_WORDS ||
+    lower === "plus" ||
+    lower === "प्लस" ||
+    /^\+?\d+$/.test(lower) ||
+    (allowAcoustic && lower in ACOUSTIC_DIGIT_ALIASES)
+  );
+}
+
+export interface SpokenPhoneNormalizationResult {
   text: string;
+  normalizedPhone: string | null;
+  digitCount: number;
   incompletePhoneDetected: boolean;
-} {
+  excessPhoneDetected: boolean;
+  uncertainSubstitutionDetected: boolean;
+}
+
+/**
+ * Context-aware spoken phone number normalization.
+ * - Normalizes labeled phone phrases ("My phone number is ...").
+ * - When expectedField === "phone", normalizes bare spoken digit runs without requiring a keyword.
+ * - Even in general registration, normalizes standalone spoken digit sequences >= 7 digits.
+ * - Never guesses missing digits, never truncates excess digits, and flags acoustic aliases.
+ */
+export function normalizeSpokenPhoneExpressions(
+  text: string,
+  options: { expectedField?: ExpectedInputField } = {},
+): SpokenPhoneNormalizationResult {
+  const normalizedInput = normalizeUnicodeDigits(text);
   let incompletePhoneDetected = false;
-  const out = text.replace(PHONE_SEQUENCE_REGEX, (fullMatch, prefix: string, seq: string) => {
-    // Capture trailing prose after the spoken digits so we never swallow subsequent clauses.
-    const tokens = seq.split(/\s+/);
+  let excessPhoneDetected = false;
+  let uncertainSubstitutionDetected = false;
+  let normalizedPhone: string | null = null;
+  let digitCount = 0;
+
+  const isPhoneExpected = options.expectedField === "phone";
+
+  // Pass 1: Explicitly labeled phone utterances
+  let matchedLabeled = false;
+  let out = normalizedInput.replace(PHONE_LABELED_REGEX, (fullMatch, prefix: string, seq: string) => {
+    matchedLabeled = true;
+    const tokens = seq.trim().split(/\s+/);
     const digitTokens: string[] = [];
     let consumed = 0;
     for (let i = 0; i < tokens.length; i += 1) {
-      const lower = tokens[i].toLowerCase();
-      if (
-        lower in SINGLE_DIGIT_WORDS ||
-        lower === "plus" ||
-        lower === "double" ||
-        lower === "triple" ||
-        /^\+?\d+$/.test(lower)
-      ) {
+      if (isDigitLikeToken(tokens[i], true)) {
         digitTokens.push(tokens[i]);
         consumed = i + 1;
       } else {
@@ -285,21 +524,93 @@ export function normalizeSpokenPhoneExpressions(text: string): {
       }
     }
     if (digitTokens.length === 0) return fullMatch;
-    const parsed = parseSpokenPhoneDigits(digitTokens.join(" "));
+
+    const parsed = parseSpokenPhoneDigits(digitTokens.join(" "), { allowAcousticAliases: true });
+    digitCount = parsed.digitCount;
+    if (parsed.usedAcousticSubstitution) uncertainSubstitutionDetected = true;
+    if (parsed.incomplete) incompletePhoneDetected = true;
+    if (parsed.excess) excessPhoneDetected = true;
+
     const remainder = tokens.slice(consumed).join(" ").trim();
     if (!parsed.formatted) {
-      if (parsed.digitCount >= 3 && parsed.digitCount < 10) {
-        incompletePhoneDetected = true;
+      // Preserve recognized digits visibly for review if >= 2 digits in phone context
+      if (parsed.rawDigits.length >= 2) {
+        return `${prefix}${parsed.rawDigits}${remainder ? ` ${remainder}` : ""}`;
       }
       return fullMatch;
     }
+    normalizedPhone = parsed.formatted;
     return `${prefix}${parsed.formatted}${remainder ? ` ${remainder}` : ""}`;
   });
-  return { text: out, incompletePhoneDetected };
+
+  // Pass 2: Context-aware bare digit sequences (no "My phone number is" keyword required)
+  if (!matchedLabeled) {
+    const tokens = out.trim().split(/\s+/).filter(Boolean);
+    // Find longest contiguous numerical token run
+    let bestStart = -1;
+    let bestLen = 0;
+    let curStart = -1;
+    let curLen = 0;
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (isDigitLikeToken(tokens[i], isPhoneExpected)) {
+        if (curStart === -1) curStart = i;
+        curLen += 1;
+        if (curLen > bestLen) {
+          bestStart = curStart;
+          bestLen = curLen;
+        }
+      } else {
+        curStart = -1;
+        curLen = 0;
+      }
+    }
+
+    const shouldConvertBareRun =
+      bestStart !== -1 &&
+      (isPhoneExpected ? bestLen >= 2 : bestLen >= 7);
+
+    if (shouldConvertBareRun) {
+      const slice = tokens.slice(bestStart, bestStart + bestLen);
+      const parsed = parseSpokenPhoneDigits(slice.join(" "), {
+        allowAcousticAliases: isPhoneExpected,
+      });
+      digitCount = parsed.digitCount;
+      if (parsed.usedAcousticSubstitution) uncertainSubstitutionDetected = true;
+      if (parsed.incomplete) incompletePhoneDetected = true;
+      if (parsed.excess) excessPhoneDetected = true;
+
+      if (parsed.formatted) {
+        normalizedPhone = parsed.formatted;
+        const rebuilt = [
+          ...tokens.slice(0, bestStart),
+          parsed.formatted,
+          ...tokens.slice(bestStart + bestLen),
+        ];
+        out = rebuilt.join(" ");
+      } else if (isPhoneExpected && parsed.rawDigits.length >= 2) {
+        const rebuilt = [
+          ...tokens.slice(0, bestStart),
+          parsed.rawDigits,
+          ...tokens.slice(bestStart + bestLen),
+        ];
+        out = rebuilt.join(" ");
+      }
+    }
+  }
+
+  return {
+    text: out,
+    normalizedPhone,
+    digitCount,
+    incompletePhoneDetected,
+    excessPhoneDetected,
+    uncertainSubstitutionDetected,
+  };
 }
 
 const CLINICAL_SYMPTOM_GUARD =
-  /\b(?:chest\s+pain|shortness\s+of\s+breath|breathing|bleeding|unconscious|stroke|faint|seizure|emergency|severe|suicide|overdose|fever|dizzy)\b/i;
+  /\b(?:chest\s+pain|shortness\s+of\s+breath|breathing|bleeding|unconscious|stroke|faint|seizure|emergency|severe|suicide|overdose|fever|dizzy)\b|सीने\s+में\s+दर्द|सांस|बेहोश|खून|ಎದೆ\s*ನೋವು|ಉಸಿರಾಟ|ಪ್ರಜ್ಞೆ|ರಕ್ತ|سینے\s+میں\s+درد|سانس/i;
 
 const DEPARTMENT_SYNONYMS: Array<[RegExp, string]> = [
   [/\b(?:general\s+medicine|general\s+physician|primary\s+care\s+doctor)\b/gi, "Primary Care"],
@@ -322,51 +633,86 @@ export function normalizeAdministrativeTerminology(text: string): string {
 const PURE_FILLER_REGEX = /^(?:um+|uh+|ah+|er+|hmm+|like|okay|ok)$/i;
 
 export interface PreparedVoiceTranscript {
+  originalText: string;
   normalizedText: string;
   clarificationNotice: string | null;
   safeForAutoSubmit: boolean;
+  phoneIssueDetected: boolean;
 }
 
 /**
  * Cleanly prepares finalized speech recognition text for patient review and optional
  * Smart Conversation Mode auto-submission without guessing ambiguous facts.
  */
-export function prepareVoiceTranscript(rawTranscript: string): PreparedVoiceTranscript {
+export function prepareVoiceTranscript(
+  rawTranscript: string,
+  options: { expectedField?: ExpectedInputField } = {},
+): PreparedVoiceTranscript {
   const collapsed = rawTranscript.replace(/\s+/g, " ").trim();
   if (!collapsed || collapsed.length < 2 || PURE_FILLER_REGEX.test(collapsed)) {
     return {
+      originalText: collapsed,
       normalizedText: collapsed,
       clarificationNotice: "Speech was too short or unclear. Please repeat clearly or edit below.",
       safeForAutoSubmit: false,
+      phoneIssueDetected: false,
     };
   }
 
   const datePass = normalizeSpokenDates(collapsed);
-  const phonePass = normalizeSpokenPhoneExpressions(datePass.text);
+  const phonePass = normalizeSpokenPhoneExpressions(datePass.text, {
+    expectedField: options.expectedField,
+  });
   const finalNormalized = normalizeAdministrativeTerminology(phonePass.text);
 
   if (datePass.invalidDateDetected) {
     return {
+      originalText: collapsed,
       normalizedText: finalNormalized,
       clarificationNotice:
-        "That date could not be verified as a valid calendar date. Please clarify (for example: 15 June 2002) or edit before sending.",
+        "That date could not be verified as a valid calendar date. Please clarify (for example: 15-06-2002) or edit before sending.",
       safeForAutoSubmit: false,
+      phoneIssueDetected: false,
     };
   }
 
   if (phonePass.incompletePhoneDetected) {
     return {
+      originalText: collapsed,
+      normalizedText: finalNormalized,
+      clarificationNotice: `I recognized ${phonePass.digitCount} digits. Please provide all 10 digits or edit below before sending.`,
+      safeForAutoSubmit: false,
+      phoneIssueDetected: true,
+    };
+  }
+
+  if (phonePass.excessPhoneDetected) {
+    return {
+      originalText: collapsed,
+      normalizedText: finalNormalized,
+      clarificationNotice: `I recognized ${phonePass.digitCount} digits, which exceeds a 10-digit Indian phone number. Please review and edit below.`,
+      safeForAutoSubmit: false,
+      phoneIssueDetected: true,
+    };
+  }
+
+  if (phonePass.uncertainSubstitutionDetected) {
+    return {
+      originalText: collapsed,
       normalizedText: finalNormalized,
       clarificationNotice:
-        "That phone number looks incomplete. Please state or edit all 10 digits before sending.",
+        "Converted possible sound-alike number words for review. Please verify the phone digits below before sending.",
       safeForAutoSubmit: false,
+      phoneIssueDetected: false,
     };
   }
 
   return {
+    originalText: collapsed,
     normalizedText: finalNormalized,
     clarificationNotice: null,
     safeForAutoSubmit: true,
+    phoneIssueDetected: false,
   };
 }
 
@@ -375,12 +721,8 @@ export function prepareVoiceTranscript(rawTranscript: string): PreparedVoiceTran
  * (never inventing availability, registration, or appointment claims).
  */
 export function buildProactiveSpokenReply(response: ConversationTurnResponse): string {
-  // Priority 1: Emergency 112 guidance always spoken faithfully first.
   if (response.safety_status.emergency_guidance_shown) {
-    return (
-      response.safety_status.guidance_message ??
-      response.assistant_message
-    );
+    return response.safety_status.guidance_message ?? response.assistant_message;
   }
 
   const stage = response.session_state.workflow_stage;
@@ -392,14 +734,14 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
   }
 
   if (stage === "REGISTRATION") {
-    // Preserve validation clarification messages returned by backend!
     if (/could not be verified|ambiguous|valid 10-digit|using letters only|check the email/i.test(backendMsg)) {
       return backendMsg;
     }
     if (missing.length === 1) {
       if (missing[0] === "full_name") return "May I have your full name?";
       if (missing[0] === "dob") return "Thank you. What is your date of birth?";
-      if (missing[0] === "phone") return "Thank you. What is your synthetic 10-digit phone number?";
+      if (missing[0] === "phone")
+        return "Please tell me your ten-digit phone number, one digit at a time.";
     }
     if (missing.includes("full_name") && missing.includes("dob")) {
       return "May I have your full name, date of birth, and synthetic phone number?";
@@ -408,7 +750,7 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
   }
 
   if (stage === "DEPARTMENT_SELECTION") {
-    return "Which department would you prefer — Primary Care, Cardiology, Pediatrics, or Urgent Care?";
+    return "Certainly. Which department would you prefer — Primary Care, Cardiology, Pediatrics, or Urgent Care?";
   }
 
   if (stage === "SLOT_SELECTION") {
@@ -420,7 +762,7 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
   }
 
   if (stage === "REGISTRATION_CONFIRMATION" || stage === "BOOKING_CONFIRMATION") {
-    return "Please review the summary on screen and click Confirm to continue.";
+    return "Please review your details on screen and click Confirm to continue.";
   }
 
   if (stage === "VERIFIED_BOOKING" && response.booking_verification_status?.verified_post_commit) {

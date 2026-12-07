@@ -216,12 +216,12 @@ def _format_patient_registration_prompt(
     if "dob_ambiguous" in validation_errors:
         hints.append(
             "Your date of birth could match more than one day/month order; please clarify using "
-            "YYYY-MM-DD (for example: 2002-07-04) or month name (for example: 04 July 2002)."
+            "DD-MM-YYYY (for example: 04-07-2002) or month name (for example: 04 July 2002)."
         )
     elif "dob" in validation_errors:
         hints.append(
-            "The date of birth could not be verified as a valid calendar date; try 15/06/2002, "
-            "2002-06-15, or 15 June 2002."
+            "The date of birth could not be verified as a valid calendar date; try 15-06-2002 (DD-MM-YYYY), "
+            "15/06/2002, or 15 June 2002."
         )
     if "phone" in validation_errors:
         hints.append(
@@ -247,7 +247,7 @@ def _format_patient_registration_prompt(
     if hints:
         return f"{' '.join(hints)} {base}"
     if missing_reg == ["dob"]:
-        return f"{base} You can enter DD/MM/YYYY (e.g. 15/06/2002), YYYY-MM-DD, or '15 June 2002'."
+        return f"{base} You can enter DD-MM-YYYY (e.g. 15-06-2002), DD/MM/YYYY, or '15 June 2002'."
     if missing_reg == ["phone"]:
         return f"{base} You can enter a 10-digit or +91 number (e.g. 9900007722 or +91 99000 07722)."
     return base
@@ -562,7 +562,7 @@ def process_conversation_turn(
             stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
             prompt = (
                 "Thank you for consenting to synthetic demonstration registration. Please share your full name, "
-                "date of birth (YYYY-MM-DD), and synthetic contact phone number."
+                "date of birth (DD-MM-YYYY), and synthetic contact phone number."
                 if target_fsm == "REGISTERING"
                 else "Thank you. Which department would you like (Primary Care, Cardiology, Pediatrics, or Urgent Care)?"
             )

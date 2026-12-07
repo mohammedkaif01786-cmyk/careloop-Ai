@@ -12,6 +12,7 @@ Architectural rules:
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Dict, List, Optional, Tuple
@@ -119,6 +120,127 @@ class LocalDemographicExtraction:
     dob_error_detail: Optional[str] = None
 
 
+_SPOKEN_DAY_WORDS: Dict[str, int] = {
+    "first": 1, "1st": 1, "one": 1,
+    "second": 2, "2nd": 2, "two": 2,
+    "third": 3, "3rd": 3, "three": 3,
+    "fourth": 4, "4th": 4, "four": 4,
+    "fifth": 5, "5th": 5, "five": 5,
+    "sixth": 6, "6th": 6, "six": 6,
+    "seventh": 7, "7th": 7, "seven": 7,
+    "eighth": 8, "8th": 8, "eight": 8,
+    "ninth": 9, "9th": 9, "nine": 9,
+    "tenth": 10, "10th": 10, "ten": 10,
+    "eleventh": 11, "11th": 11, "eleven": 11,
+    "twelfth": 12, "12th": 12, "twelve": 12,
+    "thirteenth": 13, "13th": 13, "thirteen": 13,
+    "fourteenth": 14, "14th": 14, "fourteen": 14,
+    "fifteenth": 15, "15th": 15, "fifteen": 15,
+    "sixteenth": 16, "16th": 16, "sixteen": 16,
+    "seventeenth": 17, "17th": 17, "seventeen": 17,
+    "eighteenth": 18, "18th": 18, "eighteen": 18,
+    "nineteenth": 19, "19th": 19, "nineteen": 19,
+    "twentieth": 20, "20th": 20, "twenty": 20,
+    "twenty first": 21, "twenty-first": 21, "21st": 21,
+    "twenty second": 22, "twenty-second": 22, "22nd": 22,
+    "twenty third": 23, "twenty-third": 23, "23rd": 23,
+    "twenty fourth": 24, "twenty-fourth": 24, "24th": 24,
+    "twenty fifth": 25, "twenty-fifth": 25, "25th": 25,
+    "twenty sixth": 26, "twenty-sixth": 26, "26th": 26,
+    "twenty seventh": 27, "twenty-seventh": 27, "27th": 27,
+    "twenty eighth": 28, "twenty-eighth": 28, "28th": 28,
+    "twenty ninth": 29, "twenty-ninth": 29, "29th": 29,
+    "thirtieth": 30, "30th": 30, "thirty": 30,
+    "thirty first": 31, "thirty-first": 31, "31st": 31,
+}
+
+_ONES_TEENS: Dict[str, int] = {
+    "zero": 0, "oh": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+
+_TENS_WORDS: Dict[str, int] = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+
+_YEAR_TOK = "(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+_YEAR_PHRASE_RE = (
+    rf"(?:19\d{{2}}|20\d{{2}}|(?:two\s+thousand(?:\s+and)?(?:\s+{_YEAR_TOK}(?:[-\s]+{_YEAR_TOK})?)?)"
+    rf"|(?:(?:nineteen|twenty)\s+{_YEAR_TOK}(?:[-\s]+{_YEAR_TOK})?))"
+)
+_SPOKEN_DAY_RE = "|".join(sorted((re.escape(k) for k in _SPOKEN_DAY_WORDS.keys()), key=len, reverse=True))
+_SPOKEN_DMY_WORDS_RE = re.compile(
+    rf"\b({_SPOKEN_DAY_RE})(?:\s+of)?\s+({_MONTH_NAMES_RE})\s+({_YEAR_PHRASE_RE})\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_unicode_digits(text: str) -> str:
+    """Convert native Unicode decimal digits (Devanagari, Kannada, Urdu, etc.) to ASCII."""
+    if not text:
+        return text
+    out: List[str] = []
+    for ch in text:
+        if ord(ch) > 127 and ch.isdigit():
+            try:
+                out.append(str(unicodedata.digit(ch)))
+                continue
+            except ValueError:
+                pass
+        out.append(ch)
+    return "".join(out)
+
+
+def _parse_spoken_year(raw_year: str) -> Optional[int]:
+    cleaned = raw_year.strip().lower().replace("-", " ")
+    if re.fullmatch(r"(?:19|20)\d{2}", cleaned):
+        return int(cleaned)
+    tokens = [t for t in cleaned.split() if t and t != "and"]
+    if not tokens:
+        return None
+
+    def _sub100(parts: List[str]) -> Optional[int]:
+        if len(parts) == 1:
+            if parts[0] in _ONES_TEENS:
+                return _ONES_TEENS[parts[0]]
+            if parts[0] in _TENS_WORDS:
+                return _TENS_WORDS[parts[0]]
+        elif len(parts) == 2:
+            if parts[0] in {"zero", "oh"} and parts[1] in _ONES_TEENS and _ONES_TEENS[parts[1]] < 10:
+                return _ONES_TEENS[parts[1]]
+            if parts[0] in _TENS_WORDS and parts[1] in _ONES_TEENS and 1 <= _ONES_TEENS[parts[1]] <= 9:
+                return _TENS_WORDS[parts[0]] + _ONES_TEENS[parts[1]]
+        return None
+
+    if len(tokens) >= 2 and tokens[0] == "two" and tokens[1] == "thousand":
+        if len(tokens) == 2:
+            return 2000
+        rem = _sub100(tokens[2:])
+        return 2000 + rem if rem is not None else None
+    if len(tokens) >= 2 and tokens[0] == "nineteen":
+        rem = _sub100(tokens[1:])
+        return 1900 + rem if rem is not None else None
+    if len(tokens) >= 2 and tokens[0] == "twenty":
+        rem = _sub100(tokens[1:])
+        return 2000 + rem if rem is not None else None
+    return None
+
+
+def _normalize_spoken_dates_in_text(text: str) -> str:
+    def _repl(match: re.Match[str]) -> str:
+        day_val = _SPOKEN_DAY_WORDS.get(" ".join(match.group(1).lower().split()))
+        month_val = MONTH_MAP.get(match.group(2).lower())
+        year_val = _parse_spoken_year(match.group(3))
+        if day_val is None or month_val is None or year_val is None:
+            return match.group(0)
+        return f"{day_val:02d} {match.group(2)} {year_val:04d}"
+
+    return _SPOKEN_DMY_WORDS_RE.sub(_repl, text)
+
+
 def _blank_span(text: str, span: Tuple[int, int]) -> str:
     start, end = span
     return text[:start] + (" " * (end - start)) + text[end:]
@@ -132,7 +254,7 @@ def parse_dob_indian(raw_text: str) -> ParsedDOBResult:
       so the assistant requests explicit confirmation (YYYY-MM-DD or month name) instead of guessing.
     - Invalid calendar dates (e.g. 31/02/2002, 2002-02-30) or out-of-range DOBs are rejected.
     """
-    text = raw_text.strip()
+    text = _normalize_spoken_dates_in_text(normalize_unicode_digits(raw_text.strip()))
     if not text:
         return ParsedDOBResult()
 
@@ -218,7 +340,8 @@ def _strip_all_date_spans(text: str) -> str:
 def extract_local_demographics(user_text: str, fsm_state: str = "REGISTERING") -> LocalDemographicExtraction:
     """Deterministically extract and validate registration fields without calling Gemini."""
     result = LocalDemographicExtraction()
-    raw = " ".join((user_text or "").strip().split())
+    raw = " ".join(normalize_unicode_digits((user_text or "").strip()).split())
+    raw = _normalize_spoken_dates_in_text(raw)
     if not raw:
         return result
 

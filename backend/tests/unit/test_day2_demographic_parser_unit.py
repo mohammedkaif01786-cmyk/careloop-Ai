@@ -215,3 +215,20 @@ def test_orchestrator_preserves_valid_slots_skips_gemini_and_uses_friendly_messa
     assert len(gemini_calls) == 0
     assert r_unconsented.session_state.workflow_stage == "CONSENT"
     assert r_unconsented.collected_fields == {}
+
+
+def test_spoken_indian_dates_and_unicode_digits() -> None:
+    """Support spoken ordinal dates and Unicode native digits while keeping ISO YYYY-MM-DD internally."""
+    assert parse_dob_indian("fifteenth June two thousand two").iso_date == "2002-06-15"
+    assert parse_dob_indian("first of August nineteen ninety five").iso_date == "1995-08-01"
+    assert parse_dob_indian("१५-०६-२००२").iso_date == "2002-06-15"
+    assert parse_dob_indian("thirty first February two thousand two").iso_date is None
+
+    res = extract_local_demographics(
+        "My name is Aarav Demo DOB fifteenth June two thousand two phone ९९००००७७२२",
+        fsm_state="REGISTERING",
+    )
+    assert res.full_name == "Aarav Demo"
+    assert res.dob == "2002-06-15"
+    assert res.phone == "+919900007722"
+    assert res.validation_errors == []

@@ -56,6 +56,7 @@ import {
 import {
   buildProactiveSpokenReply,
   prepareVoiceTranscript,
+  resolveExpectedField,
 } from "../utils/voiceSpeechNormalizer.ts";
 
 function mapFsmToStage(fsm: string, collected: Record<string, unknown>): WorkflowStage {
@@ -156,9 +157,14 @@ export function PatientPortalPage() {
   const recoveryTimerRef = useRef<number | null>(null);
   const ttsResumeTimerRef = useRef<number | null>(null);
   const smartRecoveryAttemptsRef = useRef(0);
+  const failedPhoneVoiceAttemptsRef = useRef(0);
   const phraseFallbackUsedRef = useRef(false);
   const enablePhraseBiasingRef = useRef(false);
   const lastSubmittedVoiceDigestRef = useRef<string | null>(null);
+
+  const expectedField = resolveExpectedField(lastTurnResponse);
+  const expectedFieldRef = useRef(expectedField);
+  expectedFieldRef.current = expectedField;
 
   const consentGranted =
     (lastTurnResponse?.session_state.consent_status ?? sessionStatus?.consent_status) === "granted";
@@ -843,7 +849,9 @@ export function PatientPortalPage() {
 
       if (update.hasNewFinal) {
         latencyTrackerRef.current.markFinalResult();
-        const prepared = prepareVoiceTranscript(update.draftText);
+        const prepared = prepareVoiceTranscript(update.draftText, {
+          expectedField: expectedFieldRef.current,
+        });
         if (prepared.normalizedText !== update.draftText) {
           activeTracker.rebaseCleanDraft(prepared.normalizedText);
         }
@@ -854,16 +862,33 @@ export function PatientPortalPage() {
 
         if (prepared.clarificationNotice) {
           cancelPendingAutoSubmit();
-          setVoiceNotice(prepared.clarificationNotice);
+          if (prepared.phoneIssueDetected) {
+            failedPhoneVoiceAttemptsRef.current += 1;
+            const structuredHint =
+              failedPhoneVoiceAttemptsRef.current >= 2
+                ? " You can also enter your 10-digit number directly in the Synthetic Phone box above."
+                : "";
+            setVoiceNotice(`${prepared.clarificationNotice}${structuredHint}`);
+          } else {
+            setVoiceNotice(prepared.clarificationNotice);
+          }
           setMachineState("LISTENING");
-        } else if (
-          voiceModeRef.current === "smart" &&
-          smartWantedRef.current &&
-          !update.interimText
-        ) {
-          scheduleSmartAutoSubmit(prepared.normalizedText);
-        } else if (!update.interimText) {
-          setMachineState("LISTENING");
+        } else {
+          if (expectedFieldRef.current === "phone") {
+            failedPhoneVoiceAttemptsRef.current = 0;
+          }
+          if (prepared.normalizedText !== prepared.originalText) {
+            setVoiceNotice(`Recognized: "${prepared.originalText}" → Normalized for review.`);
+          }
+          if (
+            voiceModeRef.current === "smart" &&
+            smartWantedRef.current &&
+            !update.interimText
+          ) {
+            scheduleSmartAutoSubmit(prepared.normalizedText);
+          } else if (!update.interimText) {
+            setMachineState("LISTENING");
+          }
         }
       }
     };
@@ -1504,6 +1529,7 @@ export function PatientPortalPage() {
               <div className="composer-input-row">
                 <input
                   type="text"
+                  inputMode={expectedField === "phone" ? "numeric" : "text"}
                   value={draftMessage}
                   maxLength={1000}
                   onChange={(e) => {
