@@ -455,3 +455,101 @@ test("Proactive receptionist prompts stay grounded in backend state and prioriti
   });
   assert.match(buildProactiveSpokenReply(confirmResp), /click Confirm/i);
 });
+
+test("Phase 6 end-to-end voice-assisted journey preserves explicit confirmation pause and resumes safely", () => {
+  // 1. Pre-consent blocks Smart Conversation automatic turn-taking
+  const consentPending = makeBaseTurnResponse({
+    session_state: {
+      fsm_state: "CONSENT",
+      workflow_stage: "CONSENT",
+      consent_status: "pending",
+      patient_id: null,
+      last_checkpoint_seq: 1,
+    },
+    assistant_message: "Please confirm synthetic data consent.",
+  });
+  assert.equal(buildProactiveSpokenReply(consentPending), "Please confirm synthetic data consent.");
+
+  // 2. Voice demographic collection + correction of spoken Indian date & phone
+  const regTracker = new VoiceTranscriptTracker("");
+  const regEv = regTracker.applyRecognitionEvent({
+    resultIndex: 0,
+    results: [
+      {
+        isFinal: true,
+        length: 1,
+        0: {
+          transcript:
+            "My name is Arjun Demo DOB fifteenth June two thousand two phone nine nine zero zero zero zero seven seven two two",
+        },
+      },
+    ],
+  });
+  const regPrepared = prepareVoiceTranscript(regEv.draftText);
+  assert.equal(
+    regPrepared.normalizedText,
+    "My name is Arjun Demo DOB 15 June 2002 phone 9900007722",
+  );
+  assert.equal(regPrepared.safeForAutoSubmit, true);
+
+  // 3. Pending registration confirmation pauses listening (cannot bypass explicit click)
+  assert.equal(
+    resolveEffectiveVoiceMachineState({
+      hasUnresolvedOperation: false,
+      isLockedClinical: false,
+      hasPendingConfirmation: true,
+      processing: false,
+      speaking: false,
+      recognitionSupported: true,
+      permissionDenied: false,
+      machineState: "LISTENING",
+    }),
+    "WAITING_FOR_CONFIRMATION",
+  );
+
+  // 4. After explicit click confirmation, backend moves to DEPARTMENT_SELECTION with pending_confirmation=null -> voice can resume
+  const postRegResp = makeBaseTurnResponse({
+    session_state: {
+      fsm_state: "SLOT_SELECTION",
+      workflow_stage: "DEPARTMENT_SELECTION",
+      consent_status: "granted",
+      patient_id: "pat-synth-1",
+      last_checkpoint_seq: 4,
+    },
+    missing_fields: ["specialty"],
+    pending_confirmation: null,
+  });
+  assert.match(buildProactiveSpokenReply(postRegResp), /Which department would you prefer/i);
+  assert.equal(
+    resolveEffectiveVoiceMachineState({
+      hasUnresolvedOperation: false,
+      isLockedClinical: false,
+      hasPendingConfirmation: false,
+      processing: false,
+      speaking: false,
+      recognitionSupported: true,
+      permissionDenied: false,
+      machineState: "LISTENING",
+    }),
+    "LISTENING",
+  );
+
+  // 5. Verified booking stage speaks verified appointment confirmation
+  const bookedResp = makeBaseTurnResponse({
+    session_state: {
+      fsm_state: "BOOKED",
+      workflow_stage: "VERIFIED_BOOKING",
+      consent_status: "granted",
+      patient_id: "pat-synth-1",
+      last_checkpoint_seq: 7,
+    },
+    booking_verification_status: {
+      operation_id: "op-123",
+      status: "verified",
+      verified_post_commit: true,
+      recovery_pending: false,
+      message: "Verified Post-Commit",
+    },
+  });
+  assert.match(buildProactiveSpokenReply(bookedResp), /confirmed and verified/i);
+});
