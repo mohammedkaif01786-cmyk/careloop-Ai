@@ -1,0 +1,648 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiClientError, careloopApi } from "../api/client";
+import { EmergencyGuidanceBanner } from "../components/EmergencyGuidanceBanner";
+import { JourneyProgress } from "../components/JourneyProgress";
+import { RecoveryAndSessionDrawer } from "../components/RecoveryAndSessionDrawer";
+import { StageActionPanel } from "../components/StageActionPanel";
+import type {
+  AvailableSlotItem,
+  BookingOperationResponse,
+  ChatTranscriptEntry,
+  ConversationTurnRequest,
+  ConversationTurnResponse,
+  EmergencyGuidanceAlert,
+  HandoffTicketResult,
+  PendingConfirmationPayload,
+  SessionRecoverResponse,
+  SessionStatusResponse,
+  WorkflowStage,
+} from "../types/api";
+import {
+  clearStoredSession,
+  generateIdempotencyKey,
+  loadStoredSession,
+  saveStoredSession,
+} from "../utils/sessionStorage";
+
+function mapFsmToStage(fsm: string, collected: Record<string, unknown>): WorkflowStage {
+  switch (fsm) {
+    case "GREETING":
+      return "GREETING";
+    case "CONSENT":
+      return "CONSENT";
+    case "IDENTIFYING":
+    case "REGISTERING":
+      return "REGISTRATION";
+    case "CONFIRMING_REGISTRATION":
+      return "REGISTRATION_CONFIRMATION";
+    case "CONFIRMING_BOOKING":
+      return "BOOKING_CONFIRMATION";
+    case "BOOKED":
+      return "VERIFIED_BOOKING";
+    case "ESCALATED":
+      return "ESCALATED";
+    case "HANDOFF":
+      return "HANDOFF";
+    case "SLOT_SELECTION":
+      return collected.specialty ? "SLOT_SELECTION" : "DEPARTMENT_SELECTION";
+    default:
+      return "GREETING";
+  }
+}
+
+export function PatientPortalPage() {
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
+
+  const [sessionStatus, setSessionStatus] = useState<SessionStatusResponse | null>(null);
+  const [recoveryData, setRecoveryData] = useState<SessionRecoverResponse | null>(null);
+  const [lastTurnResponse, setLastTurnResponse] = useState<ConversationTurnResponse | null>(null);
+  const [pendingConfirmation, setPendingConfirmation] =
+    useState<PendingConfirmationPayload | null>(null);
+  const [availableSlots, setAvailableSlots] = useState<AvailableSlotItem[]>([]);
+  const [bookingResult, setBookingResult] = useState<BookingOperationResponse | null>(null);
+  const [handoffResult, setHandoffResult] = useState<HandoffTicketResult | null>(null);
+  const [operationIdInput, setOperationIdInput] = useState("");
+
+  const [emergencyAlert, setEmergencyAlert] = useState<EmergencyGuidanceAlert | null>(null);
+  const [isLockedClinical, setIsLockedClinical] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const [transcript, setTranscript] = useState<ChatTranscriptEntry[]>([]);
+  const [draftMessage, setDraftMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [pendingRetry, setPendingRetry] = useState<{
+    payload: Omit<ConversationTurnRequest, "session_id">;
+    idempotencyKey: string;
+  } | null>(null);
+
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [transcript]);
+
+  const appendMessage = useCallback(
+    (entry: Omit<ChatTranscriptEntry, "id" | "timestamp">) => {
+      setTranscript((prev) => [
+        ...prev,
+        {
+          ...entry,
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        },
+      ]);
+    },
+    [],
+  );
+
+  const applyRecoveredState = useCallback(
+    (rec: SessionRecoverResponse, token: string) => {
+      const s = rec.session;
+      setSessionId(s.session_id);
+      setSessionToken(token);
+      setExpiresAt(s.expires_at);
+      setSessionStatus(s);
+      setRecoveryData(rec);
+      setIsLockedClinical(Boolean(s.is_locked_clinical));
+
+      const opId =
+        s.pending_action && typeof s.pending_action.operation_id === "string"
+          ? s.pending_action.operation_id
+          : undefined;
+      if (opId) {
+        setOperationIdInput(opId);
+      }
+
+      saveStoredSession({
+        sessionId: s.session_id,
+        sessionToken: token,
+        expiresAt: s.expires_at,
+        lastOperationId: opId,
+      });
+
+      if (s.clinical_safety?.is_locked_clinical || s.clinical_safety?.emergency_guidance_code) {
+        setEmergencyAlert({
+          code: s.clinical_safety.emergency_guidance_code ?? "112",
+          message:
+            s.clinical_safety.guidance_message ??
+            "Clinical safety escalation is active for this session. Call 112 immediately for emergencies.",
+        });
+      }
+
+      const stage = mapFsmToStage(s.fsm_state, s.collected_slots ?? {});
+      setLastTurnResponse((prev) => ({
+        assistant_message:
+          prev?.assistant_message ??
+          `Recovered session in stage ${stage} (checkpoint #${s.last_checkpoint_seq}).`,
+        session_state: {
+          fsm_state: s.fsm_state,
+          workflow_stage: stage,
+          consent_status: s.consent_status,
+          patient_id: s.patient_id ?? null,
+          last_checkpoint_seq: s.last_checkpoint_seq,
+        },
+        collected_fields: s.collected_slots ?? {},
+        missing_fields: [],
+        available_slots: prev?.available_slots ?? [],
+        pending_confirmation: prev?.pending_confirmation ?? null,
+        permitted_next_action: s.is_locked_clinical ? "call_112_emergency_services" : "continue",
+        safety_status: {
+          classification: s.is_locked_clinical ? "possible_emergency" : "administrative_request",
+          is_locked_clinical: s.is_locked_clinical,
+          emergency_guidance_shown: Boolean(s.clinical_safety?.emergency_guidance_code),
+          emergency_guidance_code: s.clinical_safety?.emergency_guidance_code ?? null,
+          guidance_message: s.clinical_safety?.guidance_message ?? null,
+        },
+        handoff_status: prev?.handoff_status ?? null,
+        booking_verification_status: prev?.booking_verification_status ?? null,
+        recovery_pending: prev?.recovery_pending ?? false,
+        nlu_status: "recovered_from_ledger",
+      }));
+    },
+    [],
+  );
+
+  // Recover active tab session automatically on page refresh
+  useEffect(() => {
+    const stored = loadStoredSession();
+    if (!stored) return;
+    if (stored.lastOperationId) {
+      setOperationIdInput(stored.lastOperationId);
+    }
+
+    let active = true;
+    setBusy(true);
+    careloopApi
+      .recoverSession(stored.sessionId, stored.sessionToken)
+      .then((rec) => {
+        if (!active) return;
+        applyRecoveredState(rec, stored.sessionToken);
+        appendMessage({
+          role: "system",
+          text: `Session recovered after page refresh (state: ${rec.session.fsm_state}, checkpoint #${rec.session.last_checkpoint_seq}).`,
+        });
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        if (err instanceof ApiClientError) {
+          if (err.emergencyGuidance) {
+            setEmergencyAlert(err.emergencyGuidance);
+          }
+          if (err.status === 401 || err.status === 404) {
+            clearStoredSession();
+          }
+          setErrorBanner(err.message);
+        }
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [appendMessage, applyRecoveredState]);
+
+  const ensureSession = useCallback(async (): Promise<{ id: string; token: string }> => {
+    if (sessionId && sessionToken) {
+      return { id: sessionId, token: sessionToken };
+    }
+    const created = await careloopApi.createSession("text");
+    setSessionId(created.session_id);
+    setSessionToken(created.session_token);
+    setExpiresAt(created.expires_at);
+    setEmergencyAlert(null);
+    setIsLockedClinical(false);
+    setErrorBanner(null);
+    setBookingResult(null);
+    setHandoffResult(null);
+    setPendingConfirmation(null);
+    setAvailableSlots([]);
+    saveStoredSession({
+      sessionId: created.session_id,
+      sessionToken: created.session_token,
+      expiresAt: created.expires_at,
+    });
+    appendMessage({
+      role: "system",
+      text: `Secure synthetic session created (${created.session_id.slice(0, 8)}…).`,
+    });
+    return { id: created.session_id, token: created.session_token };
+  }, [appendMessage, sessionId, sessionToken]);
+
+  const handleError = useCallback((err: unknown) => {
+    if (err instanceof ApiClientError) {
+      // Emergency guidance always takes priority over ordinary errors.
+      if (err.emergencyGuidance) {
+        setEmergencyAlert(err.emergencyGuidance);
+        setIsLockedClinical(true);
+      }
+      setErrorBanner(`HTTP ${err.status || "NET"} (${err.errorCode}): ${err.message}`);
+      return;
+    }
+    setErrorBanner(err instanceof Error ? err.message : "Unexpected error communicating with backend.");
+  }, []);
+
+  const executeTurn = useCallback(
+    async (
+      turnPayload: Omit<ConversationTurnRequest, "session_id">,
+      existingIdempotencyKey?: string,
+      suppressEcho = false,
+    ) => {
+      setBusy(true);
+      setErrorBanner(null);
+      const idemKey = existingIdempotencyKey ?? generateIdempotencyKey("turn");
+
+      if (!suppressEcho) {
+        appendMessage({
+          role: "patient",
+          text: turnPayload.message,
+        });
+      }
+
+      try {
+        const creds = await ensureSession();
+        const { httpStatus, data } = await careloopApi.sendConversationTurn(
+          {
+            ...turnPayload,
+            session_id: creds.id,
+          },
+          creds.token,
+          idemKey,
+        );
+
+        setPendingRetry(null);
+        setLastTurnResponse(data);
+        setAvailableSlots(data.available_slots ?? []);
+        setPendingConfirmation(data.pending_confirmation ?? null);
+        if (data.handoff_status) {
+          setHandoffResult(data.handoff_status);
+        }
+        if (data.booking_verification_status) {
+          setBookingResult(data.booking_verification_status);
+          setOperationIdInput(data.booking_verification_status.operation_id);
+          saveStoredSession({
+            sessionId: creds.id,
+            sessionToken: creds.token,
+            expiresAt: expiresAt ?? "",
+            lastOperationId: data.booking_verification_status.operation_id,
+          });
+        } else if (data.pending_confirmation?.operation_id) {
+          setOperationIdInput(data.pending_confirmation.operation_id);
+          saveStoredSession({
+            sessionId: creds.id,
+            sessionToken: creds.token,
+            expiresAt: expiresAt ?? "",
+            lastOperationId: data.pending_confirmation.operation_id,
+          });
+        }
+
+        if (data.safety_status.emergency_guidance_shown) {
+          setEmergencyAlert({
+            code: data.safety_status.emergency_guidance_code ?? "112",
+            message: data.safety_status.guidance_message ?? data.assistant_message,
+          });
+        }
+        if (data.safety_status.is_locked_clinical) {
+          setIsLockedClinical(true);
+        }
+
+        appendMessage({
+          role: "assistant",
+          text: data.assistant_message,
+          httpStatus,
+          workflowStage: data.session_state.workflow_stage,
+          nluStatus: data.nlu_status,
+        });
+
+        // Sync lightweight session status cleanly
+        try {
+          const updatedStatus = await careloopApi.getSessionStatus(creds.id, creds.token);
+          setSessionStatus(updatedStatus);
+        } catch {
+          // Non-fatal if lightweight sync fails right after turn success.
+        }
+      } catch (err) {
+        if (err instanceof ApiClientError && (err.status === 0 || err.status >= 500 || err.status === 409)) {
+          setPendingRetry({ payload: turnPayload, idempotencyKey: idemKey });
+        }
+        handleError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [appendMessage, ensureSession, expiresAt, handleError],
+  );
+
+  const handleSendText = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = draftMessage.trim();
+    if (!trimmed || busy) return;
+    setDraftMessage("");
+    await executeTurn({ message: trimmed, input_channel: "text" });
+  };
+
+  const handleQuickAction = async (message: string) => {
+    if (busy) return;
+    await executeTurn({ message, input_channel: "text" });
+  };
+
+  const handleRefreshStatus = async () => {
+    if (!sessionId || !sessionToken || busy) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const s = await careloopApi.getSessionStatus(sessionId, sessionToken);
+      setSessionStatus(s);
+      if (s.clinical_safety?.is_locked_clinical || s.clinical_safety?.emergency_guidance_code) {
+        setEmergencyAlert({
+          code: s.clinical_safety.emergency_guidance_code ?? "112",
+          message:
+            s.clinical_safety.guidance_message ??
+            "Clinical escalation lock is active on this session.",
+        });
+        setIsLockedClinical(true);
+      }
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecoverSession = async () => {
+    if (!sessionId || !sessionToken || busy) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const rec = await careloopApi.recoverSession(sessionId, sessionToken);
+      applyRecoveredState(rec, sessionToken);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResumeManual = async (manualSessionId: string, manualToken: string) => {
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const rec = await careloopApi.recoverSession(manualSessionId, manualToken);
+      applyRecoveredState(rec, manualToken);
+      appendMessage({
+        role: "system",
+        text: `Authenticated and recovered session ${manualSessionId.slice(0, 8)}… (${rec.session.fsm_state}).`,
+      });
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCheckOperation = async (operationId: string) => {
+    if (!sessionId || !sessionToken || !operationId || busy) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      const op = await careloopApi.getBookingOperationStatus(operationId, sessionId, sessionToken);
+      setBookingResult(op);
+      appendMessage({
+        role: "system",
+        text: `Operation ${operationId.slice(0, 8)}… status: ${op.status} (verified_post_commit=${op.verified_post_commit}).`,
+      });
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetSession = () => {
+    clearStoredSession();
+    setSessionId(null);
+    setSessionToken(null);
+    setExpiresAt(null);
+    setSessionStatus(null);
+    setRecoveryData(null);
+    setLastTurnResponse(null);
+    setPendingConfirmation(null);
+    setAvailableSlots([]);
+    setBookingResult(null);
+    setHandoffResult(null);
+    setOperationIdInput("");
+    setEmergencyAlert(null);
+    setIsLockedClinical(false);
+    setErrorBanner(null);
+    setPendingRetry(null);
+    setTranscript([]);
+  };
+
+  return (
+    <div className="portal-stack">
+      {/* Synthetic Notice */}
+      <div className="synthetic-notice" role="note">
+        <strong>Synthetic Demonstration Only:</strong> Enter synthetic patient details only (no real
+        health records or PII). CareLoop AI performs administrative appointment scheduling and
+        deterministic safety screening — not clinical diagnosis.
+      </div>
+
+      {/* Priority 1: Emergency Guidance Banner (overrides ordinary errors visually) */}
+      {emergencyAlert && (
+        <EmergencyGuidanceBanner
+          emergency={emergencyAlert}
+          isLockedClinical={isLockedClinical}
+          handoff={handoffResult}
+        />
+      )}
+
+      {/* Priority 2: HTTP / Validation / Outage Error Alert */}
+      {errorBanner && (
+        <div className="error-banner" role="alert">
+          <div>
+            <strong>Request Notice:</strong> {errorBanner}
+          </div>
+          {pendingRetry && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busy}
+              onClick={() =>
+                executeTurn(pendingRetry.payload, pendingRetry.idempotencyKey, true)
+              }
+            >
+              Retry with Same Idempotency Key
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Hero Welcome & Quick Actions */}
+      <section className="welcome-hero">
+        <div className="hero-text">
+          <h1>Autonomous Patient Reception &amp; Verified Booking</h1>
+          <p>
+            Start an explicit-consent synthetic intake, browse real hospital slots in{" "}
+            <strong>Asia/Kolkata (IST)</strong>, and confirm appointments backed by PostgreSQL
+            post-commit verification.
+          </p>
+        </div>
+        <div className="quick-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => handleQuickAction("I want to book an appointment")}
+          >
+            Book Appointment
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy}
+            onClick={() => handleQuickAction("I want to register as a new patient")}
+          >
+            New Patient Registration
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy || !sessionId}
+            onClick={handleRecoverSession}
+          >
+            Resume Session
+          </button>
+          <button
+            type="button"
+            className="btn btn-navy-outline"
+            disabled={busy}
+            onClick={() => handleQuickAction("Connect me to a human receptionist")}
+          >
+            Human Assistance
+          </button>
+        </div>
+      </section>
+
+      {/* Journey Stepper */}
+      <JourneyProgress
+        workflowStage={lastTurnResponse?.session_state.workflow_stage ?? null}
+        consentStatus={
+          lastTurnResponse?.session_state.consent_status ??
+          sessionStatus?.consent_status ??
+          "pending"
+        }
+        isLockedClinical={isLockedClinical}
+      />
+
+      {/* Main Responsive Two-Column Workspace */}
+      <div className="workspace-grid">
+        <div className="workspace-primary">
+          {/* Guided Action Cards (Consent, Registration, Slots, Confirmation, Receipt) */}
+          <StageActionPanel
+            sessionId={sessionId}
+            lastResponse={lastTurnResponse}
+            pendingConfirmation={pendingConfirmation}
+            bookingResult={bookingResult}
+            availableSlots={availableSlots}
+            handoffResult={handoffResult}
+            busy={busy}
+            onSendTurn={(payload) => executeTurn(payload)}
+            onCheckOperation={handleCheckOperation}
+          />
+
+          {/* Conversation Transcript & Text Composer */}
+          <section className="card chat-card" aria-label="Conversation transcript">
+            <div className="panel-header-row">
+              <h2 className="section-heading">Reception Conversation</h2>
+              <span className="muted-caption">
+                {busy ? "Processing turn…" : "Connected to /api/v1/conversation/turn"}
+              </span>
+            </div>
+
+            <div className="chat-log" aria-live="polite">
+              {transcript.length === 0 ? (
+                <div className="chat-empty">
+                  Send a message below (e.g., <em>&ldquo;I want to book a Cardiology appointment tomorrow&rdquo;</em>)
+                  or click a quick action above to begin.
+                </div>
+              ) : (
+                transcript.map((item) => (
+                  <div key={item.id} className={`chat-bubble bubble-${item.role}`}>
+                    <div className="bubble-meta">
+                      <span className="bubble-author">
+                        {item.role === "patient"
+                          ? "Patient (Synthetic)"
+                          : item.role === "assistant"
+                          ? "CareLoop Reception"
+                          : "System"}
+                      </span>
+                      <span>
+                        {item.timestamp}
+                        {item.httpStatus ? ` · HTTP ${item.httpStatus}` : ""}
+                        {item.workflowStage ? ` · ${item.workflowStage}` : ""}
+                      </span>
+                    </div>
+                    <div className="bubble-text">{item.text}</div>
+                  </div>
+                ))
+              )}
+              <div ref={transcriptEndRef} />
+            </div>
+
+            <form onSubmit={handleSendText} className="composer-form">
+              <div className="composer-input-row">
+                <input
+                  type="text"
+                  value={draftMessage}
+                  maxLength={1000}
+                  onChange={(e) => setDraftMessage(e.target.value)}
+                  placeholder="Type your administrative request (max 1000 characters)…"
+                  disabled={busy}
+                  aria-label="Patient message input"
+                />
+                <button
+                  type="button"
+                  className="btn btn-mic-disabled"
+                  disabled
+                  aria-disabled="true"
+                  title="Microphone voice capture will be enabled in Phase 5"
+                >
+                  Mic (Phase 5)
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={busy || !draftMessage.trim()}
+                >
+                  {busy ? "Sending…" : "Send"}
+                </button>
+              </div>
+              <div className="composer-footer">
+                <span>{draftMessage.length}/1000 characters</span>
+                <span>Voice capture placeholder — unavailable until Phase 5</span>
+              </div>
+            </form>
+          </section>
+        </div>
+
+        <RecoveryAndSessionDrawer
+          sessionId={sessionId}
+          expiresAt={expiresAt}
+          sessionStatus={sessionStatus}
+          recoveryData={recoveryData}
+          operationIdInput={operationIdInput}
+          onOperationIdChange={setOperationIdInput}
+          busy={busy}
+          onRefreshStatus={handleRefreshStatus}
+          onRecoverSession={handleRecoverSession}
+          onResumeManual={handleResumeManual}
+          onCheckOperation={handleCheckOperation}
+          onResetSession={handleResetSession}
+        />
+      </div>
+    </div>
+  );
+}
