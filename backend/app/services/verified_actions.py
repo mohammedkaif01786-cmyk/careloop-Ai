@@ -13,6 +13,7 @@ from fastapi import HTTPException, status
 
 from app.core.security import generate_confirmation_token, hash_token
 from app.services.availability_service import format_ist_range, is_within_clinic_hours
+from app.services.clinical_safety import is_session_clinically_locked
 from app.services.recovery_ledger import append_ledger_event, record_audit_event
 
 CONFIRMATION_TTL_MINUTES = 15
@@ -90,7 +91,7 @@ def validate_and_stage_booking_proposal(
         "reason": clean_reason,
     }
 
-    if session.get("is_locked_clinical"):
+    if is_session_clinically_locked(session):
         record_rejected_proposal(
             conn,
             session_id=session["id"],
@@ -104,34 +105,58 @@ def validate_and_stage_booking_proposal(
             detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
         )
 
-    if session.get("consent_status") != "granted":
-        record_rejected_proposal(
-            conn,
-            session_id=session["id"],
-            action_type="book_appointment",
-            proposed_payload=proposed_payload,
-            rejection_reason="consent_required",
+    # Lock session row consistently before checking consent, registration, and staging proposal
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT fsm_state, is_locked_clinical, consent_status, patient_id
+            FROM conversation_sessions
+            WHERE id = %s
+            FOR UPDATE
+            """,
+            (str(session["id"]),),
         )
-        conn.commit()
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"error": "consent_required", "message": "Active patient consent is required before booking."},
-        )
-
-    patient_id = session.get("patient_id")
-    if not patient_id:
-        record_rejected_proposal(
-            conn,
-            session_id=session["id"],
-            action_type="book_appointment",
-            proposed_payload=proposed_payload,
-            rejection_reason="registration_required",
-        )
-        conn.commit()
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"error": "registration_required", "message": "Patient registration is required before booking."},
-        )
+        fresh_sess = cur.fetchone()
+        if fresh_sess is None or is_session_clinically_locked(fresh_sess):
+            record_rejected_proposal(
+                conn,
+                session_id=session["id"],
+                action_type="book_appointment",
+                proposed_payload=proposed_payload,
+                rejection_reason="clinical_lock_active",
+            )
+            conn.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
+            )
+        if fresh_sess["consent_status"] != "granted":
+            record_rejected_proposal(
+                conn,
+                session_id=session["id"],
+                action_type="book_appointment",
+                proposed_payload=proposed_payload,
+                rejection_reason="consent_required",
+            )
+            conn.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"error": "consent_required", "message": "Active patient consent is required before booking."},
+            )
+        patient_id = fresh_sess.get("patient_id")
+        if not patient_id:
+            record_rejected_proposal(
+                conn,
+                session_id=session["id"],
+                action_type="book_appointment",
+                proposed_payload=proposed_payload,
+                rejection_reason="registration_required",
+            )
+            conn.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"error": "registration_required", "message": "Patient registration is required before booking."},
+            )
 
     with conn.cursor() as cur:
         cur.execute(

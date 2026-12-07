@@ -22,6 +22,17 @@ CareLoop AI is a deterministic-first, voice-capable hospital receptionist MVP bu
 - **Verified Action Engine (`No promise without proof`)**:
   - Lifecycle: `PROPOSED` -> `AWAITING_CONFIRMATION` -> `INTENT_PERSISTED` -> `EXECUTING` -> `COMMITTED_UNVERIFIED` -> `VERIFIED` (plus `unknown`, `rejected`, `failed`).
   - Session-bound `Idempotency-Key` protection, `SELECT ... FOR UPDATE OF ps` slot locking, independent post-commit read-back verification by `operation_id`, and unknown-transaction reconciliation.
+- **Clinical Safety Engine & Minimal Accountable Handoff (Day 2 Phase 1)**:
+  - `POST /api/v1/intake/evaluate` runs deterministic pre-screening before any NLU call (`ready_for_nlu` gate).
+  - Delivers immediate Indian **`112`** emergency guidance even if PostgreSQL is unavailable (never falsely claiming ticket persistence).
+  - Enforces persistent `ESCALATED` + `is_locked_clinical` locks across consent, registration, booking, and recovery while preserving committed appointments and read-only reconciliation.
+  - Creates concurrency-safe `handoff_tickets` with demonstration queue labels (`Emergency assistance`, `Clinical staff`, `Reception`) in `context_snapshot` and evidence-backed `delivery_state`.
+
+---
+
+## Clinical Safety Limitations
+
+CareLoop AI is a **demonstration administrative receptionist** using synthetic data only—**not** a diagnostic or clinical triage tool. Deterministic pre-screening cannot detect every emergency, and queue labels do not imply live hospital monitoring. **Hospital-approved clinical validation is mandatory before any real-world deployment.**
 
 ---
 
@@ -34,6 +45,7 @@ CareLoop AI is a deterministic-first, voice-capable hospital receptionist MVP bu
 | `GET /api/v1/sessions/{session_id}` | `X-Session-Token` | Authorized session status (never exposes token hashes). |
 | `GET /api/v1/sessions/{session_id}/recover` | `X-Session-Token` | Authorized Persistent Recovery Ledger checkpoint & events. |
 | `POST /api/v1/sessions/{session_id}/consent` | `X-Session-Token` | Record explicit `grant`, `decline`, or `withdraw` consent. |
+| `POST /api/v1/intake/evaluate` | `X-Session-Token` | Deterministic Clinical Safety Engine gate (`112` guidance, lock, handoff) before NLU. |
 | `POST /api/v1/patients/register/propose` | `X-Session-Token` | Validate synthetic demographics & issue single-use `confirmation_token`. |
 | `POST /api/v1/patients/register/confirm` | `X-Session-Token` + `Idempotency-Key` | Confirm or reject pending synthetic registration. |
 | `GET /api/v1/availability` | Public | Query open future slots (`specialty`, `provider_id`, `date_ist`). |

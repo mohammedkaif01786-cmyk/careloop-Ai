@@ -21,6 +21,7 @@ from app.schemas.bookings import (
     BookingSummary,
 )
 from app.services.availability_service import format_ist_range, is_within_clinic_hours
+from app.services.clinical_safety import is_session_clinically_locked
 from app.services.recovery_ledger import append_ledger_event, record_audit_event
 from app.services.verified_actions import ActionStatus, validate_and_stage_booking_proposal
 
@@ -231,7 +232,22 @@ def reconcile_booking_operation(
 
     # For VERIFIED, COMMITTED_UNVERIFIED, EXECUTING, INTENT_PERSISTED, or UNKNOWN:
     # Always inspect the actual PostgreSQL appointments table by original operation_id.
-    committed_appt = _independent_post_commit_readback(operation_id, np)
+    # Hardening Rule 4 & 5: Read-only reconciliation works even when session is escalated,
+    # and never marks an uncertain booking as failed if the DB read-back itself fails.
+    try:
+        committed_appt = _independent_post_commit_readback(operation_id, np)
+    except Exception:
+        return BookingOperationResponse(
+            operation_id=operation_id,
+            status=ActionStatus.UNKNOWN.value,
+            verified_post_commit=False,
+            recovery_pending=True,
+            message=(
+                f"Unable to verify booking outcome for operation {operation_id} right now. "
+                "Recovery pending: original operation state preserved."
+            ),
+        )
+
     if committed_appt is not None:
         resp_obj = _build_verified_response(
             operation_id=operation_id,
@@ -256,7 +272,12 @@ def reconcile_booking_operation(
                     cur.execute(
                         """
                         UPDATE conversation_sessions
-                        SET fsm_state = 'BOOKED', pending_action = NULL, updated_at = now()
+                        SET fsm_state = CASE
+                                WHEN is_locked_clinical OR fsm_state = 'ESCALATED' THEN 'ESCALATED'
+                                ELSE 'BOOKED'
+                            END,
+                            pending_action = NULL,
+                            updated_at = now()
                         WHERE id = %s
                         """,
                         (str(session["id"]),),
@@ -306,7 +327,9 @@ def reconcile_booking_operation(
                 """
                 UPDATE conversation_sessions
                 SET fsm_state = 'SLOT_SELECTION', pending_action = NULL, updated_at = now()
-                WHERE id = %s AND fsm_state = 'CONFIRMING_BOOKING'
+                WHERE id = %s
+                  AND fsm_state = 'CONFIRMING_BOOKING'
+                  AND NOT is_locked_clinical
                 """,
                 (str(session["id"]),),
             )
@@ -419,6 +442,12 @@ def confirm_and_execute_booking(
             },
         )
 
+    if is_session_clinically_locked(session):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
+        )
+
     expires_at = datetime.fromisoformat(np["expires_at"])
     if expires_at <= datetime.now(timezone.utc):
         with get_db_connection() as conn:
@@ -460,6 +489,8 @@ def confirm_and_execute_booking(
                     UPDATE conversation_sessions
                     SET fsm_state = 'SLOT_SELECTION', pending_action = NULL, updated_at = now()
                     WHERE id = %s
+                      AND NOT is_locked_clinical
+                      AND fsm_state <> 'ESCALATED'
                     """,
                     (str(session["id"]),),
                 )
@@ -487,6 +518,30 @@ def confirm_and_execute_booking(
 
         with get_db_connection() as intent_conn:
             with intent_conn.cursor() as cur:
+                # Lock session row consistently before persisting booking intent
+                cur.execute(
+                    """
+                    SELECT consent_status, is_locked_clinical, fsm_state
+                    FROM conversation_sessions
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (str(session["id"]),),
+                )
+                sess_check = cur.fetchone()
+                if sess_check is None or is_session_clinically_locked(sess_check):
+                    intent_conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
+                    )
+                if sess_check["consent_status"] != "granted":
+                    intent_conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={"error": "consent_required", "message": "Active patient consent is required."},
+                    )
+
                 cur.execute(
                     """
                     UPDATE verified_actions
@@ -534,6 +589,24 @@ def confirm_and_execute_booking(
     try:
         with get_db_connection() as tx_conn:
             with tx_conn.cursor() as cur:
+                # Deterministic lock ordering: conversation_sessions -> verified_actions -> provider_schedules
+                cur.execute(
+                    """
+                    SELECT consent_status, is_locked_clinical, fsm_state
+                    FROM conversation_sessions
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (str(session["id"]),),
+                )
+                sess_row = cur.fetchone()
+                if sess_row is None or is_session_clinically_locked(sess_row) or sess_row["consent_status"] != "granted":
+                    tx_conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT if (sess_row and is_session_clinically_locked(sess_row)) else status.HTTP_403_FORBIDDEN,
+                        detail={"error": "consent_or_lock_invalid", "message": "Consent inactive or clinical lock active."},
+                    )
+
                 cur.execute(
                     """
                     UPDATE verified_actions
@@ -573,24 +646,6 @@ def confirm_and_execute_booking(
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
                         detail={"error": "slot_unavailable", "message": "Selected slot is no longer available."},
-                    )
-
-                # Re-verify session consent & clinical lock inside transaction boundary
-                cur.execute(
-                    """
-                    SELECT consent_status, is_locked_clinical
-                    FROM conversation_sessions
-                    WHERE id = %s
-                    FOR UPDATE
-                    """,
-                    (str(session["id"]),),
-                )
-                sess_row = cur.fetchone()
-                if sess_row is None or sess_row["is_locked_clinical"] or sess_row["consent_status"] != "granted":
-                    tx_conn.rollback()
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail={"error": "consent_or_lock_invalid", "message": "Consent inactive or clinical lock active."},
                     )
 
                 if hooks.fail_before_commit:

@@ -27,6 +27,7 @@ from app.schemas.patients import (
     PatientRegisterProposeResponse,
 )
 from app.schemas.sessions import ConsentActionRequest, ConsentActionResponse
+from app.services.clinical_safety import is_session_clinically_locked
 from app.services.recovery_ledger import append_ledger_event, record_audit_event
 
 NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z\s\-'.]{1,118}$")
@@ -102,7 +103,7 @@ def record_patient_consent(
     req: ConsentActionRequest,
 ) -> ConsentActionResponse:
     """Persist explicit consent grant, decline, or withdrawal for an authorized session."""
-    if session.get("is_locked_clinical"):
+    if is_session_clinically_locked(session):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
@@ -128,6 +129,23 @@ def record_patient_consent(
         with conn.cursor() as cur:
             cur.execute(
                 """
+                SELECT fsm_state, is_locked_clinical
+                FROM conversation_sessions
+                WHERE id = %s
+                FOR UPDATE
+                """,
+                (str(session["id"]),),
+            )
+            fresh_sess = cur.fetchone()
+            if fresh_sess is None or is_session_clinically_locked(fresh_sess):
+                conn.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
+                )
+
+            cur.execute(
+                """
                 UPDATE conversation_sessions
                 SET consent_status = %s,
                     consent_granted_at = %s,
@@ -141,6 +159,8 @@ def record_patient_consent(
                     ),
                     updated_at = now()
                 WHERE id = %s
+                  AND NOT is_locked_clinical
+                  AND fsm_state <> 'ESCALATED'
                 """,
                 (
                     new_consent_status,
@@ -195,7 +215,7 @@ def propose_patient_registration(
     req: PatientRegisterProposeRequest,
 ) -> PatientRegisterProposeResponse:
     """Validate synthetic patient registration details and issue single-use confirmation token."""
-    if session.get("is_locked_clinical"):
+    if is_session_clinically_locked(session):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
@@ -354,7 +374,7 @@ def confirm_patient_registration(
             # 2. Re-verify session consent & clinical lock inside transaction
             cur.execute(
                 """
-                SELECT id, patient_id, consent_status, consent_granted_at, is_locked_clinical
+                SELECT id, patient_id, consent_status, consent_granted_at, is_locked_clinical, fsm_state
                 FROM conversation_sessions
                 WHERE id = %s
                 FOR UPDATE
@@ -362,7 +382,7 @@ def confirm_patient_registration(
                 (str(session["id"]),),
             )
             fresh_sess = cur.fetchone()
-            if fresh_sess is None or fresh_sess["is_locked_clinical"]:
+            if fresh_sess is None or is_session_clinically_locked(fresh_sess):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail={"error": "clinical_lock_active", "message": "Session is locked for clinical escalation."},
@@ -433,6 +453,8 @@ def confirm_patient_registration(
                     UPDATE conversation_sessions
                     SET fsm_state = 'REGISTERING', pending_action = NULL, updated_at = now()
                     WHERE id = %s
+                      AND NOT is_locked_clinical
+                      AND fsm_state <> 'ESCALATED'
                     """,
                     (str(session["id"]),),
                 )

@@ -23,6 +23,18 @@ class SessionCreateResponse(BaseModel):
     expires_at: datetime
 
 
+class ClinicalSafetyStatusSummary(BaseModel):
+    """Persistent clinical safety and handoff visibility for session recovery."""
+
+    is_locked_clinical: bool
+    emergency_guidance_code: Optional[str] = None
+    guidance_message: Optional[str] = None
+    latest_escalation_id: Optional[UUID] = None
+    active_handoff_ticket_id: Optional[UUID] = None
+    handoff_delivery_state: Optional[str] = None
+    destination_queue: Optional[str] = None
+
+
 class SessionStatusResponse(BaseModel):
     """Authorized session state summary (excludes secret token hashes)."""
 
@@ -37,6 +49,7 @@ class SessionStatusResponse(BaseModel):
     is_locked_clinical: bool
     last_checkpoint_seq: int
     expires_at: datetime
+    clinical_safety: Optional[ClinicalSafetyStatusSummary] = None
 
 
 class LedgerEventSummary(BaseModel):

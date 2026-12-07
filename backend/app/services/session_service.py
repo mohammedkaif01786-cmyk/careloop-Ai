@@ -8,11 +8,14 @@ from typing import Any, Dict
 from app.core.database import get_db_connection
 from app.core.security import generate_session_token, hash_token
 from app.schemas.sessions import (
+    ClinicalSafetyStatusSummary,
     LedgerEventSummary,
     SessionCreateResponse,
     SessionRecoverResponse,
     SessionStatusResponse,
 )
+from app.services.clinical_safety import EMERGENCY_112_GUIDANCE, is_session_clinically_locked
+from app.services.handoff_service import derive_ticket_delivery_state
 from app.services.recovery_ledger import (
     append_ledger_event,
     record_audit_event,
@@ -69,8 +72,53 @@ def create_patient_session(channel: str = "voice") -> SessionCreateResponse:
     )
 
 
+def _load_clinical_safety_summary(session: Dict[str, Any]) -> Optional[ClinicalSafetyStatusSummary]:
+    """Load persisted clinical escalation & handoff ticket status when session is locked or escalated."""
+    locked = is_session_clinically_locked(session)
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, emergency_guidance_code
+                FROM clinical_escalations
+                WHERE session_id = %s
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (str(session["id"]),),
+            )
+            esc = cur.fetchone()
+            cur.execute(
+                """
+                SELECT id, status, assigned_staff_id, acknowledged_at, resolved_at, context_snapshot
+                FROM handoff_tickets
+                WHERE session_id = %s
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (str(session["id"]),),
+            )
+            ticket = cur.fetchone()
+
+    if not locked and esc is None and ticket is None:
+        return None
+
+    delivery_state = derive_ticket_delivery_state(ticket).value if ticket is not None else None
+    queue_val = (ticket.get("context_snapshot") or {}).get("destination_queue") if ticket is not None else None
+    return ClinicalSafetyStatusSummary(
+        is_locked_clinical=locked,
+        emergency_guidance_code=(esc["emergency_guidance_code"] if esc else ("112" if locked else None)),
+        guidance_message=(EMERGENCY_112_GUIDANCE if locked else None),
+        latest_escalation_id=esc["id"] if esc else None,
+        active_handoff_ticket_id=ticket["id"] if ticket else None,
+        handoff_delivery_state=delivery_state,
+        destination_queue=queue_val,
+    )
+
+
 def build_session_status(session: Dict[str, Any]) -> SessionStatusResponse:
     """Map an authenticated DB session record to a safe response model."""
+    locked = is_session_clinically_locked(session)
     return SessionStatusResponse(
         session_id=session["id"],
         patient_id=session.get("patient_id"),
@@ -80,9 +128,10 @@ def build_session_status(session: Dict[str, Any]) -> SessionStatusResponse:
         collected_slots=session.get("collected_slots") or {},
         pending_action=sanitize_pending_action(session.get("pending_action")),
         failure_count=session.get("failure_count", 0),
-        is_locked_clinical=session.get("is_locked_clinical", False),
+        is_locked_clinical=locked,
         last_checkpoint_seq=session.get("last_checkpoint_seq", 0),
         expires_at=session["expires_at"],
+        clinical_safety=_load_clinical_safety_summary(session),
     )
 
 
