@@ -26,3 +26,31 @@ CareLoop AI separates **untrusted conversational NLU** (English Browser Speech R
 - CareLoop AI is an **administrative hospital receptionist**, **not** a medical diagnostic, triage, or clinical decision-support system.
 - Deterministic keyword/clause pre-screening with basic negation handling cannot guarantee detection of all medical emergencies, atypical symptom presentations, or multilingual/colloquial phrasing.
 - **Hospital-approved clinical validation, governance sign-off, and live clinical staffing integration are strictly required before any real-world deployment.**
+
+---
+
+## Frontend Conversation Contract (`POST /api/v1/conversation/turn`)
+
+Required Headers:
+- `X-Session-Token`: Secret session credential issued once by `POST /api/v1/sessions`.
+- `Idempotency-Key`: Session-scoped unique key (`>= 8` chars) per turn.
+
+Request Body (`ConversationTurnRequest`):
+```json
+{
+  "session_id": "uuid",
+  "message": "string (1..1000 chars)",
+  "input_channel": "voice | text",
+  "selected_schedule_slot_id": "uuid | null",
+  "confirmation_token": "string | null",
+  "confirm_decision": "confirm | reject | null"
+}
+```
+
+Response Body (`ConversationTurnResponse`):
+- `assistant_message`: Deterministic backend prompt/guidance.
+- `session_state`: `{ fsm_state, workflow_stage, consent_status, patient_id, last_checkpoint_seq }`.
+- `collected_fields` & `missing_fields`: Safe non-secret progress fields (`unclear_clarification_count` omitted).
+- `available_slots`: Real PostgreSQL slots (`Asia/Kolkata` + UTC + `schedule_slot_id`).
+- `pending_confirmation`: `{ operation_id, action_type, confirmation_token, expires_at, summary, confirmation_prompt }` (never sent to Gemini).
+- `permitted_next_action`, `safety_status` (`112` guidance & `is_locked_clinical`), `handoff_status`, `booking_verification_status`, `recovery_pending` (`HTTP 202` when `true`), and `nlu_status`.

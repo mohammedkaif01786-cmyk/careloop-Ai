@@ -76,9 +76,21 @@ def _classify_api_error(exc: genai_errors.APIError) -> tuple[str, str]:
         return "invalid_credentials", "Gemini API credentials were rejected."
     if code == 429 or "RESOURCE_EXHAUSTED" in upper or "QUOTA" in upper:
         return "quota_exhausted", "Gemini API quota exhausted; please try again later or continue manually."
+    if code == 504 or "DEADLINE_EXCEEDED" in upper or "TIMEOUT" in upper:
+        return "timeout", "The language assistant timed out. Your session state is preserved; please retry."
     if code in {404, 503} or "NOT_FOUND" in upper or "NOT SUPPORTED" in upper or "UNAVAILABLE" in upper:
         return "model_unavailable", "Configured Gemini model is unavailable or unsupported."
     return "error", f"Gemini API returned an upstream error (code={code})."
+
+
+def _build_thinking_config(model_id: str) -> Optional[genai_types.ThinkingConfig]:
+    """Keep NLU structured extraction low-latency by minimizing/disabling model thinking."""
+    normalized = _normalize_model_id(model_id).lower()
+    if normalized.startswith("gemini-3"):
+        return genai_types.ThinkingConfig(thinking_level="MINIMAL")
+    if normalized.startswith("gemini-2.5"):
+        return genai_types.ThinkingConfig(thinking_budget=0)
+    return None
 
 
 def _invoke_model_once(
@@ -95,7 +107,8 @@ def _invoke_model_once(
             response_mime_type="application/json",
             response_schema=NLUExtractionPayload,
             temperature=0.1,
-            max_output_tokens=2048,
+            max_output_tokens=1024,
+            thinking_config=_build_thinking_config(model_id),
             http_options=genai_types.HttpOptions(
                 timeout=timeout_ms,
                 retry_options=genai_types.HttpRetryOptions(attempts=1),
@@ -157,9 +170,10 @@ def extract_administrative_intent(
         )
     except genai_errors.APIError as exc:
         status_code, safe_msg = _classify_api_error(exc)
+        err_code = getattr(exc, "code", None)
         # Never retry invalid_credentials (401/403) or quota_exhausted (429).
-        # Only if the configured model itself is unavailable (404/503), try one stable Flash fallback.
-        if status_code == "model_unavailable" and model_name is None:
+        # If the configured model is unavailable (404/503) or hits upstream 504 deadline, try one stable Flash fallback.
+        if (status_code == "model_unavailable" or err_code == 504) and model_name is None:
             fallback_model = next((m for m in STABLE_FLASH_FALLBACKS if m != chosen_model), None)
             if fallback_model:
                 try:

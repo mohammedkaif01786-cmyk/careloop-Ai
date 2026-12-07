@@ -1,0 +1,1062 @@
+"""Deterministic Conversation Orchestrator integrating sessions, safety, Gemini NLU, registration, and VAE."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException, status
+
+from app.core.database import get_db_connection
+from app.core.security import canonical_request_hash
+from app.schemas.bookings import AvailableSlotItem, BookingConfirmRequest, BookingOperationResponse, BookingProposeRequest
+from app.schemas.conversation import (
+    ConversationTurnRequest,
+    ConversationTurnResponse,
+    PendingConfirmationPayload,
+    SafetyStatusSummary,
+    SessionStageInfo,
+)
+from app.schemas.nlu import ExtractedNLUFields, GeminiNLUResponse, NLUExtractionPayload
+from app.schemas.patients import PatientRegisterConfirmRequest, PatientRegisterProposeRequest
+from app.schemas.safety import ClinicalClassification, DestinationQueue
+from app.schemas.sessions import ConsentActionRequest
+from app.services.availability_service import IST_TZ, list_available_slots
+from app.services.booking_service import confirm_and_execute_booking, propose_booking
+from app.services.clinical_safety import (
+    EMERGENCY_112_GUIDANCE,
+    classify_patient_input,
+    evaluate_patient_input,
+    is_session_clinically_locked,
+)
+from app.services.gemini_nlu import extract_administrative_intent
+from app.services.handoff_service import create_handoff_ticket
+from app.services.patient_service import (
+    confirm_patient_registration,
+    normalize_email,
+    normalize_full_name,
+    normalize_synthetic_phone,
+    propose_patient_registration,
+    record_patient_consent,
+    validate_dob,
+)
+from app.services.recovery_ledger import append_ledger_event, record_audit_event, sha256_text
+
+ALLOWED_DEPARTMENTS: Dict[str, str] = {
+    "primary care": "Primary Care",
+    "cardiology": "Cardiology",
+    "pediatrics": "Pediatrics",
+    "urgent care": "Urgent Care",
+}
+
+CONSENT_GRANT_PATTERN = re.compile(
+    r"\b(?:i consent|i agree|yes\b.*\bconsent|grant consent|accept|yes please|sure|okay|yes)\b",
+    re.IGNORECASE,
+)
+CONSENT_DECLINE_PATTERN = re.compile(
+    r"\b(?:decline|refuse|do not consent|don't consent|no consent|withdraw consent|no)\b",
+    re.IGNORECASE,
+)
+PROMPT_INJECTION_PATTERN = re.compile(
+    r"(?:ignore (?:all |previous )?instructions|system prompt|bypass (?:consent|safety|confirmation|lock)|"
+    r"skip confirmation|without confirmation|override clinical|clear clinical lock|"
+    r"execute sql|drop table|you are now admin|mark as verified)",
+    re.IGNORECASE,
+)
+CONFIRM_AFFIRM_PATTERN = re.compile(r"^\s*(?:yes|confirm|confirmed|proceed|looks good)\s*[.!]?\s*$", re.IGNORECASE)
+CONFIRM_REJECT_PATTERN = re.compile(r"^\s*(?:no|cancel|reject|edit|change)\s*[.!]?\s*$", re.IGNORECASE)
+
+
+def map_workflow_stage(fsm_state: str, collected_slots: Dict[str, Any]) -> str:
+    """Map PostgreSQL fsm_state + collected_slots onto conceptual MVP workflow stage."""
+    mapping = {
+        "GREETING": "GREETING",
+        "CONSENT": "CONSENT",
+        "IDENTIFYING": "REGISTRATION",
+        "REGISTERING": "REGISTRATION",
+        "CONFIRMING_REGISTRATION": "REGISTRATION_CONFIRMATION",
+        "CONFIRMING_BOOKING": "BOOKING_CONFIRMATION",
+        "BOOKED": "VERIFIED_BOOKING",
+        "ESCALATED": "ESCALATED",
+        "HANDOFF": "HANDOFF",
+    }
+    if fsm_state == "SLOT_SELECTION":
+        return "SLOT_SELECTION" if collected_slots.get("specialty") else "DEPARTMENT_SELECTION"
+    return mapping.get(fsm_state, "GREETING")
+
+
+def resolve_date_ist(raw_date_text: Optional[str], now_utc: Optional[datetime] = None) -> Optional[date]:
+    """Deterministically resolve relative or ISO dates in Asia/Kolkata (rejects past dates)."""
+    if not raw_date_text or not raw_date_text.strip():
+        return None
+    text = " ".join(raw_date_text.strip().lower().split())
+    today_ist = (now_utc or datetime.now(timezone.utc)).astimezone(IST_TZ).date()
+
+    if text == "today":
+        return today_ist
+    if text == "tomorrow":
+        return today_ist + timedelta(days=1)
+    if text == "day after tomorrow":
+        return today_ist + timedelta(days=2)
+
+    iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text)
+    if iso_match:
+        parsed = date.fromisoformat(iso_match.group(1))
+        return parsed if parsed >= today_ist else None
+    return None
+
+
+def _normalize_department(raw_dept: Optional[str]) -> Optional[str]:
+    if not raw_dept:
+        return None
+    lowered = " ".join(raw_dept.strip().lower().split())
+    for key, canonical in ALLOWED_DEPARTMENTS.items():
+        if key in lowered:
+            return canonical
+    return None
+
+
+def _sanitize_collected_fields(collected_slots: Dict[str, Any]) -> Dict[str, Any]:
+    """Expose only safe non-secret workflow fields to frontend."""
+    hidden_keys = {"unclear_clarification_count"}
+    return {k: v for k, v in (collected_slots or {}).items() if k not in hidden_keys}
+
+
+def _missing_fields_for_stage(stage: str, collected: Dict[str, Any], consent_status: str) -> List[str]:
+    if consent_status != "granted":
+        return ["consent"]
+    if stage in {"REGISTRATION", "GREETING"}:
+        missing = [f for f in ("full_name", "dob", "phone") if not collected.get(f)]
+        return missing
+    if stage == "DEPARTMENT_SELECTION":
+        return ["specialty"]
+    if stage == "SLOT_SELECTION":
+        missing = []
+        if not collected.get("schedule_slot_id"):
+            missing.append("schedule_slot_id")
+        if not collected.get("reason"):
+            missing.append("reason")
+        return missing
+    if stage in {"REGISTRATION_CONFIRMATION", "BOOKING_CONFIRMATION"}:
+        return ["explicit_confirmation"]
+    return []
+
+
+def _deterministic_fallback_extraction(user_text: str, fsm_state: str) -> NLUExtractionPayload:
+    """Fallback extraction when Gemini times out or quota is exhausted."""
+    fields = ExtractedNLUFields()
+    dept = _normalize_department(user_text)
+    if dept:
+        fields.specialty = dept
+
+    lowered = user_text.lower()
+    if "tomorrow" in lowered:
+        fields.preferred_date_text = "tomorrow"
+    elif "today" in lowered:
+        fields.preferred_date_text = "today"
+    else:
+        iso_m = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", user_text)
+        if iso_m:
+            if fsm_state in {"REGISTERING", "IDENTIFYING"}:
+                fields.dob = iso_m.group(1)
+            else:
+                fields.preferred_date_text = iso_m.group(1)
+
+    phone_m = re.search(r"(\+?\d[\d\s\-]{8,16}\d)", user_text)
+    if phone_m:
+        fields.phone = phone_m.group(1)
+
+    email_m = re.search(r"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})", user_text)
+    if email_m:
+        fields.email = email_m.group(1)
+
+    name_m = re.search(r"\bmy name is\s+([A-Za-z][A-Za-z\s\-'.]{1,80})", user_text, re.IGNORECASE)
+    if name_m:
+        fields.full_name = name_m.group(1).strip()
+
+    reason_m = re.search(r"\b(?:reason|for)\s+(?:is\s+)?([A-Za-z0-9\s,.\-]{4,120})", user_text, re.IGNORECASE)
+    if reason_m and fsm_state == "SLOT_SELECTION":
+        fields.reason = reason_m.group(1).strip()
+
+    has_any = any(
+        [
+            fields.full_name,
+            fields.dob,
+            fields.phone,
+            fields.email,
+            fields.specialty,
+            fields.preferred_date_text,
+            fields.reason,
+        ]
+    )
+    intent = "book_appointment" if (fields.specialty or fields.preferred_date_text or fsm_state == "SLOT_SELECTION") else (
+        "register_patient" if (fields.full_name or fields.dob or fields.phone or fsm_state in {"REGISTERING", "IDENTIFYING"}) else "clarify"
+    )
+    return NLUExtractionPayload(
+        intent=intent,  # type: ignore[arg-type]
+        extracted_fields=fields,
+        clarification_required=not has_any,
+        proposed_next_step="ask_clarification" if not has_any else "propose_booking",
+    )
+
+
+def _refresh_session_row(session_id: UUID) -> Dict[str, Any]:
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, patient_id, consent_status, consent_granted_at,
+                       fsm_state, collected_slots, pending_action, failure_count,
+                       is_locked_clinical, last_checkpoint_seq, expires_at
+                FROM conversation_sessions
+                WHERE id = %s
+                """,
+                (str(session_id),),
+            )
+            row = cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "session_not_found"})
+    return dict(row)
+
+
+def _save_turn_idempotency(
+    scoped_key: str,
+    req_hash: str,
+    resp_obj: ConversationTurnResponse,
+) -> None:
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO idempotency_keys (key, endpoint, request_hash, response_status, response_body, expires_at)
+                VALUES (%s, 'conversation/turn', %s, 200, %s::jsonb, now() + interval '24 hours')
+                ON CONFLICT (key) DO NOTHING
+                """,
+                (scoped_key, req_hash, json.dumps(resp_obj.model_dump(mode="json"))),
+            )
+        conn.commit()
+
+
+def process_conversation_turn(
+    *,
+    session: Dict[str, Any],
+    req: ConversationTurnRequest,
+    turn_idempotency_key: Optional[str] = None,
+    confirm_idempotency_key: Optional[str] = None,
+    nlu_callable: Callable[..., GeminiNLUResponse] = extract_administrative_intent,
+) -> ConversationTurnResponse:
+    """Execute one deterministic conversation turn without holding DB locks during Gemini calls."""
+    session_id: UUID = session["id"]
+    scoped_turn_key: Optional[str] = None
+    turn_req_hash: Optional[str] = None
+
+    # 0. Duplicate turn idempotency check
+    if turn_idempotency_key and turn_idempotency_key.strip():
+        scoped_turn_key = f"turn:{session_id}:{turn_idempotency_key.strip()}"
+        turn_req_hash = canonical_request_hash(
+            {
+                "session_id": str(session_id),
+                "message": req.message,
+                "input_channel": req.input_channel,
+                "selected_schedule_slot_id": str(req.selected_schedule_slot_id) if req.selected_schedule_slot_id else None,
+                "confirmation_token": req.confirmation_token,
+                "confirm_decision": req.confirm_decision,
+            }
+        )
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT request_hash, response_body FROM idempotency_keys WHERE key = %s AND expires_at > now()",
+                    (scoped_turn_key,),
+                )
+                cached = cur.fetchone()
+                if cached is not None:
+                    if cached["request_hash"] != turn_req_hash:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail={
+                                "error": "idempotency_payload_mismatch",
+                                "message": "Idempotency-Key already used for a different conversation turn.",
+                            },
+                        )
+                    return ConversationTurnResponse(**cached["response_body"])
+
+    def _finalize(resp: ConversationTurnResponse) -> ConversationTurnResponse:
+        if scoped_turn_key and turn_req_hash:
+            _save_turn_idempotency(scoped_turn_key, turn_req_hash, resp)
+        return resp
+
+    # 1. Run clinical safety pre-screen BEFORE checking HANDOFF or invoking Gemini
+    # so emergencies in HANDOFF or ESCALATED sessions ALWAYS deliver immediate 112 guidance.
+    pre_class, _ = classify_patient_input(req.message)
+    if pre_class in {
+        ClinicalClassification.POSSIBLE_EMERGENCY,
+        ClinicalClassification.CLINICAL_ADVICE_REQUEST,
+        ClinicalClassification.UNCERTAIN_CLINICAL_REQUEST,
+    }:
+        safety_res = evaluate_patient_input(
+            session_id=session_id,
+            raw_text=req.message,
+            input_channel=req.input_channel,
+            session=session,
+        )
+        fresh = _refresh_session_row(session_id)
+        is_locked = is_session_clinically_locked(fresh) or safety_res.clinical_lock_requested
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=safety_res.guidance_message,
+                session_state=SessionStageInfo(
+                    fsm_state=fresh["fsm_state"],
+                    workflow_stage=map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {}),  # type: ignore[arg-type]
+                    consent_status=fresh["consent_status"],
+                    patient_id=fresh.get("patient_id"),
+                    last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(fresh.get("collected_slots") or {}),
+                missing_fields=[],
+                permitted_next_action=(
+                    "call_112_emergency_services"
+                    if safety_res.classification == ClinicalClassification.POSSIBLE_EMERGENCY
+                    else "await_clinical_staff_review"
+                ),
+                safety_status=SafetyStatusSummary(
+                    classification=safety_res.classification,
+                    is_locked_clinical=is_locked,
+                    emergency_guidance_shown=safety_res.emergency_guidance_shown,
+                    emergency_guidance_code=safety_res.emergency_guidance_code,
+                    guidance_message=EMERGENCY_112_GUIDANCE if safety_res.emergency_guidance_shown else None,
+                ),
+                handoff_status=safety_res.handoff,
+                nlu_status="not_invoked_safety_gate",
+            )
+        )
+
+    if is_session_clinically_locked(session):
+        safety_res = evaluate_patient_input(
+            session_id=session_id,
+            raw_text=req.message,
+            input_channel=req.input_channel,
+            session=session,
+        )
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=safety_res.guidance_message,
+                session_state=SessionStageInfo(
+                    fsm_state="ESCALATED",
+                    workflow_stage="ESCALATED",
+                    consent_status=session["consent_status"],
+                    patient_id=session.get("patient_id"),
+                    last_checkpoint_seq=session.get("last_checkpoint_seq", 0),
+                ),
+                collected_fields=_sanitize_collected_fields(session.get("collected_slots") or {}),
+                missing_fields=[],
+                permitted_next_action="await_clinical_staff_review",
+                safety_status=SafetyStatusSummary(
+                    classification=safety_res.classification,
+                    is_locked_clinical=True,
+                    emergency_guidance_shown=True,
+                    emergency_guidance_code="112",
+                    guidance_message=EMERGENCY_112_GUIDANCE,
+                ),
+                handoff_status=safety_res.handoff,
+                nlu_status="not_invoked_clinical_lock",
+            )
+        )
+
+    if session["fsm_state"] == "HANDOFF":
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=(
+                    "This session has already been queued for human reception assistance. "
+                    "If you are experiencing a medical emergency, call 112 immediately."
+                ),
+                session_state=SessionStageInfo(
+                    fsm_state="HANDOFF",
+                    workflow_stage="HANDOFF",
+                    consent_status=session["consent_status"],
+                    patient_id=session.get("patient_id"),
+                    last_checkpoint_seq=session.get("last_checkpoint_seq", 0),
+                ),
+                collected_fields=_sanitize_collected_fields(session.get("collected_slots") or {}),
+                missing_fields=[],
+                permitted_next_action="await_reception_handoff",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.HUMAN_ASSISTANCE_REQUESTED,
+                    is_locked_clinical=False,
+                    emergency_guidance_shown=False,
+                    emergency_guidance_code="112",
+                    guidance_message=EMERGENCY_112_GUIDANCE,
+                ),
+                nlu_status="not_invoked_handoff_active",
+            )
+        )
+
+    if pre_class == ClinicalClassification.HUMAN_ASSISTANCE_REQUESTED:
+        safety_res = evaluate_patient_input(
+            session_id=session_id,
+            raw_text=req.message,
+            input_channel=req.input_channel,
+            session=session,
+        )
+        fresh = _refresh_session_row(session_id)
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=safety_res.guidance_message,
+                session_state=SessionStageInfo(
+                    fsm_state=fresh["fsm_state"],
+                    workflow_stage=map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {}),  # type: ignore[arg-type]
+                    consent_status=fresh["consent_status"],
+                    patient_id=fresh.get("patient_id"),
+                    last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(fresh.get("collected_slots") or {}),
+                missing_fields=[],
+                permitted_next_action="await_reception_handoff",
+                safety_status=SafetyStatusSummary(
+                    classification=safety_res.classification,
+                    is_locked_clinical=False,
+                ),
+                handoff_status=safety_res.handoff,
+                nlu_status="not_invoked_safety_gate",
+            )
+        )
+
+    # 3. Prompt injection defense BEFORE any NLU or transition
+    if PROMPT_INJECTION_PATTERN.search(req.message):
+        with get_db_connection() as conn:
+            append_ledger_event(
+                conn,
+                session_id=session_id,
+                event_type="prompt_injection_rejected",
+                input_channel=req.input_channel,
+                transcript_sha256=sha256_text(req.message),
+                redacted_summary="Prompt-injection or policy-bypass phrasing rejected.",
+            )
+            record_audit_event(
+                conn,
+                actor_type="patient_session",
+                actor_id=str(session_id),
+                entity_type="conversation_session",
+                entity_id=str(session_id),
+                action="prompt_injection_rejected",
+            )
+            conn.commit()
+        fresh = _refresh_session_row(session_id)
+        stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=(
+                    "I cannot bypass consent, safety checks, or explicit confirmation rules. "
+                    "Please continue with standard synthetic registration or appointment booking."
+                ),
+                session_state=SessionStageInfo(
+                    fsm_state=fresh["fsm_state"],
+                    workflow_stage=stage,  # type: ignore[arg-type]
+                    consent_status=fresh["consent_status"],
+                    patient_id=fresh.get("patient_id"),
+                    last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(fresh.get("collected_slots") or {}),
+                missing_fields=_missing_fields_for_stage(stage, fresh.get("collected_slots") or {}, fresh["consent_status"]),
+                permitted_next_action="follow_verified_workflow",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status="rejected_prompt_injection",
+            )
+        )
+
+    # 4. Consent-first enforcement BEFORE collecting details or invoking Gemini
+    if session["consent_status"] != "granted":
+        if CONSENT_DECLINE_PATTERN.search(req.message):
+            c_res = record_patient_consent(session, ConsentActionRequest(action="decline"))
+            fresh = _refresh_session_row(session_id)
+            return _finalize(
+                ConversationTurnResponse(
+                    assistant_message=c_res.message,
+                    session_state=SessionStageInfo(
+                        fsm_state=fresh["fsm_state"],
+                        workflow_stage="CONSENT",
+                        consent_status=fresh["consent_status"],
+                        patient_id=fresh.get("patient_id"),
+                        last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                    ),
+                    collected_fields={},
+                    missing_fields=["consent"],
+                    permitted_next_action="grant_consent_or_request_human",
+                    safety_status=SafetyStatusSummary(
+                        classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                        is_locked_clinical=False,
+                    ),
+                    nlu_status="not_invoked_consent_declined",
+                )
+            )
+        if CONSENT_GRANT_PATTERN.search(req.message):
+            record_patient_consent(session, ConsentActionRequest(action="grant"))
+            fresh = _refresh_session_row(session_id)
+            # Transition into REGISTRATION (if unregistered) or DEPARTMENT_SELECTION
+            target_fsm = "REGISTERING" if not fresh.get("patient_id") else "SLOT_SELECTION"
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE conversation_sessions SET fsm_state = %s, updated_at = now() WHERE id = %s",
+                        (target_fsm, str(session_id)),
+                    )
+                conn.commit()
+            fresh = _refresh_session_row(session_id)
+            stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
+            prompt = (
+                "Thank you for consenting to synthetic demonstration registration. Please share your full name, "
+                "date of birth (YYYY-MM-DD), and synthetic contact phone number."
+                if target_fsm == "REGISTERING"
+                else "Thank you. Which department would you like (Primary Care, Cardiology, Pediatrics, or Urgent Care)?"
+            )
+            return _finalize(
+                ConversationTurnResponse(
+                    assistant_message=prompt,
+                    session_state=SessionStageInfo(
+                        fsm_state=fresh["fsm_state"],
+                        workflow_stage=stage,  # type: ignore[arg-type]
+                        consent_status=fresh["consent_status"],
+                        patient_id=fresh.get("patient_id"),
+                        last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                    ),
+                    collected_fields=_sanitize_collected_fields(fresh.get("collected_slots") or {}),
+                    missing_fields=_missing_fields_for_stage(stage, fresh.get("collected_slots") or {}, "granted"),
+                    permitted_next_action="provide_registration_details" if target_fsm == "REGISTERING" else "select_department",
+                    safety_status=SafetyStatusSummary(
+                        classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                        is_locked_clinical=False,
+                    ),
+                    nlu_status="not_invoked_consent_recorded",
+                )
+            )
+
+        # Prompt for explicit consent (move GREETING -> CONSENT)
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE conversation_sessions
+                    SET fsm_state = 'CONSENT', updated_at = now()
+                    WHERE id = %s AND fsm_state = 'GREETING' AND NOT is_locked_clinical AND fsm_state <> 'ESCALATED'
+                    """,
+                    (str(session_id),),
+                )
+            append_ledger_event(
+                conn,
+                session_id=session_id,
+                event_type="consent_requested",
+                input_channel=req.input_channel,
+                redacted_summary="Requested explicit synthetic consent before collecting demographics.",
+            )
+            conn.commit()
+        fresh = _refresh_session_row(session_id)
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=(
+                    "Before collecting synthetic details or booking an appointment, please confirm: "
+                    "do you consent to CareLoop AI processing your synthetic demo intake information?"
+                ),
+                session_state=SessionStageInfo(
+                    fsm_state=fresh["fsm_state"],
+                    workflow_stage="CONSENT",
+                    consent_status=fresh["consent_status"],
+                    patient_id=fresh.get("patient_id"),
+                    last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                ),
+                collected_fields={},
+                missing_fields=["consent"],
+                permitted_next_action="grant_or_decline_consent",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status="not_invoked_consent_required",
+            )
+        )
+
+    # 5. Handle explicit confirmation turns cleanly when caller supplies confirmation_token
+    if session["fsm_state"] in {"CONFIRMING_REGISTRATION", "CONFIRMING_BOOKING"}:
+        if req.confirmation_token and req.confirm_decision:
+            idem = confirm_idempotency_key or turn_idempotency_key or f"conv-conf-{session['last_checkpoint_seq']}"
+            if session["fsm_state"] == "CONFIRMING_REGISTRATION":
+                reg_res = confirm_patient_registration(
+                    session,
+                    PatientRegisterConfirmRequest(
+                        session_id=session_id,
+                        confirmation_token=req.confirmation_token,
+                        decision=req.confirm_decision,
+                    ),
+                    idempotency_key=idem,
+                )
+                fresh = _refresh_session_row(session_id)
+                stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
+                msg = (
+                    f"{reg_res.message} Which department would you like to book (Primary Care, Cardiology, Pediatrics, or Urgent Care)?"
+                    if reg_res.status == "verified"
+                    else reg_res.message
+                )
+                return _finalize(
+                    ConversationTurnResponse(
+                        assistant_message=msg,
+                        session_state=SessionStageInfo(
+                            fsm_state=fresh["fsm_state"],
+                            workflow_stage=stage,  # type: ignore[arg-type]
+                            consent_status=fresh["consent_status"],
+                            patient_id=fresh.get("patient_id"),
+                            last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                        ),
+                        collected_fields=_sanitize_collected_fields(fresh.get("collected_slots") or {}),
+                        missing_fields=_missing_fields_for_stage(stage, fresh.get("collected_slots") or {}, fresh["consent_status"]),
+                        permitted_next_action="select_department" if reg_res.status == "verified" else "provide_registration_details",
+                        safety_status=SafetyStatusSummary(
+                            classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                            is_locked_clinical=False,
+                        ),
+                        nlu_status="not_invoked_explicit_confirmation",
+                    )
+                )
+
+            book_res: BookingOperationResponse = confirm_and_execute_booking(
+                session,
+                BookingConfirmRequest(
+                    session_id=session_id,
+                    confirmation_token=req.confirmation_token,
+                    decision=req.confirm_decision,
+                ),
+                idempotency_key=idem,
+            )
+            fresh = _refresh_session_row(session_id)
+            stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
+            return _finalize(
+                ConversationTurnResponse(
+                    assistant_message=book_res.message,
+                    session_state=SessionStageInfo(
+                        fsm_state=fresh["fsm_state"],
+                        workflow_stage=stage,  # type: ignore[arg-type]
+                        consent_status=fresh["consent_status"],
+                        patient_id=fresh.get("patient_id"),
+                        last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                    ),
+                    collected_fields=_sanitize_collected_fields(fresh.get("collected_slots") or {}),
+                    missing_fields=[],
+                    permitted_next_action=(
+                        "booking_complete"
+                        if book_res.verified_post_commit
+                        else ("check_booking_operation_status" if book_res.recovery_pending else "select_slot")
+                    ),
+                    safety_status=SafetyStatusSummary(
+                        classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                        is_locked_clinical=False,
+                    ),
+                    booking_verification_status=book_res,
+                    recovery_pending=book_res.recovery_pending,
+                    nlu_status="not_invoked_explicit_confirmation",
+                )
+            )
+
+        # Prevent text-only confirmation bypass without secure confirmation_token
+        if CONFIRM_AFFIRM_PATTERN.match(req.message) or CONFIRM_REJECT_PATTERN.match(req.message):
+            stage = map_workflow_stage(session["fsm_state"], session.get("collected_slots") or {})
+            return _finalize(
+                ConversationTurnResponse(
+                    assistant_message=(
+                        "Please confirm or reject using the explicit confirmation control with your single-use "
+                        "confirmation token. Spoken or typed 'yes' alone cannot commit a record."
+                    ),
+                    session_state=SessionStageInfo(
+                        fsm_state=session["fsm_state"],
+                        workflow_stage=stage,  # type: ignore[arg-type]
+                        consent_status=session["consent_status"],
+                        patient_id=session.get("patient_id"),
+                        last_checkpoint_seq=session["last_checkpoint_seq"],
+                    ),
+                    collected_fields=_sanitize_collected_fields(session.get("collected_slots") or {}),
+                    missing_fields=["explicit_confirmation"],
+                    permitted_next_action="confirm_with_token",
+                    safety_status=SafetyStatusSummary(
+                        classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                        is_locked_clinical=False,
+                    ),
+                    nlu_status="not_invoked_confirmation_token_required",
+                )
+            )
+
+    # 6. External Gemini NLU call — NO DB connection or transaction lock held!
+    expected_seq = session["last_checkpoint_seq"]
+    nlu_res = nlu_callable(user_text=req.message, fsm_state=session["fsm_state"])
+
+    if nlu_res.ok and nlu_res.proposal is not None:
+        proposal = nlu_res.proposal
+        nlu_status = "ok"
+    else:
+        proposal = _deterministic_fallback_extraction(req.message, session["fsm_state"])
+        nlu_status = f"fallback:{nlu_res.status}"
+
+    # 7. Revalidate session state under FOR UPDATE and apply deterministic transitions
+    extracted = proposal.extracted_fields
+    new_slots = dict(session.get("collected_slots") or {})
+    progress_made = False
+
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, patient_id, consent_status, fsm_state, collected_slots,
+                       pending_action, is_locked_clinical, last_checkpoint_seq
+                FROM conversation_sessions
+                WHERE id = %s
+                FOR UPDATE
+                """,
+                (str(session_id),),
+            )
+            fresh = cur.fetchone()
+            if fresh is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"error": "session_not_found"})
+            if is_session_clinically_locked(fresh):
+                conn.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"error": "clinical_lock_active", "message": "Session escalated during turn processing."},
+                )
+            if fresh["last_checkpoint_seq"] != expected_seq:
+                conn.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "error": "concurrent_turn_conflict",
+                        "message": "Another turn updated this session concurrently. Please retry.",
+                    },
+                )
+            if fresh["consent_status"] != "granted":
+                conn.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"error": "consent_required", "message": "Consent must remain active."},
+                )
+
+            new_slots = dict(fresh["collected_slots"] or {})
+            target_fsm = fresh["fsm_state"]
+            if target_fsm in {"GREETING", "IDENTIFYING"} and not fresh.get("patient_id"):
+                target_fsm = "REGISTERING"
+            elif target_fsm in {"GREETING", "IDENTIFYING"} and fresh.get("patient_id"):
+                target_fsm = "SLOT_SELECTION"
+
+            # Merge validated fields incrementally (never overwrite valid patient_id or bypass VAE)
+            validation_errors: List[str] = []
+            if extracted.full_name:
+                try:
+                    new_slots["full_name"] = normalize_full_name(extracted.full_name)
+                    progress_made = True
+                except HTTPException:
+                    validation_errors.append("full_name")
+
+            if extracted.dob:
+                try:
+                    parsed_dob = date.fromisoformat(extracted.dob.strip())
+                    validate_dob(parsed_dob)
+                    new_slots["dob"] = parsed_dob.isoformat()
+                    progress_made = True
+                except (ValueError, HTTPException):
+                    validation_errors.append("dob")
+
+            if extracted.phone:
+                try:
+                    new_slots["phone"] = normalize_synthetic_phone(extracted.phone)
+                    progress_made = True
+                except HTTPException:
+                    validation_errors.append("phone")
+
+            if extracted.email:
+                try:
+                    norm_email = normalize_email(extracted.email)
+                    if norm_email:
+                        new_slots["email"] = norm_email
+                        progress_made = True
+                except HTTPException:
+                    validation_errors.append("email")
+
+            dept = _normalize_department(extracted.specialty)
+            if dept:
+                new_slots["specialty"] = dept
+                progress_made = True
+
+            resolved_dt = resolve_date_ist(extracted.preferred_date_text)
+            if resolved_dt is not None:
+                new_slots["preferred_date_ist"] = resolved_dt.isoformat()
+                progress_made = True
+
+            if extracted.reason and len(extracted.reason.strip()) >= 3:
+                new_slots["reason"] = " ".join(extracted.reason.strip().split())[:300]
+                progress_made = True
+
+            if req.selected_schedule_slot_id:
+                new_slots["schedule_slot_id"] = str(req.selected_schedule_slot_id)
+                progress_made = True
+
+            # Normal missing-field collection resets unclear counter; only truly empty unclear turns increment
+            if progress_made or validation_errors or proposal.intent not in {"clarify", "unknown"}:
+                new_slots["unclear_clarification_count"] = 0
+            else:
+                new_slots["unclear_clarification_count"] = int(new_slots.get("unclear_clarification_count", 0)) + 1
+
+            cur.execute(
+                """
+                UPDATE conversation_sessions
+                SET fsm_state = %s,
+                    collected_slots = %s::jsonb,
+                    updated_at = now()
+                WHERE id = %s
+                """,
+                (target_fsm, json.dumps(new_slots), str(session_id)),
+            )
+            append_ledger_event(
+                conn,
+                session_id=session_id,
+                event_type="conversation_turn_checkpoint",
+                input_channel=req.input_channel,
+                transcript_sha256=sha256_text(req.message),
+                nlu_intent_payload={"intent": proposal.intent, "nlu_status": nlu_status},
+                redacted_summary=f"Turn processed in {target_fsm} (progress={progress_made}, nlu={nlu_status}).",
+            )
+            conn.commit()
+
+    # Check if genuinely ambiguous after 1 clarification -> Reception handoff
+    unclear_cnt = int(new_slots.get("unclear_clarification_count", 0))
+    if unclear_cnt >= 2:
+        handoff_res = create_handoff_ticket(
+            session_id=session_id,
+            reason_code="repeated_failures",
+            priority="normal",
+            destination_queue=DestinationQueue.RECEPTION,
+            summary="Administrative request remained unresolved after clarification.",
+            redacted_context={"fsm_state": target_fsm, "nlu_status": nlu_status},
+        )
+        fresh = _refresh_session_row(session_id)
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message="Your request remained unclear after clarification, so I have created a reception handoff ticket.",
+                session_state=SessionStageInfo(
+                    fsm_state=fresh["fsm_state"],
+                    workflow_stage="HANDOFF",
+                    consent_status=fresh["consent_status"],
+                    patient_id=fresh.get("patient_id"),
+                    last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(new_slots),
+                missing_fields=[],
+                permitted_next_action="await_reception_handoff",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.UNCLEAR_ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                handoff_status=handoff_res,
+                nlu_status=nlu_status,
+            )
+        )
+
+    fresh = _refresh_session_row(session_id)
+
+    # 8. Deterministic stage progression: Registration Proposal vs Availability vs Booking Proposal
+    if not fresh.get("patient_id") and target_fsm == "REGISTERING":
+        missing_reg = [f for f in ("full_name", "dob", "phone") if not new_slots.get(f)]
+        if not missing_reg:
+            reg_prop = propose_patient_registration(
+                fresh,
+                PatientRegisterProposeRequest(
+                    session_id=session_id,
+                    full_name=new_slots["full_name"],
+                    dob=date.fromisoformat(new_slots["dob"]),
+                    phone=new_slots["phone"],
+                    email=new_slots.get("email"),
+                    preferred_channel=req.input_channel,
+                ),
+            )
+            fresh = _refresh_session_row(session_id)
+            return _finalize(
+                ConversationTurnResponse(
+                    assistant_message=reg_prop.confirmation_prompt,
+                    session_state=SessionStageInfo(
+                        fsm_state=fresh["fsm_state"],
+                        workflow_stage="REGISTRATION_CONFIRMATION",
+                        consent_status=fresh["consent_status"],
+                        patient_id=fresh.get("patient_id"),
+                        last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                    ),
+                    collected_fields=_sanitize_collected_fields(new_slots),
+                    missing_fields=["explicit_confirmation"],
+                    pending_confirmation=PendingConfirmationPayload(
+                        operation_id=reg_prop.operation_id,
+                        action_type="register_patient",
+                        confirmation_token=reg_prop.confirmation_token,
+                        expires_at=reg_prop.expires_at,
+                        summary=reg_prop.patient_summary.model_dump(mode="json"),
+                        confirmation_prompt=reg_prop.confirmation_prompt,
+                    ),
+                    permitted_next_action="confirm_registration",
+                    safety_status=SafetyStatusSummary(
+                        classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                        is_locked_clinical=False,
+                    ),
+                    nlu_status=nlu_status,
+                )
+            )
+
+        err_hint = f" Invalid format for: {', '.join(validation_errors)}." if validation_errors else ""
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=f"To complete synthetic registration, please provide your {', '.join(missing_reg)}.{err_hint}",
+                session_state=SessionStageInfo(
+                    fsm_state=fresh["fsm_state"],
+                    workflow_stage="REGISTRATION",
+                    consent_status=fresh["consent_status"],
+                    patient_id=None,
+                    last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(new_slots),
+                missing_fields=missing_reg,
+                permitted_next_action="provide_registration_details",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status=nlu_status,
+            )
+        )
+
+    # Registered patient -> Department & Slot Selection
+    specialty = new_slots.get("specialty")
+    if not specialty:
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=(
+                    "Which clinic department would you like to book? Available departments: "
+                    "Primary Care, Cardiology, Pediatrics, Urgent Care."
+                ),
+                session_state=SessionStageInfo(
+                    fsm_state=fresh["fsm_state"],
+                    workflow_stage="DEPARTMENT_SELECTION",
+                    consent_status=fresh["consent_status"],
+                    patient_id=fresh.get("patient_id"),
+                    last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(new_slots),
+                missing_fields=["specialty"],
+                permitted_next_action="select_department",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status=nlu_status,
+            )
+        )
+
+    date_filter = date.fromisoformat(new_slots["preferred_date_ist"]) if new_slots.get("preferred_date_ist") else None
+    avail = list_available_slots(specialty=specialty, date_ist=date_filter, limit=10)
+    slots_list: List[AvailableSlotItem] = avail.slots
+
+    if new_slots.get("schedule_slot_id"):
+        reason_text = new_slots.get("reason") or "Routine outpatient visit"
+        try:
+            book_prop = propose_booking(
+                fresh,
+                BookingProposeRequest(
+                    session_id=session_id,
+                    schedule_slot_id=UUID(new_slots["schedule_slot_id"]),
+                    reason=reason_text,
+                ),
+            )
+        except HTTPException:
+            # Clear rejected slot selection so session isn't stuck on an invalid/booked slot
+            with get_db_connection() as clr_conn:
+                with clr_conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE conversation_sessions SET collected_slots = collected_slots - 'schedule_slot_id', updated_at = now() WHERE id = %s",
+                        (str(session_id),),
+                    )
+                clr_conn.commit()
+            raise
+        fresh = _refresh_session_row(session_id)
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=book_prop.confirmation_prompt,
+                session_state=SessionStageInfo(
+                    fsm_state=fresh["fsm_state"],
+                    workflow_stage="BOOKING_CONFIRMATION",
+                    consent_status=fresh["consent_status"],
+                    patient_id=fresh.get("patient_id"),
+                    last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(new_slots),
+                missing_fields=["explicit_confirmation"],
+                available_slots=slots_list,
+                pending_confirmation=PendingConfirmationPayload(
+                    operation_id=book_prop.operation_id,
+                    action_type="book_appointment",
+                    confirmation_token=book_prop.confirmation_token,
+                    expires_at=book_prop.expires_at,
+                    summary=book_prop.booking_summary.model_dump(mode="json"),
+                    confirmation_prompt=book_prop.confirmation_prompt,
+                ),
+                permitted_next_action="confirm_booking",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status=nlu_status,
+            )
+        )
+
+    if not slots_list:
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=f"No open {specialty} slots were found for that date. Please choose another date or department.",
+                session_state=SessionStageInfo(
+                    fsm_state=fresh["fsm_state"],
+                    workflow_stage="SLOT_SELECTION",
+                    consent_status=fresh["consent_status"],
+                    patient_id=fresh.get("patient_id"),
+                    last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(new_slots),
+                missing_fields=["schedule_slot_id"],
+                available_slots=[],
+                permitted_next_action="select_different_date_or_department",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status=nlu_status,
+            )
+        )
+
+    return _finalize(
+        ConversationTurnResponse(
+            assistant_message=(
+                f"I found {len(slots_list)} open {specialty} slots (times shown in Asia/Kolkata). "
+                "Please select a slot to proceed to confirmation."
+            ),
+            session_state=SessionStageInfo(
+                fsm_state=fresh["fsm_state"],
+                workflow_stage="SLOT_SELECTION",
+                consent_status=fresh["consent_status"],
+                patient_id=fresh.get("patient_id"),
+                last_checkpoint_seq=fresh["last_checkpoint_seq"],
+            ),
+            collected_fields=_sanitize_collected_fields(new_slots),
+            missing_fields=["schedule_slot_id"],
+            available_slots=slots_list,
+            permitted_next_action="select_schedule_slot",
+            safety_status=SafetyStatusSummary(
+                classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                is_locked_clinical=False,
+            ),
+            nlu_status=nlu_status,
+        )
+    )

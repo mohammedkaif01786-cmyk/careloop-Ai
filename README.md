@@ -46,6 +46,7 @@ CareLoop AI is a **demonstration administrative receptionist** using synthetic d
 | `GET /api/v1/sessions/{session_id}/recover` | `X-Session-Token` | Authorized Persistent Recovery Ledger checkpoint & events. |
 | `POST /api/v1/sessions/{session_id}/consent` | `X-Session-Token` | Record explicit `grant`, `decline`, or `withdraw` consent. |
 | `POST /api/v1/intake/evaluate` | `X-Session-Token` | Deterministic Clinical Safety Engine gate (`112` guidance, lock, handoff) before NLU. |
+| `POST /api/v1/conversation/turn` | `X-Session-Token` + `Idempotency-Key` | End-to-end deterministic + Gemini-assisted intake turn returning frontend state contract. |
 | `POST /api/v1/patients/register/propose` | `X-Session-Token` | Validate synthetic demographics & issue single-use `confirmation_token`. |
 | `POST /api/v1/patients/register/confirm` | `X-Session-Token` + `Idempotency-Key` | Confirm or reject pending synthetic registration. |
 | `GET /api/v1/availability` | Public | Query open future slots (`specialty`, `provider_id`, `date_ist`). |
@@ -74,8 +75,13 @@ cd C:\Users\moham\CareLoop-AI\backend
 .\.venv\Scripts\python.exe scripts\seed_synthetic.py
 ```
 
-### 4. Example End-to-End Synthetic Booking Workflow
-Run the scripted Day 1 demonstration (creates session, grants consent, registers synthetic patient, checks availability, proposes & confirms booking, verifies post-commit, repeats confirmation idempotently):
+### 4. Example End-to-End Synthetic Conversation & Booking Workflows
+Run the scripted Day 2 conversation demonstration (deterministic multi-turn registration, consent, IST date/slot booking, post-commit verification, replay idempotency, recovery, `112` escalation, plus a bounded live Gemini turn):
+```powershell
+.\.venv\Scripts\python.exe scripts\demo_day2_conversation.py
+```
+
+Or run the Day 1 direct verified-booking script:
 ```powershell
 .\.venv\Scripts\python.exe scripts\demo_day1_flow.py
 ```
@@ -85,7 +91,7 @@ Run the scripted Day 1 demonstration (creates session, grants consent, registers
 # Local unit tests (no DB required)
 .\.venv\Scripts\python.exe -m pytest tests/unit -v
 
-# Live Supabase PostgreSQL integration tests (20 Day 1 scenarios + 3 DB foundation checks)
+# Live Supabase PostgreSQL & Gemini integration tests (Day 1 + Day 2 suites)
 .\.venv\Scripts\python.exe -m pytest tests/integration -v
 ```
 
@@ -98,13 +104,13 @@ npm.cmd run build
 
 ---
 
-## Known Limitations & Remaining Days 2–4 Roadmap
+## Known Limitations & Remaining Roadmap
 
-- **Known Day 1 Limitations**:
-  - Gemini NLU free-text parsing and clinical red-flag pre-screen (`112` Indian emergency escalation) are scheduled for Day 2.
-  - Autonomous background recovery worker (for unattended `unknown` operations and SLA overdue handoff sweeps) and Supabase Auth JWKS staff dashboard endpoints are scheduled for Day 2–3.
-  - Frontend currently renders the Day 1 health-connected shell; English Web Speech API intake and staff dashboard UI ship on Day 3.
+- **Current Verified Limitations**:
+  - Autonomous background recovery worker (for unattended `unknown` operations and SLA overdue handoff sweeps) and Supabase Auth JWKS staff dashboard endpoints remain for the next milestone.
+  - Frontend currently renders the Day 1 health-connected shell; English Web Speech API intake, interactive confirmation cards, `112` banner, and staff dashboard UI ship next.
+  - Deterministic clinical pre-screening cannot guarantee detection of all atypical or non-English clinical emergencies; formal hospital governance approval is required prior to real deployment.
 - **Remaining Roadmap**:
-  - **Day 2**: Clinical safety pre-screen (`112`), Gemini NLU proposal adapter, Accountable Human Handoff service + overdue escalation, Staff JWKS auth/RBAC, background recovery worker.
-  - **Day 3**: English browser voice (`en-IN` / `en-US`) + text fallback UI, consent/confirmation cards, `112` emergency banner, Staff Dashboard.
-  - **Day 4**: Full 30-scenario scripted acceptance test suite, end-to-end hardening, and CODERED ’26 demo readiness.
+  - **Next (Staff / Worker)**: Accountable Human Handoff SLA sweeps, Staff JWKS auth/RBAC, background recovery worker.
+  - **Frontend**: English browser voice (`en-IN` / `en-US`) + text fallback UI connected to `POST /api/v1/conversation/turn`, consent/confirmation cards, `112` emergency banner, Staff Dashboard.
+  - **Final Hardening**: Full 30-scenario scripted acceptance test suite and CODERED ’26 demo readiness.
