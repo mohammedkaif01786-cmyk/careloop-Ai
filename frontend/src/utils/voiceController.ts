@@ -1,17 +1,38 @@
 /**
- * Browser Web Speech API (SpeechRecognition + speechSynthesis) helpers for CareLoop AI.
+ * Browser Web Speech API (SpeechRecognition + speechSynthesis) and Voice 2.0 controller for CareLoop AI.
  *
  * Privacy Notice:
  * - Browser SpeechRecognition implementations (such as Chromium's Web Speech API) may send
  *   audio to external browser or OS speech-recognition services. Speech processing is NOT
- *   claimed to be completely local or private.
- * - CareLoop AI never persists raw audio streams and only sends patient-approved, editable
- *   text transcripts to /api/v1/conversation/turn.
- * - Recognized speech never triggers patient registration or appointment confirmation directly;
- *   all state-changing writes require explicit click confirmation with a single-use token.
+ *   claimed to be completely local or private unless a verified local provider is active.
+ * - CareLoop AI never persists raw audio streams and only sends patient-approved or
+ *   explicitly consented editable text transcripts to /api/v1/conversation/turn.
+ * - Recognized speech never grants consent automatically or executes registration / booking
+ *   confirmation directly; protected writes require explicit confirmation with a single-use token.
  */
 
 export type SpeechLocale = "en-IN" | "en-US";
+export type VoiceMode = "manual" | "smart";
+export type SilenceGracePreset = "fast" | "balanced" | "patient";
+
+export const SILENCE_GRACE_MS: Record<SilenceGracePreset, number> = {
+  fast: 900,
+  balanced: 1250,
+  patient: 2000,
+};
+
+export type VoiceMachineState =
+  | "IDLE"
+  | "STARTING"
+  | "LISTENING"
+  | "HEARING_SPEECH"
+  | "FINALIZING"
+  | "PROCESSING"
+  | "SPEAKING"
+  | "WAITING_FOR_CONFIRMATION"
+  | "RECOVERY_PENDING"
+  | "ERROR"
+  | "STOPPED";
 
 export type VoiceStatusState =
   | "ready"
@@ -24,6 +45,7 @@ export type VoiceStatusState =
 
 export interface SpeechAlternativeLike {
   transcript?: string;
+  confidence?: number;
 }
 
 export interface SpeechResultLike {
@@ -42,21 +64,32 @@ export interface SpeechRecognitionErrorEventLike {
   message?: string;
 }
 
+export interface SpeechGrammarListLike {
+  addFromString(string: string, weight?: number): void;
+}
+
 export interface SpeechRecognitionInstanceLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
   maxAlternatives?: number;
+  grammars?: SpeechGrammarListLike;
+  phrases?: unknown;
+  processLocally?: boolean;
   onstart: (() => void) | null;
   onend: (() => void) | null;
   onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
   onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
+  onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
   start(): void;
   stop(): void;
   abort(): void;
 }
 
-export type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
+export type SpeechRecognitionCtor = (new () => SpeechRecognitionInstanceLike) & {
+  available?: (options?: { langs?: string[]; processLocally?: boolean }) => Promise<string> | string;
+};
 
 export interface SpeechSynthesisVoiceLike {
   name: string;
@@ -87,9 +120,170 @@ export interface SpeechSynthesisLike {
 export interface BrowserSpeechEnv {
   SpeechRecognition?: SpeechRecognitionCtor;
   webkitSpeechRecognition?: SpeechRecognitionCtor;
+  SpeechGrammarList?: new () => SpeechGrammarListLike;
+  webkitSpeechGrammarList?: new () => SpeechGrammarListLike;
+  SpeechRecognitionPhrase?: new (phrase: string, boost?: number) => unknown;
   speechSynthesis?: SpeechSynthesisLike;
   SpeechSynthesisUtterance?: new (text?: string) => SpeechSynthesisUtteranceLike;
+  AudioContext?: new () => AudioContext;
+  webkitAudioContext?: new () => AudioContext;
+  navigator?: {
+    mediaDevices?: {
+      getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
+    };
+  };
 }
+
+export interface SpeechProviderCapabilities {
+  recognitionSupported: boolean;
+  providerLabel: string;
+  continuousSupported: boolean;
+  interimResultsSupported: boolean;
+  grammarHintsSupported: boolean;
+  phraseBiasingSupported: boolean;
+  onDeviceStatus: "supported_probe" | "unsupported_api";
+  ttsSupported: boolean;
+  availableEnglishVoices: number;
+  audioMeterSupported: boolean;
+}
+
+export const CARE_LOOP_CONTEXT_PHRASES: readonly string[] = [
+  "Primary Care",
+  "Cardiology",
+  "Pediatrics",
+  "Urgent Care",
+  "appointment",
+  "date of birth",
+  "phone number",
+  "synthetic patient",
+  "tomorrow",
+  "today",
+  "June",
+  "December",
+  "January",
+  "February",
+  "Dr. Elena Rostova",
+  "morning",
+  "afternoon",
+];
+
+export function buildCareLoopJsgfGrammar(): string {
+  const escaped = CARE_LOOP_CONTEXT_PHRASES.map((p) => p.replace(/[;|/()]/g, " ").trim()).filter(
+    Boolean,
+  );
+  return `#JSGF V1.0; grammar careloop; public <careloop> = ${escaped.join(" | ")} ;`;
+}
+
+export function probeSpeechCapabilities(
+  env: BrowserSpeechEnv | undefined = typeof window !== "undefined"
+    ? (window as unknown as BrowserSpeechEnv)
+    : undefined,
+): SpeechProviderCapabilities {
+  const ctor = getSpeechRecognitionCtor(env);
+  const recognitionSupported = Boolean(ctor);
+  const providerLabel = env?.SpeechRecognition
+    ? "Web SpeechRecognition"
+    : env?.webkitSpeechRecognition
+    ? "WebKit SpeechRecognition"
+    : "Unavailable";
+
+  const phraseBiasingSupported = Boolean(env?.SpeechRecognitionPhrase);
+  const onDeviceProbeSupported = Boolean(ctor && typeof ctor.available === "function");
+
+  const ttsSupported = isSpeechSynthesisSupported(env);
+  let englishVoiceCount = 0;
+  if (ttsSupported && env?.speechSynthesis) {
+    try {
+      englishVoiceCount = env.speechSynthesis
+        .getVoices()
+        .filter((v) => (v.lang || "").toLowerCase().startsWith("en")).length;
+    } catch {
+      englishVoiceCount = 0;
+    }
+  }
+
+  const hasAudioCtx = Boolean(env?.AudioContext ?? env?.webkitAudioContext);
+  const hasGetUserMedia = Boolean(
+    env?.navigator?.mediaDevices && typeof env.navigator.mediaDevices.getUserMedia === "function",
+  );
+
+  return {
+    recognitionSupported,
+    providerLabel,
+    continuousSupported: recognitionSupported,
+    interimResultsSupported: recognitionSupported,
+    grammarHintsSupported: false,
+    phraseBiasingSupported,
+    onDeviceStatus: onDeviceProbeSupported ? "supported_probe" : "unsupported_api",
+    ttsSupported,
+    availableEnglishVoices: englishVoiceCount,
+    audioMeterSupported: hasAudioCtx && hasGetUserMedia,
+  };
+}
+
+export function applyContextualPhraseHints(
+  rec: SpeechRecognitionInstanceLike,
+  env: BrowserSpeechEnv | undefined = typeof window !== "undefined"
+    ? (window as unknown as BrowserSpeechEnv)
+    : undefined,
+  options: { enablePhraseBiasing?: boolean } = {},
+): { grammarApplied: boolean; phrasesApplied: boolean } {
+  let phrasesApplied = false;
+  if (!env || !options.enablePhraseBiasing) {
+    return { grammarApplied: false, phrasesApplied: false };
+  }
+
+  if (env.SpeechRecognitionPhrase && "phrases" in rec) {
+    try {
+      const PhraseCtor = env.SpeechRecognitionPhrase;
+      rec.phrases = CARE_LOOP_CONTEXT_PHRASES.slice(0, 12).map((phrase) => new PhraseCtor(phrase, 3.0));
+      phrasesApplied = true;
+    } catch {
+      phrasesApplied = false;
+    }
+  }
+
+  return { grammarApplied: false, phrasesApplied };
+}
+
+export interface SpeechRecognitionProvider {
+  readonly id: string;
+  probeCapabilities(env?: BrowserSpeechEnv): SpeechProviderCapabilities;
+  createRecognition(
+    locale: SpeechLocale,
+    options?: {
+      continuous?: boolean;
+      interimResults?: boolean;
+      enablePhraseBiasing?: boolean;
+      env?: BrowserSpeechEnv;
+    },
+  ): SpeechRecognitionInstanceLike | null;
+}
+
+export const WebSpeechRecognitionProvider: SpeechRecognitionProvider = {
+  id: "browser-web-speech",
+  probeCapabilities(env) {
+    return probeSpeechCapabilities(env);
+  },
+  createRecognition(locale, options = {}) {
+    const ctor = getSpeechRecognitionCtor(options.env);
+    if (!ctor) return null;
+    const rec = new ctor();
+    rec.lang = locale;
+    rec.interimResults = options.interimResults ?? true;
+    rec.maxAlternatives = 1;
+    try {
+      rec.continuous = options.continuous ?? true;
+    } catch {
+      rec.continuous = false;
+    }
+    // Phrase biasing is disabled by default for maximum browser compatibility.
+    if (options.enablePhraseBiasing) {
+      applyContextualPhraseHints(rec, options.env, { enablePhraseBiasing: true });
+    }
+    return rec;
+  },
+};
 
 export function getSpeechRecognitionCtor(
   env: BrowserSpeechEnv | undefined = typeof window !== "undefined"
@@ -144,6 +338,239 @@ export function formatVoiceStatusLabel(state: VoiceStatusState): string {
   }
 }
 
+export function resolveEffectiveVoiceMachineState(params: {
+  hasUnresolvedOperation: boolean;
+  isLockedClinical: boolean;
+  hasPendingConfirmation: boolean;
+  processing: boolean;
+  speaking: boolean;
+  recognitionSupported: boolean;
+  permissionDenied: boolean;
+  machineState: VoiceMachineState;
+}): VoiceMachineState {
+  if (params.hasUnresolvedOperation) return "RECOVERY_PENDING";
+  if (params.isLockedClinical || params.hasPendingConfirmation) {
+    if (params.processing) return "PROCESSING";
+    if (params.speaking) return "SPEAKING";
+    return "WAITING_FOR_CONFIRMATION";
+  }
+  if (params.processing) return "PROCESSING";
+  if (params.speaking) return "SPEAKING";
+  if (!params.recognitionSupported || params.permissionDenied) return "ERROR";
+  return params.machineState;
+}
+
+export function formatVoiceMachineStateLabel(state: VoiceMachineState): string {
+  switch (state) {
+    case "IDLE":
+      return "Idle";
+    case "STARTING":
+      return "Starting Mic";
+    case "LISTENING":
+      return "Listening";
+    case "HEARING_SPEECH":
+      return "Hearing Speech";
+    case "FINALIZING":
+      return "Finalizing Turn";
+    case "PROCESSING":
+      return "Processing";
+    case "SPEAKING":
+      return "Speaking";
+    case "WAITING_FOR_CONFIRMATION":
+      return "Waiting for Click Confirmation";
+    case "RECOVERY_PENDING":
+      return "Recovery Pending";
+    case "ERROR":
+      return "Voice Error";
+    case "STOPPED":
+      return "Paused / Stopped";
+  }
+}
+
+export interface VoiceLatencySnapshot {
+  micStartupMs: number | null;
+  firstInterimMs: number | null;
+  finalResultMs: number | null;
+  backendResponseMs: number | null;
+  ttsDelayMs: number | null;
+  providerLabel: string;
+}
+
+export class VoiceLatencyTracker {
+  private readonly nowFn: () => number;
+  private providerLabel = "Web SpeechRecognition";
+  private micClickAt: number | null = null;
+  private micStartedAt: number | null = null;
+  private speechAnchorAt: number | null = null;
+  private firstInterimAt: number | null = null;
+  private turnSubmitAt: number | null = null;
+  private backendResponseAt: number | null = null;
+  private ttsStartAt: number | null = null;
+
+  private micStartupMs: number | null = null;
+  private firstInterimMs: number | null = null;
+  private finalResultMs: number | null = null;
+  private backendResponseMs: number | null = null;
+  private ttsDelayMs: number | null = null;
+
+  constructor(nowFn: () => number = () => performance.now(), providerLabel = "Web SpeechRecognition") {
+    this.nowFn = nowFn;
+    this.providerLabel = providerLabel;
+  }
+
+  setProviderLabel(label: string): void {
+    this.providerLabel = label;
+  }
+
+  markMicRequested(): void {
+    const t = this.nowFn();
+    this.micClickAt = t;
+    this.micStartedAt = null;
+    this.speechAnchorAt = t;
+    this.firstInterimAt = null;
+  }
+
+  markMicStarted(): void {
+    const t = this.nowFn();
+    this.micStartedAt = t;
+    this.speechAnchorAt = t;
+    if (this.micClickAt !== null) {
+      this.micStartupMs = Math.max(0, Math.round(t - this.micClickAt));
+    }
+  }
+
+  markUtteranceBoundary(): void {
+    const t = this.nowFn();
+    this.speechAnchorAt = t;
+    this.firstInterimAt = null;
+  }
+
+  markFirstInterim(): void {
+    if (this.firstInterimAt !== null) return;
+    const t = this.nowFn();
+    this.firstInterimAt = t;
+    const base = this.speechAnchorAt ?? this.micStartedAt ?? this.micClickAt;
+    if (base !== null) {
+      this.firstInterimMs = Math.max(0, Math.round(t - base));
+    }
+  }
+
+  markFinalResult(): void {
+    const t = this.nowFn();
+    const base = this.firstInterimAt ?? this.speechAnchorAt ?? this.micStartedAt ?? this.micClickAt;
+    if (base !== null) {
+      this.finalResultMs = Math.max(0, Math.round(t - base));
+    }
+  }
+
+  markTurnSubmitted(): void {
+    this.turnSubmitAt = this.nowFn();
+    this.backendResponseAt = null;
+    this.ttsStartAt = null;
+  }
+
+  markBackendResponded(): void {
+    const t = this.nowFn();
+    this.backendResponseAt = t;
+    if (this.turnSubmitAt !== null) {
+      this.backendResponseMs = Math.max(0, Math.round(t - this.turnSubmitAt));
+    }
+  }
+
+  markTtsStarted(): void {
+    if (this.backendResponseAt === null || this.ttsStartAt !== null) return;
+    const t = this.nowFn();
+    this.ttsStartAt = t;
+    this.ttsDelayMs = Math.max(0, Math.round(t - this.backendResponseAt));
+  }
+
+  getSnapshot(): VoiceLatencySnapshot {
+    return {
+      micStartupMs: this.micStartupMs,
+      firstInterimMs: this.firstInterimMs,
+      finalResultMs: this.finalResultMs,
+      backendResponseMs: this.backendResponseMs,
+      ttsDelayMs: this.ttsDelayMs,
+      providerLabel: this.providerLabel,
+    };
+  }
+}
+
+export interface RecoveryDecision {
+  shouldRetry: boolean;
+  delayMs: number;
+  permissionDenied: boolean;
+  disablePhraseBiasing?: boolean;
+  message: string;
+}
+
+export const MAX_SMART_RECOVERY_RETRIES = 2;
+
+export function classifyRecognitionRecovery(
+  errorCode: string | undefined,
+  attemptCount: number,
+  mode: VoiceMode,
+  options: { phraseFallbackUsed?: boolean } = {},
+): RecoveryDecision {
+  const mapped = mapRecognitionError(errorCode);
+  const normalized = (errorCode ?? "").toLowerCase();
+
+  if (mapped.permissionDenied || normalized === "audio-capture") {
+    return {
+      shouldRetry: false,
+      delayMs: 0,
+      permissionDenied: mapped.permissionDenied,
+      message: mapped.message,
+    };
+  }
+
+  if (normalized === "phrases-not-supported") {
+    if (!options.phraseFallbackUsed) {
+      return {
+        shouldRetry: true,
+        delayMs: 80,
+        permissionDenied: false,
+        disablePhraseBiasing: true,
+        message: "Switched to standard browser voice recognition for compatibility.",
+      };
+    }
+    return {
+      shouldRetry: false,
+      delayMs: 0,
+      permissionDenied: false,
+      disablePhraseBiasing: true,
+      message:
+        "Browser speech model rejected phrase biasing. You can continue with standard voice or type below.",
+    };
+  }
+
+  if (mode === "smart" && attemptCount < MAX_SMART_RECOVERY_RETRIES) {
+    if (normalized === "no-speech") {
+      return {
+        shouldRetry: true,
+        delayMs: attemptCount === 0 ? 300 : 800,
+        permissionDenied: false,
+        message: "Waiting for speech… Restarting microphone automatically.",
+      };
+    }
+    if (normalized === "network") {
+      return {
+        shouldRetry: true,
+        delayMs: attemptCount === 0 ? 500 : 1200,
+        permissionDenied: false,
+        message: "Browser speech service paused. Reconnecting once…",
+      };
+    }
+  }
+
+  return {
+    shouldRetry: false,
+    delayMs: 0,
+    permissionDenied: false,
+    message: mapped.message,
+  };
+}
+
 export function extractTranscriptParts(ev: SpeechRecognitionEventLike): {
   finalText: string;
   interimText: string;
@@ -166,6 +593,119 @@ export function extractTranscriptParts(ev: SpeechRecognitionEventLike): {
     finalText: finalParts.join(" ").trim(),
     interimText: interimParts.join(" ").trim(),
   };
+}
+
+export interface TranscriptUpdateResult {
+  draftText: string;
+  interimText: string;
+  hasNewFinal: boolean;
+  hasAnySpeechInEvent: boolean;
+}
+
+/**
+ * Tracks speech recognition interim and finalized results per mic session.
+ *
+ * Keys finalized segments by SpeechRecognitionResultList index so repeated or
+ * cumulative onresult callbacks overwrite the same slot instead of appending
+ * duplicates, while preserving intentionally repeated words and manual edits.
+ */
+export class VoiceTranscriptTracker {
+  private baseDraft: string;
+  private readonly maxLength: number;
+  private readonly finalByIndex = new Map<number, string>();
+  private committedResultCount = 0;
+  private highestObservedResultCount = 0;
+  private lastComposedDraft: string;
+
+  constructor(initialDraft = "", maxLength = 1000) {
+    this.baseDraft = initialDraft;
+    this.maxLength = maxLength;
+    this.lastComposedDraft = initialDraft.slice(0, maxLength);
+  }
+
+  applyManualEdit(nextDraft: string): void {
+    this.baseDraft = nextDraft;
+    this.finalByIndex.clear();
+    this.committedResultCount = this.highestObservedResultCount;
+    this.lastComposedDraft = nextDraft.slice(0, this.maxLength);
+  }
+
+  rebaseCleanDraft(nextDraft: string): void {
+    this.baseDraft = nextDraft;
+    this.finalByIndex.clear();
+    this.committedResultCount = this.highestObservedResultCount;
+    this.lastComposedDraft = nextDraft.slice(0, this.maxLength);
+  }
+
+  applyRecognitionEvent(ev: SpeechRecognitionEventLike): TranscriptUpdateResult {
+    const totalResults = ev.results?.length ?? 0;
+    if (totalResults > this.highestObservedResultCount) {
+      this.highestObservedResultCount = totalResults;
+    }
+
+    const interimParts: string[] = [];
+    let hasNewFinal = false;
+    let hasAnySpeechInEvent = false;
+
+    const startIdx = Math.max(0, this.committedResultCount);
+    for (let i = startIdx; i < totalResults; i += 1) {
+      const res = ev.results[i];
+      const transcript = res?.[0]?.transcript?.trim() ?? "";
+      if (!transcript) {
+        continue;
+      }
+      hasAnySpeechInEvent = true;
+      if (res.isFinal) {
+        if (this.finalByIndex.get(i) !== transcript) {
+          this.finalByIndex.set(i, transcript);
+          hasNewFinal = true;
+        }
+      } else {
+        interimParts.push(transcript);
+      }
+    }
+
+    const finalOrdered = Array.from(this.finalByIndex.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, text]) => text)
+      .join(" ")
+      .trim();
+
+    const baseTrimmed = this.baseDraft.trim();
+    const composed = finalOrdered
+      ? baseTrimmed
+        ? `${baseTrimmed} ${finalOrdered}`
+        : finalOrdered
+      : this.baseDraft;
+
+    this.lastComposedDraft = composed.slice(0, this.maxLength);
+
+    return {
+      draftText: this.lastComposedDraft,
+      interimText: interimParts.join(" ").trim(),
+      hasNewFinal,
+      hasAnySpeechInEvent,
+    };
+  }
+
+  getDraftText(): string {
+    return this.lastComposedDraft;
+  }
+}
+
+export function detachAndAbortRecognition(rec: SpeechRecognitionInstanceLike | null): void {
+  if (!rec) return;
+  rec.onstart = null;
+  rec.onresult = null;
+  rec.onerror = null;
+  rec.onend = null;
+  rec.onspeechstart = null;
+  rec.onspeechend = null;
+  try {
+    rec.abort();
+  } catch {
+    // Ignore browser abort errors
+  }
 }
 
 export function mapRecognitionError(errorCode?: string): {
@@ -200,6 +740,12 @@ export function mapRecognitionError(errorCode?: string): {
       return {
         permissionDenied: false,
         message: "Voice listening stopped.",
+      };
+    case "phrases-not-supported":
+      return {
+        permissionDenied: false,
+        message:
+          "Browser speech model rejected phrase biasing. Switched to standard voice recognition.",
       };
     default:
       return {
@@ -285,6 +831,7 @@ export function speakSanitizedResponse(
   locale: SpeechLocale,
   options: {
     env?: BrowserSpeechEnv;
+    rate?: number;
     stopMicBeforeSpeak?: () => void;
     callbacks?: SpeakCallbacks;
   } = {},
@@ -305,7 +852,11 @@ export function speakSanitizedResponse(
 
   const utterance = new env.SpeechSynthesisUtterance(spokenText);
   utterance.lang = locale;
-  utterance.rate = 1.0;
+  const clampedRate =
+    typeof options.rate === "number" && Number.isFinite(options.rate)
+      ? Math.min(1.4, Math.max(0.75, options.rate))
+      : 1.05;
+  utterance.rate = clampedRate;
   utterance.pitch = 1.0;
 
   const preferredVoice = pickPreferredEnglishVoice(env.speechSynthesis.getVoices(), locale);
@@ -326,4 +877,101 @@ export function speakSanitizedResponse(
 
   env.speechSynthesis.speak(utterance);
   return true;
+}
+
+/**
+ * Optional live microphone RMS volume monitor via Web Audio API.
+ * Fails softly if AudioContext or getUserMedia is unavailable or blocked,
+ * without interfering with SpeechRecognition.
+ */
+export class MicAudioLevelMonitor {
+  private stream: MediaStream | null = null;
+  private audioCtx: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private rafId: number | null = null;
+  private active = false;
+  private lastEmitAt = 0;
+
+  async start(onLevel: (level: number) => void, onUnsupported?: () => void): Promise<boolean> {
+    this.stop();
+    if (
+      typeof window === "undefined" ||
+      !navigator?.mediaDevices?.getUserMedia ||
+      !(window.AudioContext || (window as unknown as BrowserSpeechEnv).webkitAudioContext)
+    ) {
+      onUnsupported?.();
+      return false;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      const Ctor =
+        window.AudioContext || (window as unknown as BrowserSpeechEnv).webkitAudioContext!;
+      const ctx = new Ctor();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      this.stream = stream;
+      this.audioCtx = ctx;
+      this.analyser = analyser;
+      this.active = true;
+
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const sampleLoop = (ts: number) => {
+        if (!this.active || !this.analyser) return;
+        if (ts - this.lastEmitAt >= 65) {
+          this.lastEmitAt = ts;
+          this.analyser.getByteTimeDomainData(data);
+          let sumSq = 0;
+          for (let i = 0; i < data.length; i += 1) {
+            const centered = (data[i] - 128) / 128;
+            sumSq += centered * centered;
+          }
+          const rms = Math.sqrt(sumSq / data.length);
+          const scaled = Math.min(1, Math.max(0, rms * 4.5));
+          onLevel(Number(scaled.toFixed(2)));
+        }
+        this.rafId = window.requestAnimationFrame(sampleLoop);
+      };
+      this.rafId = window.requestAnimationFrame(sampleLoop);
+      return true;
+    } catch {
+      this.stop();
+      onUnsupported?.();
+      return false;
+    }
+  }
+
+  stop(): void {
+    this.active = false;
+    if (this.rafId !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.stream) {
+      try {
+        this.stream.getTracks().forEach((track) => track.stop());
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.stream = null;
+    }
+    if (this.audioCtx) {
+      try {
+        void this.audioCtx.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.audioCtx = null;
+    }
+    this.analyser = null;
+  }
 }

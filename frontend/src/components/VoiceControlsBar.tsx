@@ -1,64 +1,150 @@
+import { useState } from "react";
 import {
-  formatVoiceStatusLabel,
+  formatVoiceMachineStateLabel,
+  type SilenceGracePreset,
   type SpeechLocale,
-  type VoiceStatusState,
+  type SpeechProviderCapabilities,
+  type VoiceLatencySnapshot,
+  type VoiceMachineState,
+  type VoiceMode,
 } from "../utils/voiceController.ts";
 
 interface VoiceControlsBarProps {
-  voiceStatus: VoiceStatusState;
+  machineState: VoiceMachineState;
+  voiceMode: VoiceMode;
+  onVoiceModeChange: (mode: VoiceMode) => void;
+  smartConversationActive: boolean;
+  consentGranted: boolean;
+  isLockedClinical: boolean;
+  hasPendingConfirmation: boolean;
+  hasUnresolvedOperation: boolean;
   locale: SpeechLocale;
   onLocaleChange: (locale: SpeechLocale) => void;
-  recognitionSupported: boolean;
+  voiceRate: number;
+  onVoiceRateChange: (rate: number) => void;
+  silenceGracePreset: SilenceGracePreset;
+  onSilenceGraceChange: (preset: SilenceGracePreset) => void;
+  capabilities: SpeechProviderCapabilities;
   ttsSupported: boolean;
   listening: boolean;
   speaking: boolean;
   ttsEnabled: boolean;
   busy: boolean;
-  hasUnresolvedOperation: boolean;
   hasLastAssistantReply: boolean;
   interimTranscript: string;
+  autoSubmitPending: boolean;
+  audioLevel: number;
+  audioMeterActive: boolean;
   voiceNotice: string | null;
-  onToggleListening: () => void;
+  latencyMetrics: VoiceLatencySnapshot;
+  onStartConversation: () => void;
+  onPauseConversation: () => void;
+  onEndConversation: () => void;
+  onToggleManualListening: () => void;
+  onInterruptAndSpeak: () => void;
+  onCancelAutoSubmit: () => void;
   onToggleTts: () => void;
   onStopSpeaking: () => void;
   onReplayLastReply: () => void;
 }
 
+function formatMs(val: number | null): string {
+  return val === null ? "—" : `${val} ms`;
+}
+
 export function VoiceControlsBar({
-  voiceStatus,
+  machineState,
+  voiceMode,
+  onVoiceModeChange,
+  smartConversationActive,
+  consentGranted,
+  isLockedClinical,
+  hasPendingConfirmation,
+  hasUnresolvedOperation,
   locale,
   onLocaleChange,
-  recognitionSupported,
+  voiceRate,
+  onVoiceRateChange,
+  silenceGracePreset,
+  onSilenceGraceChange,
+  capabilities,
   ttsSupported,
   listening,
   speaking,
   ttsEnabled,
   busy,
-  hasUnresolvedOperation,
   hasLastAssistantReply,
   interimTranscript,
+  autoSubmitPending,
+  audioLevel,
+  audioMeterActive,
   voiceNotice,
-  onToggleListening,
+  latencyMetrics,
+  onStartConversation,
+  onPauseConversation,
+  onEndConversation,
+  onToggleManualListening,
+  onInterruptAndSpeak,
+  onCancelAutoSubmit,
   onToggleTts,
   onStopSpeaking,
   onReplayLastReply,
 }: VoiceControlsBarProps) {
-  const statusLabel = formatVoiceStatusLabel(voiceStatus);
-  const micDisabled =
-    !recognitionSupported || busy || speaking || hasUnresolvedOperation;
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+
+  const stateLabel = formatVoiceMachineStateLabel(machineState);
+  const stateCss = machineState.toLowerCase();
+  const safetyBlocked =
+    isLockedClinical || hasPendingConfirmation || hasUnresolvedOperation;
+  const manualMicDisabled =
+    !capabilities.recognitionSupported || busy || speaking || safetyBlocked;
+  const smartCanStart =
+    capabilities.recognitionSupported && consentGranted && !safetyBlocked && !busy;
+
+  const meterPercent = audioMeterActive
+    ? Math.min(100, Math.max(4, Math.round(audioLevel * 100)))
+    : machineState === "HEARING_SPEECH"
+    ? 68
+    : listening
+    ? 18
+    : 0;
 
   return (
-    <div className="voice-controls-panel" aria-label="Voice reception controls">
+    <div className="voice-controls-panel" aria-label="Voice Assistant 2.0 reception controls">
       <div className="voice-top-row">
         <div className="voice-status-group">
           <span
-            className={`voice-status-badge state-${voiceStatus}`}
+            className={`voice-status-badge state-${stateCss}`}
             role="status"
             aria-live="polite"
           >
             <span className="voice-dot" aria-hidden="true" />
-            Voice: {statusLabel}
+            {stateLabel}
           </span>
+
+          <div className="voice-mode-switch" role="group" aria-label="Voice interaction mode">
+            <button
+              type="button"
+              className={`voice-mode-btn ${voiceMode === "manual" ? "active" : ""}`}
+              onClick={() => onVoiceModeChange("manual")}
+              disabled={busy}
+            >
+              Manual Voice
+            </button>
+            <button
+              type="button"
+              className={`voice-mode-btn ${voiceMode === "smart" ? "active" : ""}`}
+              onClick={() => onVoiceModeChange("smart")}
+              disabled={busy || !capabilities.recognitionSupported}
+              title={
+                !consentGranted
+                  ? "Grant synthetic intake consent before starting hands-free Smart Conversation Mode"
+                  : "Automatic hands-free receptionist turn-taking after consent"
+              }
+            >
+              Smart Conversation
+            </button>
+          </div>
 
           <label className="voice-locale-label">
             <span className="sr-only">Speech recognition language</span>
@@ -76,36 +162,75 @@ export function VoiceControlsBar({
         </div>
 
         <div className="voice-action-buttons">
-          <button
-            type="button"
-            className={`btn btn-sm ${
-              listening ? "btn-listening-active" : "btn-primary"
-            }`}
-            disabled={micDisabled}
-            aria-pressed={listening}
-            aria-label={listening ? "Stop voice listening" : "Start voice listening"}
-            title={
-              !recognitionSupported
-                ? "Browser speech recognition is unavailable; use text input below"
-                : speaking
-                ? "Microphone paused during spoken playback to prevent feedback"
-                : hasUnresolvedOperation
-                ? "Reconcile pending booking before capturing new voice input"
+          {voiceMode === "smart" ? (
+            <>
+              {!smartConversationActive ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!smartCanStart}
+                  title={
+                    !consentGranted
+                      ? "Grant consent first before activating Smart Conversation Mode"
+                      : safetyBlocked
+                      ? "Complete confirmation, safety lock, or recovery before resuming conversation"
+                      : "Start hands-free voice conversation"
+                  }
+                  onClick={onStartConversation}
+                >
+                  Start Conversation
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onPauseConversation}
+                  >
+                    Pause Conversation
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-listening-active btn-sm"
+                    onClick={onEndConversation}
+                  >
+                    End Conversation
+                  </button>
+                </>
+              )}
+            </>
+          ) : (
+            <button
+              type="button"
+              className={`btn btn-sm ${
+                listening ? "btn-listening-active" : "btn-primary"
+              }`}
+              disabled={manualMicDisabled}
+              aria-pressed={listening}
+              aria-label={listening ? "Stop voice listening" : "Start voice listening"}
+              onClick={onToggleManualListening}
+            >
+              {!capabilities.recognitionSupported
+                ? "Mic Unavailable"
                 : listening
-                ? "Stop listening"
-                : "Start English voice input (transcript is editable before sending)"
-            }
-            onClick={onToggleListening}
-          >
-            {!recognitionSupported
-              ? "Mic Unavailable"
-              : listening
-              ? "Stop Listening"
-              : "Start Voice"}
-          </button>
+                ? "Stop Listening"
+                : "Start Voice"}
+            </button>
+          )}
 
           {ttsSupported && (
             <>
+              {speaking && capabilities.recognitionSupported && !safetyBlocked && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={onInterruptAndSpeak}
+                  title="Stop spoken response and switch to microphone input"
+                >
+                  Interrupt &amp; Speak
+                </button>
+              )}
+
               <button
                 type="button"
                 className={`btn btn-sm ${
@@ -114,7 +239,7 @@ export function VoiceControlsBar({
                 aria-pressed={ttsEnabled}
                 onClick={onToggleTts}
               >
-                {ttsEnabled ? "Spoken Replies: On" : "Spoken Replies: Off"}
+                {ttsEnabled ? "Voice Replies: On" : "Voice Replies: Off"}
               </button>
 
               {speaking && (
@@ -140,6 +265,73 @@ export function VoiceControlsBar({
         </div>
       </div>
 
+      {/* Live audio activity & secondary voice settings */}
+      <div className="voice-subcontrols-row">
+        <div className="audio-meter-wrap" title={audioMeterActive ? "Live microphone RMS input level" : "Speech recognition activity indicator"}>
+          <span className="audio-meter-label">
+            {audioMeterActive ? "Mic Level" : "Activity"}
+          </span>
+          <div className="audio-meter-track" aria-hidden="true">
+            <div
+              className={`audio-meter-fill ${listening ? "active" : ""}`}
+              style={{ width: `${meterPercent}%` }}
+            />
+          </div>
+        </div>
+
+        <div className="voice-tuning-group">
+          {ttsSupported && (
+            <label className="voice-mini-setting">
+              <span>Speed:</span>
+              <select
+                value={String(voiceRate)}
+                onChange={(e) => onVoiceRateChange(Number(e.target.value))}
+                aria-label="Speech reply speed"
+                className="voice-locale-select"
+              >
+                <option value="0.9">0.9x</option>
+                <option value="1">1.0x</option>
+                <option value="1.05">1.05x</option>
+                <option value="1.15">1.15x</option>
+                <option value="1.25">1.25x</option>
+              </select>
+            </label>
+          )}
+
+          {voiceMode === "smart" && (
+            <label className="voice-mini-setting">
+              <span>Pause Grace:</span>
+              <select
+                value={silenceGracePreset}
+                onChange={(e) => onSilenceGraceChange(e.target.value as SilenceGracePreset)}
+                aria-label="End of speech pause window"
+                className="voice-locale-select"
+              >
+                <option value="fast">Fast (0.9s)</option>
+                <option value="balanced">Balanced (1.25s)</option>
+                <option value="patient">Patient (2.0s)</option>
+              </select>
+            </label>
+          )}
+
+          <button
+            type="button"
+            className="btn-link"
+            onClick={() => setShowDiagnostics((prev) => !prev)}
+            aria-expanded={showDiagnostics}
+          >
+            {showDiagnostics ? "Hide Voice Diagnostics" : "Voice Diagnostics"}
+          </button>
+        </div>
+      </div>
+
+      {!consentGranted && voiceMode === "smart" && (
+        <div className="voice-notice-box" role="status">
+          Smart Conversation Mode activates only after you explicitly grant synthetic data consent
+          above. You can still type or use Manual Voice Mode.
+        </div>
+      )}
+
       {listening && (
         <div className="interim-transcript-box" aria-live="polite">
           <strong>Live Transcript:</strong>{" "}
@@ -147,10 +339,25 @@ export function VoiceControlsBar({
             <span>{interimTranscript}</span>
           ) : (
             <span className="muted-inline">
-              Listening in {locale}… Speak clearly. You can edit the captured text below before
-              clicking Send.
+              Listening in {locale} ({capabilities.continuousSupported ? "continuous" : "turn"} mode)…
+              Speak clearly; edit text below anytime.
             </span>
           )}
+        </div>
+      )}
+
+      {autoSubmitPending && (
+        <div className="auto-submit-bar" role="status" aria-live="polite">
+          <span>
+            Finalizing your spoken message shortly — review or edit below, or cancel to keep editing.
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onCancelAutoSubmit}
+          >
+            Cancel Auto-Send &amp; Edit
+          </button>
         </div>
       )}
 
@@ -160,10 +367,63 @@ export function VoiceControlsBar({
         </div>
       )}
 
+      {showDiagnostics && (
+        <div className="voice-diagnostics-panel" aria-label="Speech engine latency and capability diagnostics">
+          <div className="diag-grid">
+            <div>
+              <span className="diag-key">Engine:</span>{" "}
+              <strong>{capabilities.providerLabel}</strong>
+            </div>
+            <div>
+              <span className="diag-key">On-Device Probe:</span>{" "}
+              <span>
+                {capabilities.onDeviceStatus === "supported_probe"
+                  ? "API probe present"
+                  : "Browser cloud/OS default"}
+              </span>
+            </div>
+            <div>
+              <span className="diag-key">Continuous / Phrase Hints:</span>{" "}
+              <span>
+                {capabilities.continuousSupported ? "Yes" : "No"} /{" "}
+                {capabilities.phraseBiasingSupported
+                  ? "Disabled (Standard compatibility)"
+                  : "Standard mode"}
+              </span>
+            </div>
+            <div>
+              <span className="diag-key">English Voices:</span>{" "}
+              <span>{capabilities.availableEnglishVoices}</span>
+            </div>
+            <div>
+              <span className="diag-key">Mic Startup:</span>{" "}
+              <strong>{formatMs(latencyMetrics.micStartupMs)}</strong>
+            </div>
+            <div>
+              <span className="diag-key">First Interim:</span>{" "}
+              <strong>{formatMs(latencyMetrics.firstInterimMs)}</strong>
+            </div>
+            <div>
+              <span className="diag-key">Final Result:</span>{" "}
+              <strong>{formatMs(latencyMetrics.finalResultMs)}</strong>
+            </div>
+            <div>
+              <span className="diag-key">Backend Turn:</span>{" "}
+              <strong>{formatMs(latencyMetrics.backendResponseMs)}</strong>
+            </div>
+          </div>
+          <p className="diag-honesty-note">
+            Measurements use high-resolution <code>performance.now()</code> in this browser session.
+            Unobserved steps show &ldquo;&mdash;&rdquo;. Web Speech recognition speed depends on your
+            browser/OS speech service.
+          </p>
+        </div>
+      )}
+
       <p className="voice-privacy-note">
         Voice Privacy Notice: Browser speech recognition may route audio through an external
-        browser/OS speech service (not guaranteed purely local). CareLoop AI stores zero raw audio,
-        lets you edit transcripts before sending, and never triggers confirmations from speech alone.
+        browser/OS speech service (not guaranteed local). CareLoop AI stores zero raw audio, allows
+        manual review/editing, and never confirms registration or appointments from speech alone.
       </p>
     </div>
   );

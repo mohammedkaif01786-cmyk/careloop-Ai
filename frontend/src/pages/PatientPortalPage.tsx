@@ -34,15 +34,29 @@ import {
   reconstructHandoffFromClinicalSafety,
 } from "../utils/safetyAndRecovery.ts";
 import {
-  extractTranscriptParts,
-  getSpeechRecognitionCtor,
+  classifyRecognitionRecovery,
+  detachAndAbortRecognition,
   isSpeechSynthesisSupported,
-  mapRecognitionError,
-  resolveEffectiveVoiceStatus,
+  MAX_SMART_RECOVERY_RETRIES,
+  MicAudioLevelMonitor,
+  probeSpeechCapabilities,
+  resolveEffectiveVoiceMachineState,
+  SILENCE_GRACE_MS,
   speakSanitizedResponse,
+  VoiceLatencyTracker,
+  VoiceTranscriptTracker,
+  WebSpeechRecognitionProvider,
+  type SilenceGracePreset,
   type SpeechLocale,
   type SpeechRecognitionInstanceLike,
+  type VoiceLatencySnapshot,
+  type VoiceMachineState,
+  type VoiceMode,
 } from "../utils/voiceController.ts";
+import {
+  buildProactiveSpokenReply,
+  prepareVoiceTranscript,
+} from "../utils/voiceSpeechNormalizer.ts";
 
 function mapFsmToStage(fsm: string, collected: Record<string, unknown>): WorkflowStage {
   switch (fsm) {
@@ -105,41 +119,116 @@ export function PatientPortalPage() {
   const pendingConfirmationRef = useRef<PendingConfirmationPayload | null>(null);
   pendingConfirmationRef.current = pendingConfirmation;
 
-  // Phase 5 Voice state
-  const recognitionCtor = getSpeechRecognitionCtor();
-  const recognitionSupported = Boolean(recognitionCtor);
+  // Phase 5 / Voice Assistant 2.0 state
+  const capabilities = probeSpeechCapabilities();
+  const recognitionSupported = capabilities.recognitionSupported;
   const ttsSupported = isSpeechSynthesisSupported();
   const [speechLocale, setSpeechLocale] = useState<SpeechLocale>("en-IN");
+  const [voiceMode, setVoiceMode] = useState<VoiceMode>("manual");
+  const [smartConversationActive, setSmartConversationActive] = useState(false);
+  const [machineState, setMachineState] = useState<VoiceMachineState>(() =>
+    recognitionSupported ? "IDLE" : "ERROR",
+  );
   const [listening, setListening] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [voiceRate, setVoiceRate] = useState<number>(1.05);
+  const [silenceGracePreset, setSilenceGracePreset] = useState<SilenceGracePreset>("balanced");
   const [interimTranscript, setInterimTranscript] = useState("");
+  const [autoSubmitPending, setAutoSubmitPending] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [audioMeterActive, setAudioMeterActive] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [inputChannelForDraft, setInputChannelForDraft] = useState<"voice" | "text">("text");
   const [lastLiveAssistantReply, setLastLiveAssistantReply] = useState<string | null>(null);
 
+  const latencyTrackerRef = useRef(new VoiceLatencyTracker(() => performance.now(), capabilities.providerLabel));
+  const [latencyMetrics, setLatencyMetrics] = useState<VoiceLatencySnapshot>(() =>
+    latencyTrackerRef.current.getSnapshot(),
+  );
+
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const audioMonitorRef = useRef(new MicAudioLevelMonitor());
+  const activeMicSessionIdRef = useRef(0);
+  const transcriptTrackerRef = useRef<VoiceTranscriptTracker | null>(null);
+  const autoSubmitTimerRef = useRef<number | null>(null);
+  const recoveryTimerRef = useRef<number | null>(null);
+  const ttsResumeTimerRef = useRef<number | null>(null);
+  const smartRecoveryAttemptsRef = useRef(0);
+  const phraseFallbackUsedRef = useRef(false);
+  const enablePhraseBiasingRef = useRef(false);
+  const lastSubmittedVoiceDigestRef = useRef<string | null>(null);
+
+  const consentGranted =
+    (lastTurnResponse?.session_state.consent_status ?? sessionStatus?.consent_status) === "granted";
+  const consentGrantedRef = useRef(consentGranted);
+  consentGrantedRef.current = consentGranted;
+  const isLockedClinicalRef = useRef(isLockedClinical);
+  isLockedClinicalRef.current = isLockedClinical;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const speakingRef = useRef(speaking);
+  speakingRef.current = speaking;
+  const draftMessageRef = useRef(draftMessage);
+  draftMessageRef.current = draftMessage;
   const ttsEnabledRef = useRef(ttsEnabled);
   ttsEnabledRef.current = ttsEnabled;
   const speechLocaleRef = useRef(speechLocale);
   speechLocaleRef.current = speechLocale;
+  const voiceRateRef = useRef(voiceRate);
+  voiceRateRef.current = voiceRate;
+  const voiceModeRef = useRef(voiceMode);
+  voiceModeRef.current = voiceMode;
+  const smartWantedRef = useRef(smartConversationActive);
+  smartWantedRef.current = smartConversationActive;
+  const silenceGraceRef = useRef(silenceGracePreset);
+  silenceGraceRef.current = silenceGracePreset;
+  const autoSubmitPendingRef = useRef(autoSubmitPending);
+  autoSubmitPendingRef.current = autoSubmitPending;
+  const hasUnresolvedOpState = hasUnresolvedBookingOperation(bookingResult, pendingRetry);
+  const hasUnresolvedOpRef = useRef(hasUnresolvedOpState);
+  hasUnresolvedOpRef.current = hasUnresolvedOpState;
 
-  const stopListening = useCallback(() => {
-    const rec = recognitionRef.current;
-    if (rec) {
-      recognitionRef.current = null;
-      try {
-        rec.abort();
-      } catch {
-        // Ignore browser abort errors
-      }
+  const cancelPendingAutoSubmit = useCallback(() => {
+    if (autoSubmitTimerRef.current !== null) {
+      window.clearTimeout(autoSubmitTimerRef.current);
+      autoSubmitTimerRef.current = null;
     }
-    setListening(false);
-    setInterimTranscript("");
+    setAutoSubmitPending(false);
   }, []);
 
+  const clearVoiceTimers = useCallback(() => {
+    cancelPendingAutoSubmit();
+    if (recoveryTimerRef.current !== null) {
+      window.clearTimeout(recoveryTimerRef.current);
+      recoveryTimerRef.current = null;
+    }
+    if (ttsResumeTimerRef.current !== null) {
+      window.clearTimeout(ttsResumeTimerRef.current);
+      ttsResumeTimerRef.current = null;
+    }
+  }, [cancelPendingAutoSubmit]);
+
+  const stopListening = useCallback(() => {
+    clearVoiceTimers();
+    activeMicSessionIdRef.current += 1;
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    transcriptTrackerRef.current = null;
+    detachAndAbortRecognition(rec);
+    audioMonitorRef.current.stop();
+    setAudioMeterActive(false);
+    setAudioLevel(0);
+    setListening(false);
+    setInterimTranscript("");
+  }, [clearVoiceTimers]);
+
   const stopSpeaking = useCallback(() => {
+    if (ttsResumeTimerRef.current !== null) {
+      window.clearTimeout(ttsResumeTimerRef.current);
+      ttsResumeTimerRef.current = null;
+    }
     if (typeof window !== "undefined" && window.speechSynthesis) {
       try {
         window.speechSynthesis.cancel();
@@ -150,27 +239,56 @@ export function PatientPortalPage() {
     setSpeaking(false);
   }, []);
 
+  const startListeningRef = useRef<((opts?: { disablePhraseBiasing?: boolean }) => void) | null>(null);
+  const submitVoiceTurnRef = useRef<((text: string) => Promise<void>) | null>(null);
+
   const speakAssistantReply = useCallback(
-    (text: string, forceSpeak = false) => {
-      if (!text.trim()) return;
+    (
+      text: string,
+      options?: { forceSpeak?: boolean; onFinished?: () => void },
+    ) => {
+      if (!text.trim()) {
+        options?.onFinished?.();
+        return;
+      }
       setLastLiveAssistantReply(text);
-      if (!forceSpeak && !ttsEnabledRef.current) return;
-      speakSanitizedResponse(text, speechLocaleRef.current, {
+      const shouldSpeak = Boolean(options?.forceSpeak) || ttsEnabledRef.current;
+      if (!shouldSpeak) {
+        options?.onFinished?.();
+        return;
+      }
+      const started = speakSanitizedResponse(text, speechLocaleRef.current, {
+        rate: voiceRateRef.current,
         stopMicBeforeSpeak: stopListening,
         callbacks: {
-          onStart: () => setSpeaking(true),
-          onEnd: () => setSpeaking(false),
-          onError: () => setSpeaking(false),
+          onStart: () => {
+            setSpeaking(true);
+            latencyTrackerRef.current.markTtsStarted();
+            setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
+          },
+          onEnd: () => {
+            setSpeaking(false);
+            options?.onFinished?.();
+          },
+          onError: () => {
+            setSpeaking(false);
+            options?.onFinished?.();
+          },
         },
       });
+      if (!started) {
+        options?.onFinished?.();
+      }
     },
     [stopListening],
   );
 
   useEffect(() => {
+    const monitor = audioMonitorRef.current;
     return () => {
       stopListening();
       stopSpeaking();
+      monitor.stop();
     };
   }, [stopListening, stopSpeaking]);
 
@@ -418,6 +536,7 @@ export function PatientPortalPage() {
         }
 
         try {
+          latencyTrackerRef.current.markTurnSubmitted();
           const { httpStatus, data } = await careloopApi.sendConversationTurn(
             {
               ...turnPayload,
@@ -426,6 +545,8 @@ export function PatientPortalPage() {
             creds.token,
             idemKey,
           );
+          latencyTrackerRef.current.markBackendResponded();
+          setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
 
           setPendingRetry(null);
           setLastTurnResponse(data);
@@ -463,6 +584,14 @@ export function PatientPortalPage() {
             setIsLockedClinical(true);
           }
 
+          const bookedComplete = Boolean(
+            data.session_state.workflow_stage === "VERIFIED_BOOKING" &&
+              data.booking_verification_status?.verified_post_commit,
+          );
+          if (bookedComplete || data.safety_status.is_locked_clinical) {
+            setSmartConversationActive(false);
+          }
+
           appendMessage({
             role: "assistant",
             text: data.assistant_message,
@@ -471,22 +600,57 @@ export function PatientPortalPage() {
             nluStatus: data.nlu_status,
           });
 
-          // Speak emergency guidance promptly or standard receptionist reply (never on refresh recovery).
-          if (data.safety_status.emergency_guidance_shown) {
-            speakAssistantReply(
-              data.safety_status.guidance_message ?? data.assistant_message,
-            );
-          } else {
-            speakAssistantReply(data.assistant_message);
-          }
+          const canAutoResumeNextTurn =
+            smartWantedRef.current &&
+            voiceModeRef.current === "smart" &&
+            data.session_state.consent_status === "granted" &&
+            !data.safety_status.is_locked_clinical &&
+            !data.pending_confirmation &&
+            !data.recovery_pending &&
+            !bookedComplete &&
+            !(typeof document !== "undefined" && document.hidden);
 
-          try {
-            const updatedStatus = await careloopApi.getSessionStatus(creds.id, creds.token);
-            setSessionStatus(updatedStatus);
-          } catch {
-            // Non-fatal if lightweight sync fails right after turn success.
-          }
+          const spokenText = buildProactiveSpokenReply(data);
+
+          // Non-blocking status refresh avoids adding serial latency before TTS or mic resume.
+          void careloopApi
+            .getSessionStatus(creds.id, creds.token)
+            .then((updatedStatus) => setSessionStatus(updatedStatus))
+            .catch(() => {
+              // Non-fatal if lightweight sync fails right after turn success.
+            });
+
+          speakAssistantReply(spokenText, {
+            forceSpeak: data.safety_status.emergency_guidance_shown,
+            onFinished: () => {
+              if (!canAutoResumeNextTurn) return;
+              if (ttsResumeTimerRef.current !== null) {
+                window.clearTimeout(ttsResumeTimerRef.current);
+              }
+              ttsResumeTimerRef.current = window.setTimeout(() => {
+                ttsResumeTimerRef.current = null;
+                if (
+                  smartWantedRef.current &&
+                  voiceModeRef.current === "smart" &&
+                  consentGrantedRef.current &&
+                  !isLockedClinicalRef.current &&
+                  !pendingConfirmationRef.current &&
+                  !hasUnresolvedOpRef.current &&
+                  !busyRef.current &&
+                  !(typeof document !== "undefined" && document.hidden)
+                ) {
+                  smartRecoveryAttemptsRef.current = 0;
+                  startListeningRef.current?.();
+                }
+              }, 180);
+            },
+          });
         } catch (err) {
+          if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
+            setSmartConversationActive(false);
+            stopListening();
+            setMachineState("STOPPED");
+          }
           const classified = handleError(err, resolvedOpId);
           if (classified.clearPendingConfirmation) {
             setPendingConfirmation(null);
@@ -538,8 +702,309 @@ export function PatientPortalPage() {
         setBusy(false);
       }
     },
-    [appendMessage, applyRecoveredState, ensureSession, expiresAt, handleError, pendingConfirmation],
+    [
+      appendMessage,
+      applyRecoveredState,
+      ensureSession,
+      expiresAt,
+      handleError,
+      speakAssistantReply,
+      stopListening,
+    ],
   );
+
+  submitVoiceTurnRef.current = async (voiceText: string) => {
+    const trimmed = voiceText.trim();
+    if (!trimmed || busyRef.current) return;
+    if (lastSubmittedVoiceDigestRef.current === `${trimmed}:${transcript.length}`) {
+      return;
+    }
+    lastSubmittedVoiceDigestRef.current = `${trimmed}:${transcript.length}`;
+    stopListening();
+    setDraftMessage("");
+    setInputChannelForDraft("text");
+    setVoiceNotice(null);
+    await executeTurn({ message: trimmed, input_channel: "voice" });
+  };
+
+  const scheduleSmartAutoSubmit = useCallback(
+    (finalText: string) => {
+      cancelPendingAutoSubmit();
+      if (
+        voiceModeRef.current !== "smart" ||
+        !smartWantedRef.current ||
+        !consentGrantedRef.current ||
+        isLockedClinicalRef.current ||
+        pendingConfirmationRef.current ||
+        hasUnresolvedOpRef.current ||
+        busyRef.current
+      ) {
+        return;
+      }
+      const trimmed = finalText.trim();
+      if (!trimmed) return;
+      const delayMs = SILENCE_GRACE_MS[silenceGraceRef.current] ?? 1250;
+      setAutoSubmitPending(true);
+      setMachineState("FINALIZING");
+      autoSubmitTimerRef.current = window.setTimeout(() => {
+        autoSubmitTimerRef.current = null;
+        setAutoSubmitPending(false);
+        const latestDraft = draftMessageRef.current.trim();
+        if (!latestDraft || busyRef.current || !smartWantedRef.current) return;
+        void submitVoiceTurnRef.current?.(latestDraft);
+      }, delayMs);
+    },
+    [cancelPendingAutoSubmit],
+  );
+
+  const startListening = useCallback((opts?: { disablePhraseBiasing?: boolean }) => {
+    if (listening || recognitionRef.current) {
+      return;
+    }
+    if (
+      !capabilities.recognitionSupported ||
+      busyRef.current ||
+      speakingRef.current ||
+      isLockedClinicalRef.current ||
+      pendingConfirmationRef.current ||
+      hasUnresolvedOpRef.current
+    ) {
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden) {
+      setMachineState("STOPPED");
+      return;
+    }
+
+    clearVoiceTimers();
+    stopSpeaking();
+    setVoiceNotice(null);
+
+    const rec = WebSpeechRecognitionProvider.createRecognition(speechLocaleRef.current, {
+      continuous: true,
+      interimResults: true,
+      enablePhraseBiasing: opts?.disablePhraseBiasing ? false : enablePhraseBiasingRef.current,
+    });
+    if (!rec) return;
+
+    const sessionId = ++activeMicSessionIdRef.current;
+    const tracker = new VoiceTranscriptTracker(draftMessageRef.current, 1000);
+    transcriptTrackerRef.current = tracker;
+    latencyTrackerRef.current.markMicRequested();
+    setMachineState("STARTING");
+
+    const isActiveSession = (): boolean =>
+      activeMicSessionIdRef.current === sessionId && recognitionRef.current === rec;
+
+    rec.onstart = () => {
+      if (!isActiveSession()) return;
+      latencyTrackerRef.current.markMicStarted();
+      setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
+      setListening(true);
+      setPermissionDenied(false);
+      setInterimTranscript("");
+      setMachineState("LISTENING");
+      void audioMonitorRef.current
+        .start(
+          (lvl) => {
+            if (isActiveSession()) setAudioLevel(lvl);
+          },
+          () => {
+            if (isActiveSession()) setAudioMeterActive(false);
+          },
+        )
+        .then((started) => {
+          if (isActiveSession()) setAudioMeterActive(started);
+        });
+    };
+
+    rec.onspeechstart = () => {
+      if (!isActiveSession()) return;
+      latencyTrackerRef.current.markUtteranceBoundary();
+      setMachineState("HEARING_SPEECH");
+    };
+
+    rec.onresult = (ev) => {
+      if (!isActiveSession()) return;
+      const activeTracker = transcriptTrackerRef.current;
+      if (!activeTracker) return;
+      smartRecoveryAttemptsRef.current = 0;
+
+      const update = activeTracker.applyRecognitionEvent(ev);
+      if (update.interimText) {
+        cancelPendingAutoSubmit();
+        latencyTrackerRef.current.markFirstInterim();
+        setInterimTranscript(update.interimText);
+        setMachineState("HEARING_SPEECH");
+        setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
+      } else {
+        setInterimTranscript("");
+      }
+
+      if (update.hasNewFinal) {
+        latencyTrackerRef.current.markFinalResult();
+        const prepared = prepareVoiceTranscript(update.draftText);
+        if (prepared.normalizedText !== update.draftText) {
+          activeTracker.rebaseCleanDraft(prepared.normalizedText);
+        }
+        // Populate editable draft ONLY — never auto-confirm or bypass explicit confirmation tokens.
+        setDraftMessage(prepared.normalizedText);
+        setInputChannelForDraft("voice");
+        setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
+
+        if (prepared.clarificationNotice) {
+          cancelPendingAutoSubmit();
+          setVoiceNotice(prepared.clarificationNotice);
+          setMachineState("LISTENING");
+        } else if (
+          voiceModeRef.current === "smart" &&
+          smartWantedRef.current &&
+          !update.interimText
+        ) {
+          scheduleSmartAutoSubmit(prepared.normalizedText);
+        } else if (!update.interimText) {
+          setMachineState("LISTENING");
+        }
+      }
+    };
+
+    rec.onerror = (ev) => {
+      if (!isActiveSession()) return;
+      audioMonitorRef.current.stop();
+      setAudioMeterActive(false);
+      setAudioLevel(0);
+      recognitionRef.current = null;
+      transcriptTrackerRef.current = null;
+      detachAndAbortRecognition(rec);
+      setListening(false);
+      setInterimTranscript("");
+      cancelPendingAutoSubmit();
+
+      const decision = classifyRecognitionRecovery(
+        ev.error,
+        smartRecoveryAttemptsRef.current,
+        voiceModeRef.current,
+        { phraseFallbackUsed: phraseFallbackUsedRef.current },
+      );
+      if (decision.disablePhraseBiasing) {
+        enablePhraseBiasingRef.current = false;
+      }
+
+      if (decision.permissionDenied) {
+        setPermissionDenied(true);
+        setSmartConversationActive(false);
+        setVoiceNotice(decision.message);
+        setMachineState("ERROR");
+        return;
+      }
+
+      const safeForFallback =
+        !isLockedClinicalRef.current &&
+        !pendingConfirmationRef.current &&
+        !hasUnresolvedOpRef.current &&
+        !(typeof document !== "undefined" && document.hidden);
+
+      if (
+        decision.disablePhraseBiasing &&
+        decision.shouldRetry &&
+        !phraseFallbackUsedRef.current &&
+        safeForFallback &&
+        (voiceModeRef.current !== "smart" || smartWantedRef.current)
+      ) {
+        phraseFallbackUsedRef.current = true;
+        setVoiceNotice(decision.message);
+        setMachineState("STARTING");
+        recoveryTimerRef.current = window.setTimeout(() => {
+          recoveryTimerRef.current = null;
+          startListeningRef.current?.({ disablePhraseBiasing: true });
+        }, decision.delayMs);
+        return;
+      }
+
+      if (
+        decision.shouldRetry &&
+        smartWantedRef.current &&
+        consentGrantedRef.current &&
+        safeForFallback
+      ) {
+        smartRecoveryAttemptsRef.current += 1;
+        setVoiceNotice(decision.message);
+        setMachineState("STARTING");
+        recoveryTimerRef.current = window.setTimeout(() => {
+          recoveryTimerRef.current = null;
+          startListeningRef.current?.();
+        }, decision.delayMs);
+        return;
+      }
+
+      if ((ev.error ?? "").toLowerCase() === "network" || (ev.error ?? "").toLowerCase() === "audio-capture") {
+        setSmartConversationActive(false);
+        setMachineState("ERROR");
+      } else {
+        setMachineState((ev.error ?? "").toLowerCase() === "aborted" ? "STOPPED" : "ERROR");
+      }
+      setVoiceNotice(decision.message);
+    };
+
+    rec.onend = () => {
+      if (!isActiveSession()) return;
+      audioMonitorRef.current.stop();
+      setAudioMeterActive(false);
+      setAudioLevel(0);
+      recognitionRef.current = null;
+      transcriptTrackerRef.current = null;
+      setListening(false);
+      setInterimTranscript("");
+
+      if (
+        smartWantedRef.current &&
+        voiceModeRef.current === "smart" &&
+        consentGrantedRef.current &&
+        !busyRef.current &&
+        !speakingRef.current &&
+        !isLockedClinicalRef.current &&
+        !pendingConfirmationRef.current &&
+        !hasUnresolvedOpRef.current &&
+        !autoSubmitPendingRef.current &&
+        !(typeof document !== "undefined" && document.hidden) &&
+        smartRecoveryAttemptsRef.current < MAX_SMART_RECOVERY_RETRIES
+      ) {
+        smartRecoveryAttemptsRef.current += 1;
+        recoveryTimerRef.current = window.setTimeout(() => {
+          recoveryTimerRef.current = null;
+          startListeningRef.current?.();
+        }, 250);
+      } else if (!autoSubmitPendingRef.current && !busyRef.current) {
+        setMachineState("IDLE");
+      }
+    };
+
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+    } catch {
+      if (isActiveSession()) {
+        recognitionRef.current = null;
+        transcriptTrackerRef.current = null;
+        audioMonitorRef.current.stop();
+        setListening(false);
+        setSmartConversationActive(false);
+        setMachineState("ERROR");
+        setVoiceNotice(
+          "Unable to start browser voice recognition. Please type your request below.",
+        );
+      }
+    }
+  }, [
+    cancelPendingAutoSubmit,
+    capabilities.recognitionSupported,
+    clearVoiceTimers,
+    listening,
+    scheduleSmartAutoSubmit,
+    stopSpeaking,
+  ]);
+
+  startListeningRef.current = startListening;
 
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -554,69 +1019,119 @@ export function PatientPortalPage() {
   };
 
   const handleToggleListening = useCallback(() => {
-    if (listening) {
+    if (listening || recognitionRef.current) {
       stopListening();
+      setMachineState("STOPPED");
       return;
     }
-    if (!recognitionCtor || busy || speaking) {
-      return;
-    }
+    startListening();
+  }, [listening, startListening, stopListening]);
 
-    stopSpeaking();
-    setVoiceNotice(null);
-
-    const rec = new recognitionCtor();
-    rec.lang = speechLocale;
-    rec.continuous = false;
-    rec.interimResults = true;
-
-    rec.onstart = () => {
-      setListening(true);
-      setPermissionDenied(false);
-      setInterimTranscript("");
-    };
-
-    rec.onresult = (ev) => {
-      const { finalText, interimText } = extractTranscriptParts(ev);
-      setInterimTranscript(interimText);
-      if (finalText) {
-        // Populate editable draft ONLY — never auto-confirm or bypass explicit confirmation tokens.
-        setDraftMessage((prev) =>
-          (prev.trim() ? `${prev.trim()} ${finalText}` : finalText).slice(0, 1000),
+  const handleVoiceModeChange = useCallback(
+    (nextMode: VoiceMode) => {
+      if (nextMode === "smart" && !consentGrantedRef.current) {
+        setVoiceMode("smart");
+        setSmartConversationActive(false);
+        setVoiceNotice(
+          "Grant synthetic data consent first before starting hands-free Smart Conversation Mode.",
         );
-        setInputChannelForDraft("voice");
-        setInterimTranscript("");
+        return;
       }
-    };
-
-    rec.onerror = (ev) => {
-      const mapped = mapRecognitionError(ev.error);
-      if (mapped.permissionDenied) {
-        setPermissionDenied(true);
+      if (nextMode === "manual") {
+        setSmartConversationActive(false);
+        stopListening();
+        setMachineState("IDLE");
       }
-      setVoiceNotice(mapped.message);
-      setListening(false);
-      setInterimTranscript("");
-      recognitionRef.current = null;
-    };
+      setVoiceMode(nextMode);
+    },
+    [stopListening],
+  );
 
-    rec.onend = () => {
-      recognitionRef.current = null;
-      setListening(false);
-      setInterimTranscript("");
-    };
-
-    recognitionRef.current = rec;
-    try {
-      rec.start();
-    } catch {
-      recognitionRef.current = null;
-      setListening(false);
-      setVoiceNotice(
-        "Unable to start browser voice recognition. Please type your request below.",
-      );
+  const handleStartConversation = useCallback(() => {
+    if (!capabilities.recognitionSupported) {
+      setMachineState("ERROR");
+      setVoiceNotice("Speech recognition is not supported in this browser; please type below.");
+      return;
     }
-  }, [busy, listening, recognitionCtor, speaking, speechLocale, stopListening, stopSpeaking]);
+    if (!consentGrantedRef.current) {
+      setVoiceNotice(
+        "Please grant synthetic data consent first before activating Smart Conversation Mode.",
+      );
+      return;
+    }
+    if (isLockedClinicalRef.current || pendingConfirmationRef.current || hasUnresolvedOpRef.current) {
+      setVoiceNotice(
+        "Smart Conversation Mode pauses automatically during confirmation, clinical lock, or recovery.",
+      );
+      return;
+    }
+    smartRecoveryAttemptsRef.current = 0;
+    setVoiceMode("smart");
+    setSmartConversationActive(true);
+    setVoiceNotice(null);
+    startListening();
+  }, [capabilities.recognitionSupported, startListening]);
+
+  const handlePauseConversation = useCallback(() => {
+    setSmartConversationActive(false);
+    stopListening();
+    setMachineState("STOPPED");
+    setVoiceNotice("Conversation paused. Click Start Conversation or edit text below to continue.");
+  }, [stopListening]);
+
+  const handleEndConversation = useCallback(() => {
+    setSmartConversationActive(false);
+    setVoiceMode("manual");
+    stopListening();
+    stopSpeaking();
+    setMachineState("STOPPED");
+    setVoiceNotice("Voice conversation ended. You can switch to text input or restart anytime.");
+  }, [stopListening, stopSpeaking]);
+
+  const handleInterruptAndSpeak = useCallback(() => {
+    stopSpeaking();
+    cancelPendingAutoSubmit();
+    window.setTimeout(() => {
+      if (
+        !busyRef.current &&
+        !isLockedClinicalRef.current &&
+        !pendingConfirmationRef.current &&
+        !hasUnresolvedOpRef.current
+      ) {
+        startListeningRef.current?.();
+      }
+    }, 120);
+  }, [cancelPendingAutoSubmit, stopSpeaking]);
+
+  useEffect(() => {
+    if (isLockedClinical || pendingConfirmation || hasUnresolvedOpState) {
+      if (listening || recognitionRef.current || autoSubmitPending) {
+        stopListening();
+      }
+    }
+  }, [
+    autoSubmitPending,
+    hasUnresolvedOpState,
+    isLockedClinical,
+    listening,
+    pendingConfirmation,
+    stopListening,
+  ]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    const onVisChange = () => {
+      if (document.hidden && (smartWantedRef.current || recognitionRef.current || speakingRef.current)) {
+        setSmartConversationActive(false);
+        stopListening();
+        stopSpeaking();
+        setMachineState("STOPPED");
+        setVoiceNotice("Voice listening paused automatically while the browser tab was hidden.");
+      }
+    };
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => document.removeEventListener("visibilitychange", onVisChange);
+  }, [stopListening, stopSpeaking]);
 
   const handleQuickAction = async (message: string) => {
     if (busy) return;
@@ -715,9 +1230,13 @@ export function PatientPortalPage() {
       );
       return;
     }
+    setSmartConversationActive(false);
+    setVoiceMode("manual");
     stopListening();
     stopSpeaking();
     clearStoredSession();
+    setMachineState(recognitionSupported ? "IDLE" : "ERROR");
+    setPermissionDenied(false);
     setSessionId(null);
     setSessionToken(null);
     setExpiresAt(null);
@@ -741,14 +1260,16 @@ export function PatientPortalPage() {
     setTranscript([]);
   };
 
-  const hasUnresolvedOperation = hasUnresolvedBookingOperation(bookingResult, pendingRetry);
-  const voiceStatus = resolveEffectiveVoiceStatus({
+  const hasUnresolvedOperation = hasUnresolvedOpState;
+  const effectiveMachineState = resolveEffectiveVoiceMachineState({
     hasUnresolvedOperation,
+    isLockedClinical,
+    hasPendingConfirmation: Boolean(pendingConfirmation),
     processing: busy,
     speaking,
     recognitionSupported,
     permissionDenied,
-    listening,
+    machineState,
   });
 
   return (
@@ -928,20 +1449,42 @@ export function PatientPortalPage() {
             </div>
 
             <VoiceControlsBar
-              voiceStatus={voiceStatus}
+              machineState={effectiveMachineState}
+              voiceMode={voiceMode}
+              onVoiceModeChange={handleVoiceModeChange}
+              smartConversationActive={smartConversationActive}
+              consentGranted={consentGranted}
+              isLockedClinical={isLockedClinical}
+              hasPendingConfirmation={Boolean(pendingConfirmation)}
+              hasUnresolvedOperation={hasUnresolvedOperation}
               locale={speechLocale}
               onLocaleChange={setSpeechLocale}
-              recognitionSupported={recognitionSupported}
+              voiceRate={voiceRate}
+              onVoiceRateChange={setVoiceRate}
+              silenceGracePreset={silenceGracePreset}
+              onSilenceGraceChange={setSilenceGracePreset}
+              capabilities={capabilities}
               ttsSupported={ttsSupported}
               listening={listening}
               speaking={speaking}
               ttsEnabled={ttsEnabled}
               busy={busy}
-              hasUnresolvedOperation={hasUnresolvedOperation}
               hasLastAssistantReply={Boolean(lastLiveAssistantReply)}
               interimTranscript={interimTranscript}
+              autoSubmitPending={autoSubmitPending}
+              audioLevel={audioLevel}
+              audioMeterActive={audioMeterActive}
               voiceNotice={voiceNotice}
-              onToggleListening={handleToggleListening}
+              latencyMetrics={latencyMetrics}
+              onStartConversation={handleStartConversation}
+              onPauseConversation={handlePauseConversation}
+              onEndConversation={handleEndConversation}
+              onToggleManualListening={handleToggleListening}
+              onInterruptAndSpeak={handleInterruptAndSpeak}
+              onCancelAutoSubmit={() => {
+                cancelPendingAutoSubmit();
+                setMachineState(listening ? "LISTENING" : "IDLE");
+              }}
               onToggleTts={() => {
                 setTtsEnabled((prev) => {
                   const next = !prev;
@@ -952,7 +1495,7 @@ export function PatientPortalPage() {
               onStopSpeaking={stopSpeaking}
               onReplayLastReply={() => {
                 if (lastLiveAssistantReply) {
-                  speakAssistantReply(lastLiveAssistantReply, true);
+                  speakAssistantReply(lastLiveAssistantReply, { forceSpeak: true });
                 }
               }}
             />
@@ -965,6 +1508,8 @@ export function PatientPortalPage() {
                   maxLength={1000}
                   onChange={(e) => {
                     const nextVal = e.target.value;
+                    cancelPendingAutoSubmit();
+                    transcriptTrackerRef.current?.applyManualEdit(nextVal);
                     setDraftMessage(nextVal);
                     if (!nextVal.trim()) {
                       setInputChannelForDraft("text");
@@ -983,7 +1528,14 @@ export function PatientPortalPage() {
                       ? "btn-listening-active"
                       : "btn-secondary"
                   }`}
-                  disabled={!recognitionSupported || busy || speaking || hasUnresolvedOperation}
+                  disabled={
+                    !recognitionSupported ||
+                    busy ||
+                    speaking ||
+                    hasUnresolvedOperation ||
+                    isLockedClinical ||
+                    Boolean(pendingConfirmation)
+                  }
                   aria-pressed={listening}
                   aria-label={listening ? "Stop microphone" : "Use microphone"}
                   onClick={handleToggleListening}

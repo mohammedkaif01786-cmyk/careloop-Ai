@@ -1,0 +1,457 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { ConversationTurnResponse } from "../src/types/api.ts";
+import { InFlightTurnGuard } from "../src/utils/idempotency.ts";
+import {
+  applyContextualPhraseHints,
+  buildCareLoopJsgfGrammar,
+  classifyRecognitionRecovery,
+  detachAndAbortRecognition,
+  formatVoiceMachineStateLabel,
+  MAX_SMART_RECOVERY_RETRIES,
+  probeSpeechCapabilities,
+  resolveEffectiveVoiceMachineState,
+  SILENCE_GRACE_MS,
+  speakSanitizedResponse,
+  VoiceLatencyTracker,
+  VoiceTranscriptTracker,
+  WebSpeechRecognitionProvider,
+  type SpeechGrammarListLike,
+  type SpeechRecognitionInstanceLike,
+  type SpeechSynthesisUtteranceLike,
+} from "../src/utils/voiceController.ts";
+import {
+  buildProactiveSpokenReply,
+  normalizeAdministrativeTerminology,
+  normalizeSpokenDates,
+  normalizeSpokenPhoneExpressions,
+  prepareVoiceTranscript,
+} from "../src/utils/voiceSpeechNormalizer.ts";
+
+function makeBaseTurnResponse(
+  overrides: Partial<ConversationTurnResponse> = {},
+): ConversationTurnResponse {
+  return {
+    assistant_message: "Default backend response.",
+    session_state: {
+      fsm_state: "REGISTERING",
+      workflow_stage: "REGISTRATION",
+      consent_status: "granted",
+      patient_id: null,
+      last_checkpoint_seq: 1,
+    },
+    collected_fields: {},
+    missing_fields: ["full_name", "dob", "phone"],
+    available_slots: [],
+    pending_confirmation: null,
+    permitted_next_action: "provide_registration_details",
+    safety_status: {
+      classification: "administrative_request",
+      is_locked_clinical: false,
+      emergency_guidance_shown: false,
+      emergency_guidance_code: null,
+      guidance_message: null,
+    },
+    handoff_status: null,
+    booking_verification_status: null,
+    recovery_pending: false,
+    nlu_status: "not_invoked_local_registration",
+    ...overrides,
+  };
+}
+
+test("VoiceLatencyTracker records real elapsed timings and leaves unobserved steps null", () => {
+  let fakeClock = 1000;
+  const tracker = new VoiceLatencyTracker(() => fakeClock, "Web SpeechRecognition");
+
+  assert.deepEqual(tracker.getSnapshot(), {
+    micStartupMs: null,
+    firstInterimMs: null,
+    finalResultMs: null,
+    backendResponseMs: null,
+    ttsDelayMs: null,
+    providerLabel: "Web SpeechRecognition",
+  });
+
+  tracker.markMicRequested();
+  fakeClock += 65;
+  tracker.markMicStarted();
+  fakeClock += 140;
+  tracker.markFirstInterim();
+  fakeClock += 310;
+  tracker.markFinalResult();
+  tracker.markTurnSubmitted();
+  fakeClock += 92;
+  tracker.markBackendResponded();
+  fakeClock += 18;
+  tracker.markTtsStarted();
+
+  assert.deepEqual(tracker.getSnapshot(), {
+    micStartupMs: 65,
+    firstInterimMs: 140,
+    finalResultMs: 310,
+    backendResponseMs: 92,
+    ttsDelayMs: 18,
+    providerLabel: "Web SpeechRecognition",
+  });
+});
+
+test("Voice conversation state machine enforces recovery, safety lock, confirmation, and error precedence", () => {
+  assert.equal(
+    resolveEffectiveVoiceMachineState({
+      hasUnresolvedOperation: true,
+      isLockedClinical: true,
+      hasPendingConfirmation: true,
+      processing: true,
+      speaking: true,
+      recognitionSupported: true,
+      permissionDenied: false,
+      machineState: "LISTENING",
+    }),
+    "RECOVERY_PENDING",
+  );
+
+  assert.equal(
+    resolveEffectiveVoiceMachineState({
+      hasUnresolvedOperation: false,
+      isLockedClinical: true,
+      hasPendingConfirmation: false,
+      processing: false,
+      speaking: false,
+      recognitionSupported: true,
+      permissionDenied: false,
+      machineState: "LISTENING",
+    }),
+    "WAITING_FOR_CONFIRMATION",
+  );
+
+  assert.equal(
+    resolveEffectiveVoiceMachineState({
+      hasUnresolvedOperation: false,
+      isLockedClinical: false,
+      hasPendingConfirmation: true,
+      processing: false,
+      speaking: false,
+      recognitionSupported: true,
+      permissionDenied: false,
+      machineState: "HEARING_SPEECH",
+    }),
+    "WAITING_FOR_CONFIRMATION",
+  );
+
+  assert.equal(
+    resolveEffectiveVoiceMachineState({
+      hasUnresolvedOperation: false,
+      isLockedClinical: false,
+      hasPendingConfirmation: false,
+      processing: false,
+      speaking: false,
+      recognitionSupported: false,
+      permissionDenied: false,
+      machineState: "IDLE",
+    }),
+    "ERROR",
+  );
+
+  assert.equal(formatVoiceMachineStateLabel("WAITING_FOR_CONFIRMATION"), "Waiting for Click Confirmation");
+  assert.equal(formatVoiceMachineStateLabel("STOPPED"), "Paused / Stopped");
+});
+
+test("Indian English spoken dates and phone numbers normalize safely without guessing or altering symptoms", () => {
+  const dob1 = normalizeSpokenDates("My date of birth is fifteenth June two thousand two");
+  assert.equal(dob1.text, "My date of birth is 15 June 2002");
+  assert.equal(dob1.invalidDateDetected, false);
+
+  const dob2 = normalizeSpokenDates("Born first of August nineteen ninety five phone 9900007722");
+  assert.equal(dob2.text, "Born 01 August 1995 phone 9900007722");
+
+  // Multi-field sentence does not let year pattern swallow subsequent words
+  const combined = prepareVoiceTranscript(
+    "My name is Arjun Demo DOB fifteenth June two thousand two phone nine nine zero zero zero zero double seven two two",
+  );
+  assert.equal(
+    combined.normalizedText,
+    "My name is Arjun Demo DOB 15 June 2002 phone 9900007722",
+  );
+  assert.equal(combined.safeForAutoSubmit, true);
+  assert.equal(combined.clarificationNotice, null);
+
+  // Invalid calendar date must NOT be guessed and blocks auto-submit
+  const invalidDob = prepareVoiceTranscript("My DOB is thirty first February two thousand two");
+  assert.equal(invalidDob.safeForAutoSubmit, false);
+  assert.match(invalidDob.clarificationNotice ?? "", /valid calendar date/i);
+
+  // Incomplete spoken phone number flags clarification and blocks auto-submit
+  const shortPhone = prepareVoiceTranscript("My phone number is nine eight seven six five");
+  assert.equal(shortPhone.safeForAutoSubmit, false);
+  assert.match(shortPhone.clarificationNotice ?? "", /10 digits/i);
+
+  // Clinical emergency phrasing must NEVER be rewritten into Cardiology
+  assert.equal(
+    normalizeAdministrativeTerminology("I have severe chest pain and shortness of breath"),
+    "I have severe chest pain and shortness of breath",
+  );
+  assert.equal(
+    normalizeAdministrativeTerminology("Please book cardiologist tomorrow"),
+    "Please book Cardiology tomorrow",
+  );
+  const untouched = normalizeSpokenPhoneExpressions("Book two appointments for me");
+  assert.equal(untouched.text, "Book two appointments for me");
+});
+
+test("Continuous VoiceTranscriptTracker deduplicates repeated callbacks, preserves intentional repeats, and allows manual edits", () => {
+  const tracker = new VoiceTranscriptTracker("");
+
+  const interim = tracker.applyRecognitionEvent({
+    resultIndex: 0,
+    results: [{ isFinal: false, length: 1, 0: { transcript: "My name is" } }],
+  });
+  assert.equal(interim.draftText, "");
+  assert.equal(interim.interimText, "My name is");
+
+  const final1 = tracker.applyRecognitionEvent({
+    resultIndex: 0,
+    results: [{ isFinal: true, length: 1, 0: { transcript: "My name is Arjun Demo" } }],
+  });
+  assert.equal(final1.draftText, "My name is Arjun Demo");
+
+  // Duplicate re-emission of slot 0
+  const dup = tracker.applyRecognitionEvent({
+    resultIndex: 0,
+    results: [{ isFinal: true, length: 1, 0: { transcript: "My name is Arjun Demo" } }],
+  });
+  assert.equal(dup.draftText, "My name is Arjun Demo");
+  assert.equal(dup.hasNewFinal, false);
+
+  // Intentional repeated words preserved + multiple sentences across slots
+  const multi = tracker.applyRecognitionEvent({
+    resultIndex: 1,
+    results: [
+      { isFinal: true, length: 1, 0: { transcript: "My name is Arjun Demo" } },
+      { isFinal: true, length: 1, 0: { transcript: "urgent urgent visit" } },
+    ],
+  });
+  assert.equal(multi.draftText, "My name is Arjun Demo urgent urgent visit");
+
+  // Manual correction replaces prior text cleanly without resurrection on later events
+  tracker.applyManualEdit("My name is Rohan Demo");
+  const nextUtterance = tracker.applyRecognitionEvent({
+    resultIndex: 2,
+    results: [
+      { isFinal: true, length: 1, 0: { transcript: "My name is Arjun Demo" } },
+      { isFinal: true, length: 1, 0: { transcript: "urgent urgent visit" } },
+      { isFinal: true, length: 1, 0: { transcript: "Cardiology tomorrow" } },
+    ],
+  });
+  assert.equal(nextUtterance.draftText, "My name is Rohan Demo Cardiology tomorrow");
+});
+
+test("Bounded error recovery avoids infinite loops and honors permission / network / silence policies", () => {
+  assert.equal(SILENCE_GRACE_MS.fast < SILENCE_GRACE_MS.balanced, true);
+  assert.equal(SILENCE_GRACE_MS.balanced < SILENCE_GRACE_MS.patient, true);
+
+  const denied = classifyRecognitionRecovery("not-allowed", 0, "smart");
+  assert.equal(denied.shouldRetry, false);
+  assert.equal(denied.permissionDenied, true);
+
+  const retry0 = classifyRecognitionRecovery("no-speech", 0, "smart");
+  const retry1 = classifyRecognitionRecovery("no-speech", 1, "smart");
+  const retryExhausted = classifyRecognitionRecovery("network", MAX_SMART_RECOVERY_RETRIES, "smart");
+  assert.equal(retry0.shouldRetry, true);
+  assert.equal(retry1.shouldRetry, true);
+  assert.equal(retryExhausted.shouldRetry, false);
+
+  // Manual mode never auto-restarts on no-speech or network errors
+  assert.equal(classifyRecognitionRecovery("no-speech", 0, "manual").shouldRetry, false);
+  assert.equal(classifyRecognitionRecovery("network", 0, "manual").shouldRetry, false);
+
+  // phrases-not-supported triggers exactly one safe fallback without infinite loop
+  const phraseFirst = classifyRecognitionRecovery("phrases-not-supported", 0, "smart", {
+    phraseFallbackUsed: false,
+  });
+  assert.equal(phraseFirst.shouldRetry, true);
+  assert.equal(phraseFirst.disablePhraseBiasing, true);
+
+  const phraseSecond = classifyRecognitionRecovery("phrases-not-supported", 0, "smart", {
+    phraseFallbackUsed: true,
+  });
+  assert.equal(phraseSecond.shouldRetry, false);
+  assert.equal(phraseSecond.disablePhraseBiasing, true);
+
+  // Manual mode also gets 1-time compatibility fallback when phraseFallbackUsed is false
+  const manualPhraseFallback = classifyRecognitionRecovery("phrases-not-supported", 0, "manual", {
+    phraseFallbackUsed: false,
+  });
+  assert.equal(manualPhraseFallback.shouldRetry, true);
+});
+
+test("Standard recognition disables phrases & SpeechGrammarList by default even when browser exposes phrase API", () => {
+  let grammarTouched = false;
+  let recCreated: SpeechRecognitionInstanceLike | null = null;
+
+  class FakeGrammarList implements SpeechGrammarListLike {
+    addFromString() {
+      grammarTouched = true;
+    }
+  }
+  class FakePhrase {
+    phrase: string;
+    boost: number;
+    constructor(phrase: string, boost = 1) {
+      this.phrase = phrase;
+      this.boost = boost;
+    }
+  }
+  class FakeRec implements SpeechRecognitionInstanceLike {
+    lang = "";
+    continuous = false;
+    interimResults = false;
+    maxAlternatives = 1;
+    grammars?: SpeechGrammarListLike;
+    phrases?: unknown;
+    onstart = null;
+    onend = null;
+    onresult = null;
+    onerror = null;
+    start() {}
+    stop() {}
+    abort() {}
+  }
+
+  const fakeEnv = {
+    SpeechRecognition: FakeRec,
+    SpeechGrammarList: FakeGrammarList,
+    SpeechRecognitionPhrase: FakePhrase,
+    speechSynthesis: {
+      cancel() {},
+      speak() {},
+      getVoices() {
+        return [{ name: "Microsoft Neerja Natural", lang: "en-IN", default: true }];
+      },
+    },
+    SpeechSynthesisUtterance: class implements SpeechSynthesisUtteranceLike {
+      text = "";
+      lang = "";
+      voice = null;
+      rate = 1;
+      pitch = 1;
+      onstart = null;
+      onend = null;
+      onerror = null;
+    },
+  };
+
+  const caps = probeSpeechCapabilities(fakeEnv);
+  assert.equal(caps.recognitionSupported, true);
+  assert.equal(caps.continuousSupported, true);
+  assert.equal(caps.grammarHintsSupported, false);
+  assert.equal(caps.phraseBiasingSupported, true);
+  assert.equal(caps.availableEnglishVoices, 1);
+
+  // Default creation must NOT configure rec.phrases or legacy SpeechGrammarList
+  recCreated = WebSpeechRecognitionProvider.createRecognition("en-IN", { env: fakeEnv });
+  assert.ok(recCreated);
+  assert.equal(recCreated.continuous, true);
+  assert.equal(recCreated.interimResults, true);
+  assert.equal(recCreated.lang, "en-IN");
+  assert.equal(grammarTouched, false);
+  assert.equal(recCreated.phrases, undefined);
+  assert.equal(buildCareLoopJsgfGrammar().includes("Primary Care"), true);
+
+  const hintsCheck = applyContextualPhraseHints(recCreated, fakeEnv);
+  assert.deepEqual(hintsCheck, { grammarApplied: false, phrasesApplied: false });
+
+  // Interruption / feedback guard + duplicate submission guard
+  let cancelledSpeech = 0;
+  let stoppedMic = 0;
+  const spoken = speakSanitizedResponse("How can I help?", "en-IN", {
+    env: {
+      speechSynthesis: {
+        cancel() {
+          cancelledSpeech += 1;
+        },
+        speak(u) {
+          assert.equal(u.rate, 1.15);
+        },
+        getVoices() {
+          return [{ name: "English India", lang: "en-IN" }];
+        },
+      },
+      SpeechSynthesisUtterance: fakeEnv.SpeechSynthesisUtterance,
+    },
+    rate: 1.15,
+    stopMicBeforeSpeak: () => {
+      stoppedMic += 1;
+      detachAndAbortRecognition(recCreated);
+    },
+  });
+  assert.equal(spoken, true);
+  assert.equal(stoppedMic, 1);
+  assert.equal(cancelledSpeech, 1);
+
+  const guard = new InFlightTurnGuard();
+  assert.equal(guard.tryAcquire(), true);
+  assert.equal(guard.tryAcquire(), false);
+  guard.release();
+});
+
+test("Proactive receptionist prompts stay grounded in backend state and prioritize 112 emergencies", () => {
+  const emergencyResp = makeBaseTurnResponse({
+    assistant_message: "Ignored fallback",
+    session_state: {
+      fsm_state: "ESCALATED",
+      workflow_stage: "ESCALATED",
+      consent_status: "granted",
+      patient_id: null,
+      last_checkpoint_seq: 2,
+    },
+    safety_status: {
+      classification: "possible_emergency",
+      is_locked_clinical: true,
+      emergency_guidance_shown: true,
+      emergency_guidance_code: "112",
+      guidance_message: "Please call India 112 immediately for emergency care.",
+    },
+  });
+  assert.equal(
+    buildProactiveSpokenReply(emergencyResp),
+    "Please call India 112 immediately for emergency care.",
+  );
+
+  const askDobResp = makeBaseTurnResponse({
+    missing_fields: ["dob"],
+  });
+  assert.equal(buildProactiveSpokenReply(askDobResp), "Thank you. What is your date of birth?");
+
+  const slotResp = makeBaseTurnResponse({
+    session_state: {
+      fsm_state: "SLOT_SELECTION",
+      workflow_stage: "SLOT_SELECTION",
+      consent_status: "granted",
+      patient_id: "pat-1",
+      last_checkpoint_seq: 5,
+    },
+    available_slots: [
+      {
+        schedule_slot_id: "slot-1",
+        provider_id: "prov-1",
+        provider_name: "Dr. Elena Rostova",
+        specialty: "Cardiology",
+        start_time_ist: "2026-12-09T10:00:00+05:30",
+        end_time_ist: "2026-12-09T10:30:00+05:30",
+      },
+    ],
+  });
+  assert.match(buildProactiveSpokenReply(slotResp), /1 available Cardiology appointments.*Dr\. Elena Rostova/i);
+
+  const confirmResp = makeBaseTurnResponse({
+    session_state: {
+      fsm_state: "CONFIRMING_BOOKING",
+      workflow_stage: "BOOKING_CONFIRMATION",
+      consent_status: "granted",
+      patient_id: "pat-1",
+      last_checkpoint_seq: 6,
+    },
+  });
+  assert.match(buildProactiveSpokenReply(confirmResp), /click Confirm/i);
+});
