@@ -57,6 +57,22 @@ Response Body (`ConversationTurnResponse`):
 
 ---
 
+## Day 2 Voice Assistant 2.0, Numerical Normalization & Multilingual Architecture
+
+- **Voice Assistant 2.0 (`voiceController.ts`, `VoiceControlsBar.tsx`, `PatientPortalPage.tsx`)**:
+  - 11-state deterministic voice machine (`IDLE`, `STARTING`, `LISTENING`, `HEARING_SPEECH`, `FINALIZING`, `PROCESSING`, `SPEAKING`, `WAITING_FOR_CONFIRMATION`, `RECOVERY_PENDING`, `ERROR`, `STOPPED`).
+  - `WebSpeechRecognitionProvider` runs `continuous = true` and `interimResults = true` with contextual phrase biasing disabled by default (`phrases-not-supported` single-attempt fallback) and `VoiceTranscriptTracker` slot-indexed deduplication.
+  - Real `performance.now()` latency diagnostics (`VoiceLatencyTracker`) and Web Audio RMS microphone level meter (`MicAudioLevelMonitor`).
+- **Context-Aware Numerical & Indian Date Normalization (`voiceSpeechNormalizer.ts`, `demographic_parser.py`)**:
+  - Uses backend `workflow_stage` and `missing_fields` (`resolveExpectedField`) so bare spoken phone sequences (`"Nine nine zero zero zero zero seven seven two two"`), `double`/`triple` digit phrases, mixed words/digits, and Unicode native digits normalize to digits without requiring `"My phone number is"`.
+  - All patient-facing dates render in `DD-MM-YYYY` (`15-06-2002`) while preserving ISO `YYYY-MM-DD` internally for FastAPI/Pydantic/PostgreSQL.
+- **Centralized Multilingual Layer (`i18n.ts`, `localization.py`, `clinical_safety.py`)**:
+  - Shares one backend orchestrator, Verified Action Engine, and PostgreSQL schema across `en-IN` (default), `hi-IN`, `kn-IN`, `ur-IN` (RTL), and `en-US` (fallback).
+  - Clinical safety runs on the **original utterance** before normalization, including Hindi/Kannada/Urdu emergency, clinical advice, and SOV post-clause negation rules.
+  - Native TTS availability is checked at runtime (`pickPreferredVoiceForLanguage`); missing native voices trigger an explicit localized text notice rather than silently speaking non-English text with an English voice.
+
+---
+
 ## Day 2 Phase 4 Privacy, Safety & Recovery Behavior
 
 - **Local Demographic Processing (`demographic_parser.py`) & Privacy Hardening**:

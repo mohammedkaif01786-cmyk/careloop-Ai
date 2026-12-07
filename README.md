@@ -30,6 +30,12 @@ CareLoop AI is a deterministic-first, voice-capable hospital receptionist MVP bu
 
 ---
 
+- **Voice Assistant 2.0 & Multilingual Support (Day 2 Final)**:
+  - **Modes**: Manual Voice Mode (dictate, edit, send) and Smart Conversation Mode (consent-gated continuous turn-taking with cancellable pause grace, automatic pause on confirmation/clinical lock/HTTP 202 recovery/tab hide, and **Interrupt & Speak** half-duplex TTS interruption).
+  - **Context-Aware Numerical & Indian Date Normalization**: Bare spoken digit runs (`"Nine nine zero zero zero zero seven seven two two"` -> `9900007722`), `double`/`triple` digit phrases, mixed words/digits, Unicode native digits, and spoken dates (`"Fifteenth June two thousand two"` -> `15-06-2002`) formatted cleanly as `DD-MM-YYYY` in patient-facing UI while keeping ISO `YYYY-MM-DD` internally.
+  - **Multilingual Workflow**: Centralized language layer (`en-IN` default, `hi-IN`, `kn-IN`, `ur-IN` RTL, `en-US` fallback) with native-language deterministic templates, Unicode name/date/digit preservation, multilingual clinical safety pre-screening (`112`), and runtime native TTS voice detection (never silently speaking Hindi/Kannada/Urdu in an English voice).
+  - **Compatibility & Diagnostics**: `phrases-not-supported` safely disabled by default with one-time standard fallback, `VoiceTranscriptTracker` duplicate prevention, live Web Audio RMS microphone indicator, and `performance.now()` latency diagnostics.
+
 ## Clinical Safety Limitations
 
 CareLoop AI is a **demonstration administrative receptionist** using synthetic data only—**not** a diagnostic or clinical triage tool. Deterministic pre-screening cannot detect every emergency, and queue labels do not imply live hospital monitoring. **Hospital-approved clinical validation is mandatory before any real-world deployment.**
