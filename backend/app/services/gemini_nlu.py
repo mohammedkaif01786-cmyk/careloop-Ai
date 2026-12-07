@@ -9,6 +9,8 @@ Architectural boundary:
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
 from google import genai
@@ -28,6 +30,135 @@ STABLE_FLASH_FALLBACKS: List[str] = [
 ]
 
 DEFAULT_TIMEOUT_MS = 20000
+
+_SECRET_PATTERNS: List[tuple[str, re.Pattern[str]]] = [
+    ("db_url", re.compile(r"postgres(?:ql)?://[^\s]+", re.IGNORECASE)),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{10,}\b")),
+    ("api_secret_key", re.compile(r"\bsk-[0-9A-Za-z\-_]{10,}\b")),
+    ("bearer_token", re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)),
+    ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b")),
+    (
+        "credential_assignment",
+        re.compile(
+            r"\b(?:session_token|x-session-token|confirmation_token|api_key|gemini_api_key|database_url|password|secret)\s*[:=]\s*\S+",
+            re.IGNORECASE,
+        ),
+    ),
+    ("opaque_token", re.compile(r"\b(?=[A-Za-z0-9_-]{24,}\b)(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9_-]{24,}\b")),
+]
+
+_PII_PATTERNS: List[tuple[str, str, re.Pattern[str]]] = [
+    ("email", "[REDACTED_EMAIL]", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    ("phone", "[REDACTED_PHONE]", re.compile(r"(?<!\w)(?:\+?\d[\d\s\-()]{7,18}\d)\b")),
+    (
+        "date_or_dob",
+        "[REDACTED_DATE]",
+        re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b"),
+    ),
+    (
+        "patient_name",
+        "[REDACTED_NAME]",
+        re.compile(
+            r"\b(?:my\s+(?:full\s+)?name\s+is|full\s+name\s*[:=]\s*|patient\s+name\s*[:=]\s*|"
+            r"i\s+am|call\s+me)\s+[A-Za-z][A-Za-z\s\-'.]{1,60}?"
+            r"(?=\s*(?:,|;|\.|dob\b|date\s+of\s+birth\b|born\b|phone\b|email\b|and\b|for\b|to\b|want\b|would\b|need\b|$))",
+            re.IGNORECASE,
+        ),
+    ),
+    ("patient_identifier", "[REDACTED_ID]", re.compile(r"\b(?:MRN|SYN)\s*[-:#]?\s*[A-Za-z0-9]{4,}\b", re.IGNORECASE)),
+]
+
+_FILLER_WORDS = {
+    "dob",
+    "date",
+    "of",
+    "birth",
+    "born",
+    "on",
+    "phone",
+    "number",
+    "email",
+    "name",
+    "full",
+    "my",
+    "is",
+    "and",
+    "for",
+    "the",
+    "a",
+    "an",
+}
+
+
+@dataclass
+class SanitizationReport:
+    """Result of deterministic pre-Gemini privacy & credential sanitization."""
+
+    sanitized_text: str
+    redacted_categories: List[str] = field(default_factory=list)
+    secret_detected: bool = False
+    should_invoke_gemini: bool = True
+    blocked_reason: Optional[str] = None
+
+
+def sanitize_administrative_text_for_gemini(user_text: str) -> SanitizationReport:
+    """Best-effort defense-in-depth sanitizer removing secrets and demographic PII before Gemini calls.
+
+    Note: Regex/heuristic filtering reduces accidental transmission of structured tokens and obvious
+    demographics, but is not claimed to provide complete privacy guarantees on arbitrary free text.
+    Routine demographic intake must stay local without invoking Gemini.
+    """
+    working = " ".join((user_text or "")[:1000].strip().split())
+    if not working:
+        return SanitizationReport(
+            sanitized_text="",
+            should_invoke_gemini=False,
+            blocked_reason="empty_input",
+        )
+
+    categories: List[str] = []
+    secret_detected = False
+
+    for label, pattern in _SECRET_PATTERNS:
+        if pattern.search(working):
+            secret_detected = True
+            categories.append(label)
+            working = pattern.sub("[REDACTED_SECRET]", working)
+
+    for label, replacement, pattern in _PII_PATTERNS:
+        if pattern.search(working):
+            categories.append(label)
+            working = pattern.sub(replacement, working)
+
+    # Check if any non-placeholder administrative content actually remains.
+    without_tags = re.sub(r"\[REDACTED_[A-Z_]+\]", " ", working)
+    alpha_words = [w.lower() for w in re.findall(r"[A-Za-z]{2,}", without_tags)]
+    substantive_words = [w for w in alpha_words if w not in _FILLER_WORDS]
+
+    if secret_detected:
+        return SanitizationReport(
+            sanitized_text=working,
+            redacted_categories=categories,
+            secret_detected=True,
+            should_invoke_gemini=False,
+            blocked_reason="sensitive_secret_detected",
+        )
+
+    if len(substantive_words) < 2:
+        return SanitizationReport(
+            sanitized_text=working,
+            redacted_categories=categories,
+            secret_detected=False,
+            should_invoke_gemini=False,
+            blocked_reason="no_administrative_content_after_redaction",
+        )
+
+    return SanitizationReport(
+        sanitized_text=working,
+        redacted_categories=categories,
+        secret_detected=False,
+        should_invoke_gemini=True,
+    )
 
 NLU_SYSTEM_INSTRUCTION = (
     "You are an untrusted administrative slot-extraction helper for CareLoop AI, a demonstration "
@@ -148,6 +279,24 @@ def extract_administrative_intent(
             fallback_message="Please enter or speak your administrative request.",
         )
 
+    sanitized = sanitize_administrative_text_for_gemini(bounded_text)
+    if sanitized.secret_detected:
+        return GeminiNLUResponse(
+            ok=False,
+            status="privacy_blocked",
+            model_used=chosen_model,
+            error_detail="Blocked Gemini invocation containing secret/token-like content.",
+            fallback_message="Sensitive token or credential-like text was withheld from the external language assistant.",
+        )
+    if not sanitized.should_invoke_gemini:
+        return GeminiNLUResponse(
+            ok=False,
+            status="privacy_blocked",
+            model_used=chosen_model,
+            error_detail="No non-demographic administrative text remaining after local sanitization.",
+            fallback_message="Handled locally without sending personal details to the language assistant.",
+        )
+
     active_client = client or genai.Client(
         api_key=settings.gemini_api_key.strip(),
         http_options=genai_types.HttpOptions(
@@ -156,7 +305,7 @@ def extract_administrative_intent(
         ),
     )
 
-    prompt = f"Current workflow state: {fsm_state}\nPatient administrative message: {bounded_text}"
+    prompt = f"Current workflow state: {fsm_state}\nPatient administrative message: {sanitized.sanitized_text}"
 
     try:
         response = _invoke_model_once(active_client, chosen_model, prompt, timeout_ms)

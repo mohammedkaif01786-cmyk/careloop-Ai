@@ -9,15 +9,24 @@ import type {
   WorkflowStage,
 } from "../types/api";
 
+export interface TurnDispatchOptions {
+  operationId?: string;
+}
+
 interface StageActionPanelProps {
   sessionId: string | null;
   lastResponse: ConversationTurnResponse | null;
   pendingConfirmation: PendingConfirmationPayload | null;
+  pendingActionOpId?: string | null;
   bookingResult: BookingOperationResponse | null;
   availableSlots: AvailableSlotItem[];
   handoffResult: HandoffTicketResult | null;
+  stageError?: string | null;
   busy: boolean;
-  onSendTurn: (payload: Omit<ConversationTurnRequest, "session_id">, userDisplayText?: string) => Promise<void>;
+  onSendTurn: (
+    payload: Omit<ConversationTurnRequest, "session_id">,
+    options?: TurnDispatchOptions,
+  ) => Promise<void>;
   onCheckOperation: (operationId: string) => Promise<void>;
 }
 
@@ -29,13 +38,53 @@ function formatSummaryLabel(key: string): string {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+function formatIstDateAndTime(isoString?: string | null): { date: string; time: string } {
+  if (!isoString) return { date: "—", time: "—" };
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) {
+    return { date: isoString, time: "IST" };
+  }
+  const date = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(parsed);
+  const time = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(parsed);
+  return { date, time: `${time.toUpperCase()} IST` };
+}
+
+function formatIstTimeOnly(isoString?: string | null): string {
+  if (!isoString) return "";
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return (
+    new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    })
+      .format(parsed)
+      .toUpperCase() + " IST"
+  );
+}
+
 export function StageActionPanel({
   sessionId,
   lastResponse,
   pendingConfirmation,
+  pendingActionOpId,
   bookingResult,
   availableSlots,
   handoffResult,
+  stageError,
   busy,
   onSendTurn,
   onCheckOperation,
@@ -64,15 +113,16 @@ export function StageActionPanel({
 
   const handleSubmitRegistrationFields = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parts: string[] = [];
-    if (fullName.trim()) parts.push(`My full name is ${fullName.trim()}`);
-    if (dob.trim()) parts.push(`DOB ${dob.trim()}`);
-    if (phone.trim()) parts.push(`phone ${phone.trim()}`);
-    if (email.trim()) parts.push(`email ${email.trim()}`);
-    if (parts.length === 0) return;
+    if (!fullName.trim() && !dob.trim() && !phone.trim() && !email.trim()) return;
     await onSendTurn({
-      message: parts.join(", "),
+      message: "Submitted structured synthetic registration details",
       input_channel: "text",
+      registration_data: {
+        full_name: fullName.trim() || null,
+        dob: dob.trim() || null,
+        phone: phone.trim() || null,
+        email: email.trim() || null,
+      },
     });
   };
 
@@ -90,6 +140,12 @@ export function StageActionPanel({
             CareLoop AI requires your explicit consent before storing synthetic patient details or
             searching appointment slots.
           </p>
+          {lastResponse.session_state.consent_status === "declined" && (
+            <div className="consent-declined-note" role="status">
+              Consent declined: patient registration and appointment booking are blocked until
+              consent is granted.
+            </div>
+          )}
           <div className="button-row">
             <button
               type="button"
@@ -179,60 +235,219 @@ export function StageActionPanel({
 
       {/* Explicit Confirmation Card (Registration or Booking) */}
       {(stage === "REGISTRATION_CONFIRMATION" || stage === "BOOKING_CONFIRMATION") &&
-        pendingConfirmation && (
-          <div className="stage-box confirmation-box">
-            <div className="confirm-title">
-              Explicit Confirmation Required ({pendingConfirmation.action_type.replace(/_/g, " ")})
-            </div>
-            <p className="muted-copy">
-              {pendingConfirmation.confirmation_prompt ?? lastResponse.assistant_message}
-            </p>
-            <dl className="summary-grid">
-              {Object.entries(pendingConfirmation.summary).map(([key, value]) => (
-                <div key={key} className="summary-row">
-                  <dt>{formatSummaryLabel(key)}</dt>
-                  <dd>{String(value ?? "—")}</dd>
+        pendingConfirmation && (() => {
+          const summary = pendingConfirmation.summary ?? {};
+          const isBooking = pendingConfirmation.action_type === "book_appointment";
+          const authorizedPatientName =
+            (typeof collected.full_name === "string" && collected.full_name) ||
+            (typeof summary.full_name === "string" && summary.full_name) ||
+            null;
+          const startIst = formatIstDateAndTime(
+            typeof summary.slot_start_ist === "string" ? summary.slot_start_ist : null,
+          );
+          const endIstTime = formatIstTimeOnly(
+            typeof summary.slot_end_ist === "string" ? summary.slot_end_ist : null,
+          );
+
+          return (
+            <div className="stage-box confirmation-box">
+              <div className="confirm-title">
+                {isBooking
+                  ? "Confirm Appointment Booking"
+                  : "Confirm Synthetic Patient Registration"}
+              </div>
+              <p className="muted-copy">
+                {pendingConfirmation.confirmation_prompt ?? lastResponse.assistant_message}
+              </p>
+
+              {stageError && (
+                <div className="inline-stage-error" role="alert">
+                  {stageError}
                 </div>
-              ))}
-            </dl>
-            <div className="button-row">
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy || !pendingConfirmation.confirmation_token}
-                onClick={() =>
-                  onSendTurn({
-                    message: "Confirm",
-                    input_channel: "text",
-                    confirmation_token: pendingConfirmation.confirmation_token ?? undefined,
-                    confirm_decision: "confirm",
-                  })
-                }
-              >
-                {pendingConfirmation.action_type === "register_patient"
-                  ? "Confirm Synthetic Registration"
-                  : "Confirm Appointment"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger-outline"
-                disabled={busy || !pendingConfirmation.confirmation_token}
-                onClick={() =>
-                  onSendTurn({
-                    message: "Reject",
-                    input_channel: "text",
-                    confirmation_token: pendingConfirmation.confirmation_token ?? undefined,
-                    confirm_decision: "reject",
-                  })
-                }
-              >
-                Reject & Edit
-              </button>
+              )}
+
+              {isBooking ? (
+                <dl className="summary-grid">
+                  {authorizedPatientName && (
+                    <div className="summary-row">
+                      <dt>Patient</dt>
+                      <dd>{authorizedPatientName}</dd>
+                    </div>
+                  )}
+                  <div className="summary-row">
+                    <dt>Doctor</dt>
+                    <dd>{String(summary.provider_name ?? "—")}</dd>
+                  </div>
+                  <div className="summary-row">
+                    <dt>Department</dt>
+                    <dd>{String(summary.specialty ?? "—")}</dd>
+                  </div>
+                  <div className="summary-row">
+                    <dt>Clinic</dt>
+                    <dd>{String(summary.clinic_name ?? "—")}</dd>
+                  </div>
+                  <div className="summary-row">
+                    <dt>Date &amp; Time (IST)</dt>
+                    <dd>
+                      {startIst.date} · {startIst.time}
+                      {endIstTime ? ` – ${endIstTime}` : ""}
+                    </dd>
+                  </div>
+                  <div className="summary-row">
+                    <dt>Visit Reason</dt>
+                    <dd>{String(summary.reason ?? "—")}</dd>
+                  </div>
+                </dl>
+              ) : (
+                <dl className="summary-grid">
+                  <div className="summary-row">
+                    <dt>Patient Name</dt>
+                    <dd>{String(summary.full_name ?? "—")}</dd>
+                  </div>
+                  <div className="summary-row">
+                    <dt>Date of Birth</dt>
+                    <dd>{String(summary.dob ?? "—")}</dd>
+                  </div>
+                  <div className="summary-row">
+                    <dt>Synthetic Phone</dt>
+                    <dd>{String(summary.phone_e164 ?? "—")}</dd>
+                  </div>
+                  <div className="summary-row">
+                    <dt>Synthetic Email</dt>
+                    <dd>{String(summary.email ?? "—")}</dd>
+                  </div>
+                </dl>
+              )}
+
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={
+                    busy ||
+                    !pendingConfirmation.operation_id ||
+                    !pendingConfirmation.confirmation_token
+                  }
+                  onClick={() =>
+                    onSendTurn(
+                      {
+                        message: "Confirm",
+                        input_channel: "text",
+                        confirmation_token: pendingConfirmation.confirmation_token ?? undefined,
+                        confirm_decision: "confirm",
+                      },
+                      { operationId: pendingConfirmation.operation_id },
+                    )
+                  }
+                >
+                  {busy
+                    ? "Confirming…"
+                    : isBooking
+                    ? "Confirm Appointment"
+                    : "Confirm Synthetic Registration"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger-outline"
+                  disabled={
+                    busy ||
+                    !pendingConfirmation.operation_id ||
+                    !pendingConfirmation.confirmation_token
+                  }
+                  onClick={() =>
+                    onSendTurn(
+                      {
+                        message: "Reject",
+                        input_channel: "text",
+                        confirmation_token: pendingConfirmation.confirmation_token ?? undefined,
+                        confirm_decision: "reject",
+                      },
+                      { operationId: pendingConfirmation.operation_id },
+                    )
+                  }
+                >
+                  Reject &amp; Edit
+                </button>
+              </div>
+
+              <details className="tech-details">
+                <summary>Technical details</summary>
+                <dl className="summary-grid compact-tech">
+                  <div className="summary-row">
+                    <dt>Operation ID</dt>
+                    <dd>
+                      <code>{pendingConfirmation.operation_id}</code>
+                    </dd>
+                  </div>
+                  {pendingConfirmation.expires_at && (
+                    <div className="summary-row">
+                      <dt>Confirmation Expires</dt>
+                      <dd>{new Date(pendingConfirmation.expires_at).toLocaleString()}</dd>
+                    </div>
+                  )}
+                  {Object.entries(summary)
+                    .filter(([k]) =>
+                      [
+                        "patient_id",
+                        "provider_id",
+                        "clinic_id",
+                        "schedule_slot_id",
+                        "slot_start_utc",
+                        "slot_end_utc",
+                        "is_synthetic",
+                      ].includes(k),
+                    )
+                    .map(([k, v]) => (
+                      <div key={k} className="summary-row">
+                        <dt>{formatSummaryLabel(k)}</dt>
+                        <dd>
+                          <code>{String(v ?? "—")}</code>
+                        </dd>
+                      </div>
+                    ))}
+                </dl>
+              </details>
             </div>
-            <p className="muted-caption">
-              Text-only &ldquo;yes&rdquo; cannot execute writes; single-use confirmation token is
-              validated server-side.
+          );
+        })()}
+
+      {/* Recovered Confirmation Stage After Page Refresh (No Plaintext Token Stored) */}
+      {(stage === "REGISTRATION_CONFIRMATION" || stage === "BOOKING_CONFIRMATION") &&
+        !pendingConfirmation && (
+          <div className="stage-box confirmation-box">
+            <div className="confirm-title">Pending Confirmation Recovered</div>
+            <p className="muted-copy">
+              Your single-use confirmation token was not kept across browser refresh for security.
+              Check the existing operation status first or return to slot selection to generate a
+              fresh confirmation.
             </p>
+            <div className="button-row">
+              {pendingActionOpId && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={busy}
+                  onClick={() => onCheckOperation(pendingActionOpId)}
+                >
+                  Check Existing Operation Status
+                </button>
+              )}
+              {stage === "BOOKING_CONFIRMATION" && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() =>
+                    onSendTurn({
+                      message: `Show ${String(collected.specialty ?? "Primary Care")} availability`,
+                      input_channel: "text",
+                    })
+                  }
+                >
+                  Browse Slots Again
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -319,68 +534,103 @@ export function StageActionPanel({
       )}
 
       {/* Verified Booking / Unknown Recovery Pending */}
-      {bookingResult && (
-        <div
-          className={`stage-box ${
-            bookingResult.verified_post_commit ? "receipt-verified" : "receipt-pending"
-          }`}
-        >
-          <div className="confirm-title">
-            {bookingResult.verified_post_commit
-              ? "Verified Appointment Receipt"
-              : bookingResult.recovery_pending
-              ? "Recovery Pending — Outcome Unknown"
-              : `Booking Status: ${bookingResult.status}`}
-          </div>
-          <p>{bookingResult.message}</p>
-          <dl className="summary-grid">
-            <div className="summary-row">
-              <dt>Operation ID</dt>
-              <dd>
-                <code>{bookingResult.operation_id}</code>
-              </dd>
+      {bookingResult && (() => {
+        const isVerifiedSuccess = Boolean(
+          bookingResult.verified_post_commit &&
+            bookingResult.status === "verified" &&
+            bookingResult.appointment_id,
+        );
+        const isRecoveryPending =
+          !isVerifiedSuccess &&
+          (bookingResult.recovery_pending || bookingResult.status === "unknown");
+        const matchedSlot = availableSlots.find(
+          (s) => s.schedule_slot_id === bookingResult.schedule_slot_id,
+        );
+        const departmentLabel =
+          (typeof collected.specialty === "string" && collected.specialty) ||
+          matchedSlot?.specialty ||
+          "Outpatient Clinic";
+        const formattedIst = formatIstDateAndTime(bookingResult.slot_start_ist);
+
+        return (
+          <div
+            className={`stage-box ${
+              isVerifiedSuccess ? "receipt-verified" : "receipt-pending"
+            }`}
+          >
+            <div className="confirm-title">
+              {isVerifiedSuccess
+                ? "Verified Appointment Receipt"
+                : isRecoveryPending
+                ? "Recovery Pending — Outcome Unknown"
+                : `Booking Status: ${bookingResult.status}`}
             </div>
-            {bookingResult.appointment_id && (
+            <p>{bookingResult.message}</p>
+            <dl className="summary-grid">
+              {bookingResult.appointment_id && (
+                <div className="summary-row">
+                  <dt>Appointment Reference</dt>
+                  <dd>
+                    <code>{bookingResult.appointment_id}</code>
+                  </dd>
+                </div>
+              )}
+              {bookingResult.provider_name && (
+                <div className="summary-row">
+                  <dt>Provider</dt>
+                  <dd>{bookingResult.provider_name}</dd>
+                </div>
+              )}
               <div className="summary-row">
-                <dt>Appointment Reference</dt>
+                <dt>Department</dt>
+                <dd>{departmentLabel}</dd>
+              </div>
+              {bookingResult.clinic_name && (
+                <div className="summary-row">
+                  <dt>Clinic</dt>
+                  <dd>{bookingResult.clinic_name}</dd>
+                </div>
+              )}
+              {bookingResult.slot_start_ist && (
+                <>
+                  <div className="summary-row">
+                    <dt>Appointment Date</dt>
+                    <dd>{formattedIst.date}</dd>
+                  </div>
+                  <div className="summary-row">
+                    <dt>Appointment Time (IST)</dt>
+                    <dd>{formattedIst.time}</dd>
+                  </div>
+                </>
+              )}
+              <div className="summary-row">
+                <dt>Verification Status</dt>
                 <dd>
-                  <code>{bookingResult.appointment_id}</code>
+                  {isVerifiedSuccess
+                    ? "Verified Post-Commit (status=verified)"
+                    : isRecoveryPending
+                    ? "Recovery Pending (outcome unknown — do not rebook)"
+                    : `${bookingResult.status} (not verified)`}
                 </dd>
               </div>
-            )}
-            {bookingResult.provider_name && (
               <div className="summary-row">
-                <dt>Provider</dt>
-                <dd>{bookingResult.provider_name}</dd>
+                <dt>Operation ID</dt>
+                <dd>
+                  <code>{bookingResult.operation_id}</code>
+                </dd>
               </div>
-            )}
-            {bookingResult.clinic_name && (
-              <div className="summary-row">
-                <dt>Clinic</dt>
-                <dd>{bookingResult.clinic_name}</dd>
-              </div>
-            )}
-            {bookingResult.slot_start_ist && (
-              <div className="summary-row">
-                <dt>Slot Start (IST)</dt>
-                <dd>{bookingResult.slot_start_ist}</dd>
-              </div>
-            )}
-            <div className="summary-row">
-              <dt>Post-Commit Verified</dt>
-              <dd>{bookingResult.verified_post_commit ? "Yes (verified in DB)" : "No"}</dd>
-            </div>
-          </dl>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={busy}
-            onClick={() => onCheckOperation(bookingResult.operation_id)}
-          >
-            Reconcile Operation Status
-          </button>
-        </div>
-      )}
+            </dl>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={() => onCheckOperation(bookingResult.operation_id)}
+            >
+              Reconcile Operation Status
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Human Handoff Card */}
       {stage === "HANDOFF" && handoffResult && (

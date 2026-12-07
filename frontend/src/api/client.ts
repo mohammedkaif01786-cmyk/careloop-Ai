@@ -10,9 +10,9 @@ import type {
   SessionStatusResponse,
 } from "../types/api";
 
-export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000/api/v1"
-).replace(/\/+$/, "");
+const ENV_BASE = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL;
+
+export const API_BASE_URL = (ENV_BASE ?? "http://127.0.0.1:8000/api/v1").replace(/\/+$/, "");
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -86,6 +86,11 @@ function formatHttpErrorMessage(status: number, detail: unknown): { code: string
       return {
         code: "conflict",
         message: "Session state conflict or modified Idempotency-Key reuse detected. Recovering latest state is recommended.",
+      };
+    case 410:
+      return {
+        code: "confirmation_expired",
+        message: "This confirmation token has expired. Please select a slot again to create a fresh proposal.",
       };
     case 413:
       return { code: "payload_too_large", message: "Request exceeds the 16 KB security limit." };

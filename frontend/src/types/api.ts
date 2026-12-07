@@ -165,6 +165,13 @@ export interface SafetyStatusSummary {
   guidance_message?: string | null;
 }
 
+export interface StructuredRegistrationInput {
+  full_name?: string | null;
+  dob?: string | null;
+  phone?: string | null;
+  email?: string | null;
+}
+
 export interface ConversationTurnRequest {
   session_id: string;
   message: string;
@@ -172,6 +179,7 @@ export interface ConversationTurnRequest {
   selected_schedule_slot_id?: string | null;
   confirmation_token?: string | null;
   confirm_decision?: "confirm" | "reject" | null;
+  registration_data?: StructuredRegistrationInput | null;
 }
 
 export interface ConversationTurnResponse {

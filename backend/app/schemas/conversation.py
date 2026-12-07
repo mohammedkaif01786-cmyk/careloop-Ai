@@ -10,6 +10,15 @@ from app.schemas.bookings import AvailableSlotItem, BookingOperationResponse
 from app.schemas.safety import ClinicalClassification, HandoffTicketResult
 
 
+class StructuredRegistrationInput(BaseModel):
+    """Structured synthetic demographic fields processed locally (never sent to Gemini)."""
+
+    full_name: Optional[str] = Field(default=None, max_length=120)
+    dob: Optional[str] = Field(default=None, max_length=32)
+    phone: Optional[str] = Field(default=None, max_length=24)
+    email: Optional[str] = Field(default=None, max_length=160)
+
+
 class ConversationTurnRequest(BaseModel):
     """Structured turn input to the conversation orchestrator."""
 
@@ -19,6 +28,7 @@ class ConversationTurnRequest(BaseModel):
     selected_schedule_slot_id: Optional[UUID] = None
     confirmation_token: Optional[str] = Field(default=None, min_length=16, max_length=128)
     confirm_decision: Optional[Literal["confirm", "reject"]] = None
+    registration_data: Optional[StructuredRegistrationInput] = None
 
 
 class SessionStageInfo(BaseModel):

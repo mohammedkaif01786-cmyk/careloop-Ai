@@ -55,6 +55,7 @@ class GeminiNLUResponse(BaseModel):
         "quota_exhausted",
         "malformed_response",
         "not_configured",
+        "privacy_blocked",
         "error",
     ]
     model_used: str

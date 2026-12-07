@@ -3,7 +3,7 @@ import { ApiClientError, careloopApi } from "../api/client";
 import { EmergencyGuidanceBanner } from "../components/EmergencyGuidanceBanner";
 import { JourneyProgress } from "../components/JourneyProgress";
 import { RecoveryAndSessionDrawer } from "../components/RecoveryAndSessionDrawer";
-import { StageActionPanel } from "../components/StageActionPanel";
+import { StageActionPanel, type TurnDispatchOptions } from "../components/StageActionPanel";
 import type {
   AvailableSlotItem,
   BookingOperationResponse,
@@ -17,9 +17,14 @@ import type {
   SessionStatusResponse,
   WorkflowStage,
 } from "../types/api";
+import { classifyTurnFailure } from "../utils/errorHandling";
+import {
+  ConfirmationPreconditionError,
+  InFlightTurnGuard,
+  resolveScopedTurnIdempotencyKey,
+} from "../utils/idempotency";
 import {
   clearStoredSession,
-  generateIdempotencyKey,
   loadStoredSession,
   saveStoredSession,
 } from "../utils/sessionStorage";
@@ -68,6 +73,7 @@ export function PatientPortalPage() {
   const [emergencyAlert, setEmergencyAlert] = useState<EmergencyGuidanceAlert | null>(null);
   const [isLockedClinical, setIsLockedClinical] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [stageError, setStageError] = useState<string | null>(null);
 
   const [transcript, setTranscript] = useState<ChatTranscriptEntry[]>([]);
   const [draftMessage, setDraftMessage] = useState("");
@@ -75,9 +81,14 @@ export function PatientPortalPage() {
   const [pendingRetry, setPendingRetry] = useState<{
     payload: Omit<ConversationTurnRequest, "session_id">;
     idempotencyKey: string;
+    operationId?: string | null;
   } | null>(null);
 
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const confirmIdemKeysRef = useRef<Record<string, string>>({});
+  const inFlightGuardRef = useRef(new InFlightTurnGuard());
+  const pendingConfirmationRef = useRef<PendingConfirmationPayload | null>(null);
+  pendingConfirmationRef.current = pendingConfirmation;
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -232,108 +243,171 @@ export function PatientPortalPage() {
     return { id: created.session_id, token: created.session_token };
   }, [appendMessage, sessionId, sessionToken]);
 
-  const handleError = useCallback((err: unknown) => {
-    if (err instanceof ApiClientError) {
+  const handleError = useCallback((err: unknown, opId?: string | null) => {
+    if (err instanceof ApiClientError && err.emergencyGuidance) {
       // Emergency guidance always takes priority over ordinary errors.
-      if (err.emergencyGuidance) {
-        setEmergencyAlert(err.emergencyGuidance);
-        setIsLockedClinical(true);
-      }
-      setErrorBanner(`HTTP ${err.status || "NET"} (${err.errorCode}): ${err.message}`);
-      return;
+      setEmergencyAlert(err.emergencyGuidance);
+      setIsLockedClinical(true);
     }
-    setErrorBanner(err instanceof Error ? err.message : "Unexpected error communicating with backend.");
-  }, []);
+    const classified = classifyTurnFailure(err, opId);
+    setErrorBanner(classified.bannerMessage);
+    setStageError(classified.bannerMessage);
+    appendMessage({
+      role: "system",
+      text: classified.transcriptMessage,
+      httpStatus: classified.status || undefined,
+    });
+    return classified;
+  }, [appendMessage]);
 
   const executeTurn = useCallback(
     async (
       turnPayload: Omit<ConversationTurnRequest, "session_id">,
-      existingIdempotencyKey?: string,
-      suppressEcho = false,
+      options?: TurnDispatchOptions & {
+        existingIdempotencyKey?: string;
+        suppressEcho?: boolean;
+      },
     ) => {
+      if (!inFlightGuardRef.current.tryAcquire()) {
+        return;
+      }
       setBusy(true);
       setErrorBanner(null);
-      const idemKey = existingIdempotencyKey ?? generateIdempotencyKey("turn");
+      setStageError(null);
 
-      if (!suppressEcho) {
-        appendMessage({
-          role: "patient",
-          text: turnPayload.message,
-        });
-      }
+      const resolvedOpId =
+        options?.operationId ?? pendingConfirmationRef.current?.operation_id ?? null;
 
       try {
         const creds = await ensureSession();
-        const { httpStatus, data } = await careloopApi.sendConversationTurn(
-          {
-            ...turnPayload,
-            session_id: creds.id,
-          },
-          creds.token,
-          idemKey,
-        );
-
-        setPendingRetry(null);
-        setLastTurnResponse(data);
-        setAvailableSlots(data.available_slots ?? []);
-        setPendingConfirmation(data.pending_confirmation ?? null);
-        if (data.handoff_status) {
-          setHandoffResult(data.handoff_status);
-        }
-        if (data.booking_verification_status) {
-          setBookingResult(data.booking_verification_status);
-          setOperationIdInput(data.booking_verification_status.operation_id);
-          saveStoredSession({
-            sessionId: creds.id,
-            sessionToken: creds.token,
-            expiresAt: expiresAt ?? "",
-            lastOperationId: data.booking_verification_status.operation_id,
-          });
-        } else if (data.pending_confirmation?.operation_id) {
-          setOperationIdInput(data.pending_confirmation.operation_id);
-          saveStoredSession({
-            sessionId: creds.id,
-            sessionToken: creds.token,
-            expiresAt: expiresAt ?? "",
-            lastOperationId: data.pending_confirmation.operation_id,
-          });
-        }
-
-        if (data.safety_status.emergency_guidance_shown) {
-          setEmergencyAlert({
-            code: data.safety_status.emergency_guidance_code ?? "112",
-            message: data.safety_status.guidance_message ?? data.assistant_message,
-          });
-        }
-        if (data.safety_status.is_locked_clinical) {
-          setIsLockedClinical(true);
-        }
-
-        appendMessage({
-          role: "assistant",
-          text: data.assistant_message,
-          httpStatus,
-          workflowStage: data.session_state.workflow_stage,
-          nluStatus: data.nlu_status,
+        const idemKey = resolveScopedTurnIdempotencyKey({
+          cache: confirmIdemKeysRef.current,
+          sessionId: creds.id,
+          operationId: resolvedOpId,
+          payload: turnPayload,
+          existingKey: options?.existingIdempotencyKey,
         });
 
-        // Sync lightweight session status cleanly
+        if (!options?.suppressEcho) {
+          appendMessage({
+            role: "patient",
+            text: turnPayload.message,
+          });
+        }
+
         try {
-          const updatedStatus = await careloopApi.getSessionStatus(creds.id, creds.token);
-          setSessionStatus(updatedStatus);
-        } catch {
-          // Non-fatal if lightweight sync fails right after turn success.
+          const { httpStatus, data } = await careloopApi.sendConversationTurn(
+            {
+              ...turnPayload,
+              session_id: creds.id,
+            },
+            creds.token,
+            idemKey,
+          );
+
+          setPendingRetry(null);
+          setLastTurnResponse(data);
+          setAvailableSlots(data.available_slots ?? []);
+          setPendingConfirmation(data.pending_confirmation ?? null);
+          if (data.handoff_status) {
+            setHandoffResult(data.handoff_status);
+          }
+          if (data.booking_verification_status) {
+            setBookingResult(data.booking_verification_status);
+            setOperationIdInput(data.booking_verification_status.operation_id);
+            saveStoredSession({
+              sessionId: creds.id,
+              sessionToken: creds.token,
+              expiresAt: expiresAt ?? "",
+              lastOperationId: data.booking_verification_status.operation_id,
+            });
+          } else if (data.pending_confirmation?.operation_id) {
+            setOperationIdInput(data.pending_confirmation.operation_id);
+            saveStoredSession({
+              sessionId: creds.id,
+              sessionToken: creds.token,
+              expiresAt: expiresAt ?? "",
+              lastOperationId: data.pending_confirmation.operation_id,
+            });
+          }
+
+          if (data.safety_status.emergency_guidance_shown) {
+            setEmergencyAlert({
+              code: data.safety_status.emergency_guidance_code ?? "112",
+              message: data.safety_status.guidance_message ?? data.assistant_message,
+            });
+          }
+          if (data.safety_status.is_locked_clinical) {
+            setIsLockedClinical(true);
+          }
+
+          appendMessage({
+            role: "assistant",
+            text: data.assistant_message,
+            httpStatus,
+            workflowStage: data.session_state.workflow_stage,
+            nluStatus: data.nlu_status,
+          });
+
+          try {
+            const updatedStatus = await careloopApi.getSessionStatus(creds.id, creds.token);
+            setSessionStatus(updatedStatus);
+          } catch {
+            // Non-fatal if lightweight sync fails right after turn success.
+          }
+        } catch (err) {
+          const classified = handleError(err, resolvedOpId);
+          if (classified.clearPendingConfirmation) {
+            setPendingConfirmation(null);
+          }
+          if (classified.retryable) {
+            setPendingRetry({
+              payload: turnPayload,
+              idempotencyKey: idemKey,
+              operationId: resolvedOpId,
+            });
+          } else {
+            setPendingRetry(null);
+          }
+
+          if (classified.shouldRecoverSession) {
+            try {
+              const rec = await careloopApi.recoverSession(creds.id, creds.token);
+              applyRecoveredState(rec, creds.token);
+            } catch {
+              // Recovery failure already surfaced if session expired.
+            }
+          }
+          if (classified.shouldReconcileOperation && resolvedOpId) {
+            try {
+              const op = await careloopApi.getBookingOperationStatus(
+                resolvedOpId,
+                creds.id,
+                creds.token,
+              );
+              setBookingResult(op);
+            } catch {
+              // Ignore reconciliation error when operation was registration or not yet persisted.
+            }
+          }
         }
       } catch (err) {
-        if (err instanceof ApiClientError && (err.status === 0 || err.status >= 500 || err.status === 409)) {
-          setPendingRetry({ payload: turnPayload, idempotencyKey: idemKey });
+        if (err instanceof ConfirmationPreconditionError) {
+          setErrorBanner(err.message);
+          setStageError(err.message);
+          appendMessage({
+            role: "system",
+            text: err.message,
+          });
+        } else {
+          handleError(err, resolvedOpId);
         }
-        handleError(err);
       } finally {
+        inFlightGuardRef.current.release();
         setBusy(false);
       }
     },
-    [appendMessage, ensureSession, expiresAt, handleError],
+    [appendMessage, applyRecoveredState, ensureSession, expiresAt, handleError, pendingConfirmation],
   );
 
   const handleSendText = async (e: React.FormEvent) => {
@@ -435,10 +509,12 @@ export function PatientPortalPage() {
     setHandoffResult(null);
     setOperationIdInput("");
     setEmergencyAlert(null);
-    setIsLockedClinical(false);
-    setErrorBanner(null);
-    setPendingRetry(null);
-    setTranscript([]);
+      setIsLockedClinical(false);
+      setErrorBanner(null);
+      setStageError(null);
+      setPendingRetry(null);
+      confirmIdemKeysRef.current = {};
+      setTranscript([]);
   };
 
   return (
@@ -466,16 +542,32 @@ export function PatientPortalPage() {
             <strong>Request Notice:</strong> {errorBanner}
           </div>
           {pendingRetry && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={busy}
-              onClick={() =>
-                executeTurn(pendingRetry.payload, pendingRetry.idempotencyKey, true)
-              }
-            >
-              Retry with Same Idempotency Key
-            </button>
+            <div className="button-row compact">
+              {pendingRetry.operationId && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={() => handleCheckOperation(pendingRetry.operationId!)}
+                >
+                  Check Existing Operation Status
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={busy}
+                onClick={() =>
+                  executeTurn(pendingRetry.payload, {
+                    operationId: pendingRetry.operationId ?? undefined,
+                    existingIdempotencyKey: pendingRetry.idempotencyKey,
+                    suppressEcho: true,
+                  })
+                }
+              >
+                Retry Same Request
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -545,11 +637,18 @@ export function PatientPortalPage() {
             sessionId={sessionId}
             lastResponse={lastTurnResponse}
             pendingConfirmation={pendingConfirmation}
+            pendingActionOpId={
+              sessionStatus?.pending_action &&
+              typeof sessionStatus.pending_action.operation_id === "string"
+                ? sessionStatus.pending_action.operation_id
+                : operationIdInput || null
+            }
             bookingResult={bookingResult}
             availableSlots={availableSlots}
             handoffResult={handoffResult}
+            stageError={stageError}
             busy={busy}
-            onSendTurn={(payload) => executeTurn(payload)}
+            onSendTurn={(payload, opts) => executeTurn(payload, opts)}
             onCheckOperation={handleCheckOperation}
           />
 

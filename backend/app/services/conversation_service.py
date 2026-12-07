@@ -33,7 +33,10 @@ from app.services.clinical_safety import (
     evaluate_patient_input,
     is_session_clinically_locked,
 )
-from app.services.gemini_nlu import extract_administrative_intent
+from app.services.gemini_nlu import (
+    extract_administrative_intent,
+    sanitize_administrative_text_for_gemini,
+)
 from app.services.handoff_service import create_handoff_ticket
 from app.services.patient_service import (
     confirm_patient_registration,
@@ -174,7 +177,12 @@ def _deterministic_fallback_extraction(user_text: str, fsm_state: str) -> NLUExt
     if email_m:
         fields.email = email_m.group(1)
 
-    name_m = re.search(r"\bmy name is\s+([A-Za-z][A-Za-z\s\-'.]{1,80})", user_text, re.IGNORECASE)
+    name_m = re.search(
+        r"\b(?:my\s+(?:full\s+)?name\s+is|full\s+name\s*[:=]\s*|patient\s+name\s*[:=]\s*)"
+        r"\s*([A-Za-z][A-Za-z\s\-'.]{1,60}?)(?=\s*(?:,|;|\.|dob\b|date\s+of\s+birth\b|born\b|phone\b|email\b|$))",
+        user_text,
+        re.IGNORECASE,
+    )
     if name_m:
         fields.full_name = name_m.group(1).strip()
 
@@ -265,6 +273,7 @@ def process_conversation_turn(
                 "selected_schedule_slot_id": str(req.selected_schedule_slot_id) if req.selected_schedule_slot_id else None,
                 "confirmation_token": req.confirmation_token,
                 "confirm_decision": req.confirm_decision,
+                "registration_data": req.registration_data.model_dump(mode="json") if req.registration_data else None,
             }
         )
         with get_db_connection() as conn:
@@ -688,16 +697,62 @@ def process_conversation_turn(
                 )
             )
 
-    # 6. External Gemini NLU call — NO DB connection or transaction lock held!
+    # 6. Local deterministic extraction + Privacy-Hardened Gemini NLU (NO DB lock held!)
     expected_seq = session["last_checkpoint_seq"]
-    nlu_res = nlu_callable(user_text=req.message, fsm_state=session["fsm_state"])
+    local_proposal = _deterministic_fallback_extraction(req.message, session["fsm_state"])
 
-    if nlu_res.ok and nlu_res.proposal is not None:
-        proposal = nlu_res.proposal
-        nlu_status = "ok"
+    if req.registration_data is not None:
+        if req.registration_data.full_name and req.registration_data.full_name.strip():
+            local_proposal.extracted_fields.full_name = req.registration_data.full_name.strip()
+        if req.registration_data.dob and req.registration_data.dob.strip():
+            local_proposal.extracted_fields.dob = req.registration_data.dob.strip()
+        if req.registration_data.phone and req.registration_data.phone.strip():
+            local_proposal.extracted_fields.phone = req.registration_data.phone.strip()
+        if req.registration_data.email and req.registration_data.email.strip():
+            local_proposal.extracted_fields.email = req.registration_data.email.strip()
+
+    has_local_demographics = any(
+        [
+            local_proposal.extracted_fields.full_name,
+            local_proposal.extracted_fields.dob,
+            local_proposal.extracted_fields.phone,
+            local_proposal.extracted_fields.email,
+        ]
+    )
+    privacy_report = sanitize_administrative_text_for_gemini(req.message)
+
+    is_routine_registration = req.registration_data is not None or (
+        not session.get("patient_id")
+        and session["fsm_state"] in {"REGISTERING", "IDENTIFYING"}
+        and (has_local_demographics or not privacy_report.should_invoke_gemini)
+    )
+
+    if is_routine_registration:
+        # Never send routine demographic collection turns to external Gemini NLU.
+        proposal = local_proposal
+        nlu_status = "not_invoked_local_registration"
+    elif not privacy_report.should_invoke_gemini:
+        proposal = local_proposal
+        nlu_status = (
+            "not_invoked_privacy_guard"
+            if privacy_report.secret_detected
+            else "not_invoked_local_sanitized"
+        )
     else:
-        proposal = _deterministic_fallback_extraction(req.message, session["fsm_state"])
-        nlu_status = f"fallback:{nlu_res.status}"
+        nlu_res = nlu_callable(user_text=privacy_report.sanitized_text, fsm_state=session["fsm_state"])
+        if nlu_res.ok and nlu_res.proposal is not None:
+            proposal = nlu_res.proposal
+            # Preserve locally extracted relative/ISO dates, specialties, or slot details redacted from Gemini text.
+            if not proposal.extracted_fields.specialty and local_proposal.extracted_fields.specialty:
+                proposal.extracted_fields.specialty = local_proposal.extracted_fields.specialty
+            if not proposal.extracted_fields.preferred_date_text and local_proposal.extracted_fields.preferred_date_text:
+                proposal.extracted_fields.preferred_date_text = local_proposal.extracted_fields.preferred_date_text
+            if not proposal.extracted_fields.reason and local_proposal.extracted_fields.reason:
+                proposal.extracted_fields.reason = local_proposal.extracted_fields.reason
+            nlu_status = "ok"
+        else:
+            proposal = local_proposal
+            nlu_status = f"fallback:{nlu_res.status}"
 
     # 7. Revalidate session state under FOR UPDATE and apply deterministic transitions
     extracted = proposal.extracted_fields
