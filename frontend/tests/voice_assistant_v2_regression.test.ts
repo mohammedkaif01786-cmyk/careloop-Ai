@@ -689,4 +689,29 @@ test("Multilingual Hindi, Kannada, and Urdu voice normalization, RTL metadata, a
     buildProactiveSpokenReply(hiSlotResp),
     "ज़रूर। आप किस विभाग में अपॉइंटमेंट लेना चाहते हैं?",
   );
+
+  // Urdu spoken digits, multipliers, and Urdu digits normalize cleanly
+  const urPhone = prepareVoiceTranscript(
+    "نو نو صفر صفر صفر صفر سات سات دو دو",
+    { expectedField: "phone" },
+  );
+  assert.equal(urPhone.normalizedText, "9900007722");
+  assert.equal(urPhone.safeForAutoSubmit, true);
+
+  const urMulti = prepareVoiceTranscript(
+    "ڈبل نو ڈبل صفر ڈبل صفر ڈبل سات ڈبل دو",
+    { expectedField: "phone" },
+  );
+  assert.equal(urMulti.normalizedText, "9900007722");
+
+  const urDigits = prepareVoiceTranscript("۹۹۰۰۰۰۷۷۲۲", { expectedField: "phone" });
+  assert.equal(urDigits.normalizedText, "9900007722");
+
+  // P0 Safety guard: clinical/emergency phrase during expectedField="phone" must NOT be blocked
+  const chestPainDuringPhone = prepareVoiceTranscript("chest pain for two days", {
+    expectedField: "phone",
+  });
+  assert.equal(chestPainDuringPhone.safeForAutoSubmit, true);
+  assert.equal(chestPainDuringPhone.phoneIssueDetected, false);
+  assert.equal(chestPainDuringPhone.normalizedText, "chest pain for two days");
 });

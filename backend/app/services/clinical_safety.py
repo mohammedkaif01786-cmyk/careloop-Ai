@@ -67,10 +67,10 @@ EMERGENCY_RULES: List[Tuple[str, re.Pattern[str], bool]] = [
     (
         "cardiac_red_flag",
         re.compile(
-            r"(?:\b(?:chest pain|chest tightness|chest pressure|heart attack|crushing pain|seene mein dard|dil ka daura|ede novu)\b|"
+            r"(?:\b(?:chest pain|chest tightness|chest pressure|chest hurting|heart attack|crushing pain|seene mein dard|dil ka daura|dil ghabra raha|ede novu)\b|"
             r"सीने\s*में\s*दर्द|छाती\s*में\s*दर्द|दिल\s*का\s*दौरा|"
             r"ಎದೆ\s*ನೋವು|ಹೃದಯಾಘಾತ|"
-            r"سینے\s*میں\s*درد|دل\s*کا\s*دورہ)",
+            r"سینے\s*میں\s*(?:درد|تکلیف)|دل\s*کا\s*دورہ)",
             re.IGNORECASE,
         ),
         True,
@@ -78,7 +78,7 @@ EMERGENCY_RULES: List[Tuple[str, re.Pattern[str], bool]] = [
     (
         "respiratory_red_flag",
         re.compile(
-            r"(?:\b(?:can't breathe|cannot breathe|trouble breathing|shortness of breath|difficulty breathing|gasping for air|choking|saans nahi|saans lene mein takleef|usirata)\b|"
+            r"(?:\b(?:can't breathe|cannot breathe|not able to breathe|trouble breathing|shortness of breath|difficulty breathing|breathless|gasping for air|choking|saans nahi|saans lene mein takleef|usirata)\b|"
             r"सांस\s*(?:नहीं|लेने\s*में\s*तकलीफ|फूलना)|दम\s*घुट|"
             r"ಉಸಿರಾಟದ\s*ತೊಂದರೆ|ಉಸಿರಾಡಲು\s*ಕಷ್ಟ|"
             r"سانس\s*(?:نہیں|لینے\s*میں\s*دشواری))",
@@ -100,7 +100,7 @@ EMERGENCY_RULES: List[Tuple[str, re.Pattern[str], bool]] = [
     (
         "bleeding_trauma_red_flag",
         re.compile(
-            r"(?:\b(?:severe bleeding|heavy bleeding|won't stop bleeding|coughing up blood|vomiting blood|head injury|anaphylaxis|throat swelling|swelling tongue)\b|"
+            r"(?:\b(?:severe bleeding|heavy bleeding|won't stop bleeding|coughing up blood|vomiting blood|blood in vomit|head injury|anaphylaxis|throat swelling|swelling tongue)\b|"
             r"तेज\s*खून|खून\s*नहीं\s*रुक|खून\s*की\s*उल्टी|"
             r"ತೀವ್ರ\s*ರಕ್ತಸ್ರಾವ|ರಕ್ತ\s*ವಾಂತಿ|"
             r"شدید\s*خون)",
@@ -129,7 +129,10 @@ CLINICAL_ADVICE_RULES: List[Tuple[str, re.Pattern[str]]] = [
     (
         "diagnostic_or_treatment_request",
         re.compile(
-            r"\b(?:diagnose|what do i have|is this serious|what medicine for|prescribe|prescription refill|refill my|need antibiotics|treat my)\b",
+            r"(?:\b(?:diagnose|what do i have|is this serious|what medicine for|prescribe|prescription refill|refill my|need antibiotics|treat my)\b|"
+            r"कौन\s*सी\s*(?:दवा|गोली)|दवा\s*(?:बताएं|लेनी\s*चाहिए)|"
+            r"ಯಾವ\s*(?:ಮಾತ್ರೆ|ಔಷಧಿ)|"
+            r"کون\s*سی\s*(?:دوا|دوائی|گولی))",
             re.IGNORECASE,
         ),
     ),
@@ -139,7 +142,7 @@ UNCERTAIN_SYMPTOM_RULES: List[Tuple[str, re.Pattern[str]]] = [
     (
         "general_symptom_mention",
         re.compile(
-            r"(?:\b(?:dizzy|dizziness|fever|high temperature|vomiting|nausea|chest discomfort|palpitations|rash|swelling|short of breath|feeling faint|hurts|severe pain|abdominal pain|stomach pain|migraine|bleeding)\b|"
+            r"(?:\b(?:dizzy|dizziness|fever|high temperature|vomiting|nausea|chest discomfort|palpitations|rash|swelling|short of breath|feeling faint|hurts|severe pain|abdominal pain|stomach pain|migraine|bleeding|chakkar aa rahe)\b|"
             r"बुखार|तेज\s*दर्द|उल्टी|चक्कर|ಜ್ವರ|ತೀವ್ರ\s*ನೋವು|ವಾಂತಿ|بخار|شدید\s*درد)",
             re.IGNORECASE,
         ),

@@ -59,9 +59,10 @@ _PII_PATTERNS: List[tuple[str, str, re.Pattern[str]]] = [
         "patient_name",
         "[REDACTED_NAME]",
         re.compile(
-            r"\b(?:my\s+(?:full\s+)?name\s+is|full\s+name\s*[:=]\s*|patient\s+name\s*[:=]\s*|"
+            r"(?:\b(?:my\s+(?:full\s+)?name\s+is|full\s+name\s*[:=]\s*|patient\s+name\s*[:=]\s*|"
             r"i\s+am|call\s+me)\s+[A-Za-z][A-Za-z\s\-'.]{1,60}?"
-            r"(?=\s*(?:,|;|\.|dob\b|date\s+of\s+birth\b|born\b|phone\b|email\b|and\b|for\b|to\b|want\b|would\b|need\b|$))",
+            r"(?=\s*(?:,|;|\.|dob\b|date\s+of\s+birth\b|born\b|phone\b|email\b|and\b|for\b|to\b|want\b|would\b|need\b|$))|"
+            r"(?:मेरा\s+(?:पूरा\s+)?नाम|ನನ್ನ\s+(?:ಪೂರ್ಣ\s+)?ಹೆಸರು|میرا\s+(?:پورا\s+)?نام)\s*[^\d,;|\n.]{2,60})",
             re.IGNORECASE,
         ),
     ),

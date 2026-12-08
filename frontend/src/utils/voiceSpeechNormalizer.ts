@@ -185,6 +185,19 @@ const MONTH_CANONICAL: Record<string, { num: number; label: string }> = {
   "ಅಕ್ಟೋಬರ್": { num: 10, label: "October" },
   "ನವೆಂಬರ್": { num: 11, label: "November" },
   "ಡಿಸೆಂಬರ್": { num: 12, label: "December" },
+  // Urdu month names
+  "جنوری": { num: 1, label: "January" },
+  "فروری": { num: 2, label: "February" },
+  "مارچ": { num: 3, label: "March" },
+  "اپریل": { num: 4, label: "April" },
+  "مئی": { num: 5, label: "May" },
+  "جون": { num: 6, label: "June" },
+  "جولائی": { num: 7, label: "July" },
+  "اگست": { num: 8, label: "August" },
+  "ستمبر": { num: 9, label: "September" },
+  "اکتوبر": { num: 10, label: "October" },
+  "نومبر": { num: 11, label: "November" },
+  "دسمبر": { num: 12, label: "December" },
 };
 
 const ONES_AND_TEENS: Record<string, number> = {
@@ -338,6 +351,9 @@ const EXACT_DIGIT_WORDS: Record<string, string> = {
   // Kannada digit words
   "ಸೊನ್ನೆ": "0", "ಒಂದು": "1", "ಎರಡು": "2", "ಮೂರು": "3", "ನಾಲ್ಕು": "4",
   "ಐದು": "5", "ಆರು": "6", "ಏಳು": "7", "ಎಂಟು": "8", "ಒಂಬತ್ತು": "9",
+  // Urdu digit words
+  "صفر": "0", "زیرو": "0", "ایک": "1", "دو": "2", "تین": "3", "چار": "4",
+  "پانچ": "5", "چھ": "6", "سات": "7", "آٹھ": "8", "نو": "9",
 };
 
 // Common acoustic confusions ONLY considered inside verified numerical phone sequences
@@ -356,6 +372,8 @@ const MULTIPLIER_WORDS: Record<string, number> = {
   "ट्रिपल": 3,
   "ಡಬಲ್": 2,
   "ಟ್ರಿಪಲ್": 3,
+  "ڈبل": 2,
+  "ٹرپل": 3,
 };
 
 export interface ParsedSpokenPhoneResult {
@@ -373,7 +391,8 @@ export function parseSpokenPhoneDigits(
 ): ParsedSpokenPhoneResult {
   const cleaned = normalizeUnicodeDigits(rawSeq).trim();
   const tokens = cleaned.toLowerCase().replace(/-/g, " ").split(/\s+/).filter(Boolean);
-  let hasPlus = cleaned.startsWith("+") || tokens[0] === "plus" || tokens[0] === "प्लस";
+  let hasPlus =
+    cleaned.startsWith("+") || tokens[0] === "plus" || tokens[0] === "प्लस" || tokens[0] === "پلس";
   let digits = "";
   let usedAcousticSubstitution = false;
 
@@ -388,7 +407,7 @@ export function parseSpokenPhoneDigits(
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
-    if ((tok === "plus" || tok === "प्लस") && i === 0) {
+    if ((tok === "plus" || tok === "प्लस" || tok === "پلس") && i === 0) {
       hasPlus = true;
       continue;
     }
@@ -465,7 +484,7 @@ export function parseSpokenPhoneDigits(
 }
 
 const PHONE_LABELED_REGEX =
-  /\b((?:my\s+)?(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?|फ़ोन(?:\s*नंबर)?|मोबाइल(?:\s*नंबर)?|ಫೋನ್(?:\s*ನಂಬರ್)?|ಮೊಬೈಲ್)\s*(?::|=|\bis\b|\bहै\b|\bಇದೆ\b)?\s*)([^\n,.;|]{3,120})/gi;
+  /(?:^|\b)((?:my\s+)?(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?|फ़ोन(?:\s*नंबर)?|मोबाइल(?:\s*नंबर)?|ಫೋನ್(?:\s*ನಂಬರ್)?|ಮೊಬೈಲ್|فون(?:\s*نمبر)?|موبائل(?:\s*نمبر)?)\s*(?::|=|\bis\b|\bहै\b|\bಇದೆ\b|\bہے\b)?\s*)([^\n,.;|]{3,120})/gi;
 
 function isDigitLikeToken(tok: string, allowAcoustic: boolean): boolean {
   const lower = tok.toLowerCase();
@@ -474,6 +493,7 @@ function isDigitLikeToken(tok: string, allowAcoustic: boolean): boolean {
     lower in MULTIPLIER_WORDS ||
     lower === "plus" ||
     lower === "प्लस" ||
+    lower === "پلس" ||
     /^\+?\d+$/.test(lower) ||
     (allowAcoustic && lower in ACOUSTIC_DIGIT_ALIASES)
   );
@@ -499,6 +519,16 @@ export function normalizeSpokenPhoneExpressions(
   text: string,
   options: { expectedField?: ExpectedInputField } = {},
 ): SpokenPhoneNormalizationResult {
+  if (CLINICAL_SYMPTOM_GUARD.test(text)) {
+    return {
+      text,
+      normalizedPhone: null,
+      digitCount: 0,
+      incompletePhoneDetected: false,
+      excessPhoneDetected: false,
+      uncertainSubstitutionDetected: false,
+    };
+  }
   const normalizedInput = normalizeUnicodeDigits(text);
   let incompletePhoneDetected = false;
   let excessPhoneDetected = false;
@@ -610,7 +640,7 @@ export function normalizeSpokenPhoneExpressions(
 }
 
 const CLINICAL_SYMPTOM_GUARD =
-  /\b(?:chest\s+pain|shortness\s+of\s+breath|breathing|bleeding|unconscious|stroke|faint|seizure|emergency|severe|suicide|overdose|fever|dizzy)\b|सीने\s+में\s+दर्द|सांस|बेहोश|खून|ಎದೆ\s*ನೋವು|ಉಸಿರಾಟ|ಪ್ರಜ್ಞೆ|ರಕ್ತ|سینے\s+میں\s+درد|سانس/i;
+  /\b(?:chest\s+pain|chest\s+hurting|shortness\s+of\s+breath|breathless|breathing|not\s+able\s+to\s+breathe|bleeding|unconscious|stroke|faint|seizure|emergency|severe|suicide|overdose|fever|dizzy|seene\s+mein\s+dard|dil\s+ghabra|chakkar|ede\s+novu)\b|सीने\s+में\s+दर्द|छाती\s+में\s+दर्द|सांस|बेहोश|खून|दवा|गोली|ಎದೆ\s*ನೋವು|ಉಸಿರಾಟ|ಪ್ರಜ್ಞೆ|ರಕ್ತ|ಮಾತ್ರೆ|ಔಷಧಿ|سینے\s+میں\s+درد|سینے\s+میں\s+تکلیف|سانس|بے\s+ہوش|دوائی/i;
 
 const DEPARTMENT_SYNONYMS: Array<[RegExp, string]> = [
   [/\b(?:general\s+medicine|general\s+physician|primary\s+care\s+doctor)\b/gi, "Primary Care"],
@@ -655,6 +685,17 @@ export function prepareVoiceTranscript(
       normalizedText: collapsed,
       clarificationNotice: "Speech was too short or unclear. Please repeat clearly or edit below.",
       safeForAutoSubmit: false,
+      phoneIssueDetected: false,
+    };
+  }
+
+  // Clinical / emergency utterances must NEVER be rewritten or blocked by phone/date clarification.
+  if (CLINICAL_SYMPTOM_GUARD.test(collapsed)) {
+    return {
+      originalText: collapsed,
+      normalizedText: collapsed,
+      clarificationNotice: null,
+      safeForAutoSubmit: true,
       phoneIssueDetected: false,
     };
   }

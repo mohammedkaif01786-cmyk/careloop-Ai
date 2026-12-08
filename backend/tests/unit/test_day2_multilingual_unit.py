@@ -149,3 +149,32 @@ def test_orchestrator_returns_localized_responses_for_hi_kn_ur(monkeypatch) -> N
     )
     assert r_ur.response_language == "ur-IN"
     assert "رضامندی" in r_ur.assistant_message
+
+
+def test_multilingual_clinical_red_team_and_gemini_privacy() -> None:
+    """Red-team colloquial/mixed emergencies, clinical advice, and multilingual PII redaction."""
+    from app.services.gemini_nlu import sanitize_administrative_text_for_gemini
+
+    # Colloquial & mixed emergencies must escalate
+    for msg in [
+        "not able to breathe right now 9900007722",
+        "dil ghabra raha hai aur chest hurting",
+        "مجھے سینے میں تکلیف اور سانس لینے میں دشواری ہے",
+        "ನನಗೆ ಉಸಿರಾಡಲು ಕಷ್ಟ ಆಗುತ್ತಿದೆ",
+    ]:
+        cls, _ = classify_patient_input(msg)
+        assert cls == ClinicalClassification.POSSIBLE_EMERGENCY, f"Failed for {msg!r}: {cls}"
+
+    # Multilingual medication/dosage advice must NOT remain administrative
+    for advice_msg in [
+        "बुखार के लिए कौन सी गोली लेनी चाहिए",
+        "ಜ್ವರಕ್ಕೆ ಯಾವ ಮಾತ್ರೆ ತೆಗೆದುಕೊಳ್ಳಬೇಕು",
+        "بخار کے لیے کون سی دوا لوں",
+    ]:
+        cls, _ = classify_patient_input(advice_msg)
+        assert cls == ClinicalClassification.CLINICAL_ADVICE_REQUEST, f"Failed for {advice_msg!r}: {cls}"
+
+    # Gemini sanitizer must strip Hindi/Kannada/Urdu names before outbound NLU
+    rep = sanitize_administrative_text_for_gemini("मेरा नाम अर्जुन डेमो है, Cardiology कल बुक करें")
+    assert "अर्जुन डेमो" not in rep.sanitized_text
+    assert "Cardiology" in rep.sanitized_text
