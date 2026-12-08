@@ -80,6 +80,7 @@ export function StaffDashboardPage() {
 
   const loadSeqRef = useRef(0);
   const staff = authSession?.staff ?? null;
+  const staffUserId = staff?.user_id ?? null;
   const token = authSession?.access_token ?? null;
   const visibleTabs = getVisibleStaffTabs(staff);
 
@@ -94,16 +95,19 @@ export function StaffDashboardPage() {
   }, []);
 
   const refreshActiveTab = useCallback(async () => {
-    if (!token || !staff) return;
+    if (!token || !staffUserId) return;
     const reqId = ++loadSeqRef.current;
     setLoading(true);
     setErrorBanner(null);
     try {
-      // Verify current DB staff profile & revocation status on refresh
+      // Verify current DB staff profile & revocation status cleanly without object-identity churn
       const freshMe = await staffApi.getMe(token);
       if (reqId !== loadSeqRef.current) return;
       setAuthSession((prev) => {
         if (!prev) return null;
+        if (JSON.stringify(prev.staff) === JSON.stringify(freshMe)) {
+          return prev;
+        }
         const next = { ...prev, staff: freshMe };
         saveStoredStaffSession(next);
         return next;
@@ -193,7 +197,7 @@ export function StaffDashboardPage() {
     handleAuthFailure,
     handoffFilters,
     recoveryStatusFilter,
-    staff,
+    staffUserId,
     token,
   ]);
 

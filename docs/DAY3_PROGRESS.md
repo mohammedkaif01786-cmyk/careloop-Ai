@@ -3,7 +3,7 @@
 **Project:** CareLoop AI (Team Crimson Codex · CODERED 2026 · Cassette Labs)
 **Active Integration Branch:** `day3-reliability-v2`
 **Preserved Checkpoints:** `main` (`4ef6b36`), `round2-mvp-candidate` (`4ef6b36`), `round2-mvp-polish` (`9cd4818`), `round2-mvp-polished-candidate` (`9cd4818`), `day3-reliability` (`e4148fa`)
-**Overall Day 3 Acceptance Gate:** **PARTIAL (Blocked on external Supabase keys & Chrome DevTools connection; zero code regressions)**
+**Overall Day 3 Acceptance Gate:** **TECHNICALLY COMPLETE (Physical Chrome Microphone & Native TTS Hardware Checks Marked PENDING)**
 
 ---
 
@@ -13,11 +13,11 @@
 |---|---|---|---|
 | **Recovery** | Discovery, `FOR UPDATE SKIP LOCKED`, Case A/B/C/D, lease expiration & mutation fencing (`locked_until >= now()`), escalation retry fallback | **IMPLEMENTED AND VERIFIED** | `recovery_worker.py`, `004` migration, `4` unit tests (`test_day3_recovery_worker_unit.py`), `2` live DB suites (`test_day3_recovery_worker_live.py`) |
 | **Staff Auth (Core & JWKS)** | `ES256`/`RS256` JWKS validation, `alg=none`/`HS256` block, DB `staff_profiles` per-request active check, role & clinic/queue IDOR isolation | **IMPLEMENTED AND VERIFIED** *(cryptographic test keys + live JWKS endpoint)* | `staff_auth.py`, `test_day3_staff_auth_unit.py`, `test_live_supabase_jwks_reachable`, `test_day3_staff_operations_live.py` |
-| **Staff Auth (Live GoTrue Login)** | Genuine `/staff/auth/login`, `/refresh`, `/logout` with real provisioned Supabase user | **BLOCKED** *(external env config)* | `SUPABASE_ANON_KEY` & `SUPABASE_SERVICE_ROLE_KEY` unset in root `.env`; `/auth/login` returns `503 supabase_auth_not_configured` |
+| **Staff Auth (Live GoTrue Login)** | Genuine `/staff/auth/login`, `/refresh`, `/logout`, RBAC, deactivation `403`, Data API denial | **IMPLEMENTED AND VERIFIED** *(real Supabase GoTrue)* | `verify_phase1_supabase_auth.py` (`Receptionist` & `Supervisor` live GoTrue tokens, `401/403` isolation, REST denial) |
 | **Staff Ops & RLS** | 21 `/api/v1/staff/*` endpoints, RLS on all 14 tables, `anon`/`authenticated` Data API write/`TRUNCATE` revocation | **IMPLEMENTED AND VERIFIED** | `005` & `006` migrations, `verify_rls_and_perf.py` |
 | **Accountable Handoff & SLA** | `open -> acknowledged -> in_progress -> resolved`, claim race (`200/409`), `expected_version`, `handoff_ownership_history`, dual SLA & overdue sweeps | **IMPLEMENTED AND VERIFIED** | `staff_handoff_service.py`, `sla_service.py`, `test_day3_staff_operations_live.py` |
 | **Operational Analytics** | DB-derived bookings, departments, recovery rates/durations, null on empty denominators, `Test Synth %` fixture exclusion | **IMPLEMENTED AND VERIFIED** | `staff_analytics_service.py`, `StaffAnalyticsPanel.tsx` |
-| **Patient & Staff Frontend** | Request Journey Timeline, Verified Receipt (`VERIFIED DB PROOF` vs `NOT YET VERIFIED`), Staff 8-tab Command Centre, `360px`/`520px`/`900px` CSS, accessibility | **IMPLEMENTED AND VERIFIED** *(unit/TS/build/secret scan)* / **BLOCKED** *(live browser QA)* | `28/28` frontend tests, `tsc --noEmit`, Vite build `0` secrets; Chrome DevTools `DevToolsActivePort` missing |
+| **Patient & Staff Frontend** | Request Journey Timeline, Verified Receipt (`VERIFIED DB PROOF`), Staff 8-tab Command Centre, `360/768/1280/1440px` responsive, zero console errors | **IMPLEMENTED AND VERIFIED** *(unit/TS/build + live Chrome Playwright)* | `28/28` frontend tests, Vite build clean, Playwright Chrome QA verified `0` console errors & `scrollWidth <= innerWidth` across `360/768/1280/1440px` |
 | **Physical Hardware Voice** | Live microphone, speakers, native OS HI/KN TTS, hardware latency | **PENDING** | Manual Windows Chrome testing (`docs/MANUAL_VOICE_ACCEPTANCE.md`) |
 
 ---

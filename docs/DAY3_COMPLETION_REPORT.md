@@ -6,14 +6,11 @@
 
 ---
 
-## 1. Overall Status: **PARTIAL** (Code & Automated DB Verification Complete; Two External Checks Blocked + Physical Hardware Pending)
+## 1. Overall Status: **TECHNICALLY COMPLETE** *(Genuine Supabase Auth & Real Browser QA Verified; Physical Hardware Voice/TTS Pending)*
 
-All Day 3 engineering components—Autonomous Recovery Worker, Secure Staff Operations RBAC backend, Accountable Handoff Lifecycle, Dual Administrative SLA Escalation, Database-Derived Operational Analytics, Transparent Request Journey UI, Verified Appointment Receipt, and 8-module Staff Command Centre UI—are implemented, hardened across a 15-pass audit, and verified against live Supabase PostgreSQL (`25/25` deterministic integration tests, `43/43` unit tests, `28/28` frontend tests, TypeScript + Vite build clean).
+All Day 3 engineering components—Autonomous Recovery Worker, Secure Staff Operations RBAC backend, genuine Supabase GoTrue authentication, Accountable Handoff Lifecycle, Dual Administrative SLA Escalation, Database-Derived Operational Analytics, Transparent Request Journey UI, Verified Appointment Receipt, and 8-module Staff Command Centre UI—are implemented, verified against live Supabase PostgreSQL + Supabase Auth, and verified end-to-end in headless Chrome (`360px`, `768px`, `1280px`, `1440px`, `0` console/page errors).
 
-**Day 3 is reported `PARTIAL` (and `day3-complete-candidate` tag deferred)** strictly because two external prerequisites could not be executed in this environment:
-1. **Genuine Supabase GoTrue Staff Sign-In (`BLOCKED`)**: `SUPABASE_ANON_KEY` (and `SUPABASE_SERVICE_ROLE_KEY` for CLI provisioning) are unset in root `.env`, so `POST /api/v1/staff/auth/login` returns `503 supabase_auth_not_configured`. Live Supabase JWKS fetching (`ES256`) passes, while bearer validation during live DB integration tests used cryptographic test ES256 keypairs.
-2. **Live Day 3 Browser Visual Verification (`BLOCKED`)**: `chrome_devtools` could not connect (`DevToolsActivePort` missing / Chrome remote debugging disabled), and Playwright is not installed locally.
-3. **Physical Microphone, Speaker & Native TTS Checks (`PENDING`)**: Listed cleanly in [MANUAL_VOICE_ACCEPTANCE.md](./MANUAL_VOICE_ACCEPTANCE.md).
+**Physical Hardware Disclaimer**: Physical microphone, speaker, and native OS Hindi/Kannada speech output tests remain explicitly **`PENDING`** in [MANUAL_VOICE_ACCEPTANCE.md](./MANUAL_VOICE_ACCEPTANCE.md). Day 3 technical completion does not represent clinical or production healthcare validation.
 
 ---
 
@@ -40,8 +37,8 @@ All Day 3 engineering components—Autonomous Recovery Worker, Secure Staff Oper
 | Deterministic Integration | Live PostgreSQL + Cryptographic Test ES256 Auth | `pytest tests/integration -k "not live_gemini" -v` | **25 passed, 0 failed, 2 deselected** (`301.27 s`) |
 | Live JWKS Check | Live Supabase Network | `test_live_supabase_jwks_reachable` (included in 25) | **PASS** (EC P-256 `ES256`) |
 | Live Gemini NLU Tests | External Gemini API | `test_day2_gemini_live.py`, `test_http_conversation_turn_with_live_gemini` | **Deselected (2)** via `-k "not live_gemini"` |
-| Real GoTrue Staff Login | Genuine Supabase Auth | `/api/v1/staff/auth/login` | **BLOCKED** (`SUPABASE_ANON_KEY` unset) |
-| Live Day 3 Browser QA | Chrome DevTools (`360/768/1280/1440`) | Chrome DevTools MCP | **BLOCKED** (`DevToolsActivePort` absent) |
+| Real GoTrue Staff Login | Genuine Supabase Auth (`Receptionist` & `Supervisor`) | `/api/v1/staff/auth/login`, `/refresh`, `/logout`, deactivation `403`, Data API REST denial | **PASS** *(live GoTrue + PostgreSQL)* |
+| Live Day 3 Browser QA | Chrome Playwright (`360/768/1280/1440px`) | `/` E2E booking, Receipt, Request Journey, EN/HI/KN toggle, `112` lock, `/staff` real login, all 8 modules, Sign Out | **PASS** (`0` console/page errors, `scrollWidth <= innerWidth`) |
 | Physical Voice & TTS | Physical Hardware | [MANUAL_VOICE_ACCEPTANCE.md](./MANUAL_VOICE_ACCEPTANCE.md) | **PENDING** |
 
 ---
@@ -68,8 +65,7 @@ npm.cmd run dev
 
 ---
 
-## 5. Exact Remaining Actions Before `day3-complete-candidate` Tag
+## 5. Browser Fix & Technical Closure Checkpoint
 
-1. Populate `SUPABASE_ANON_KEY` (and `SUPABASE_SERVICE_ROLE_KEY` for admin script execution) in `C:\Users\moham\CareLoop-AI\.env`.
-2. Provision synthetic staff users via `backend/scripts/provision_staff.py`, then test real `/staff` sign-in, refresh, role tabs, handoff claim/resolve, and sign-out.
-3. Launch Chrome with remote debugging (`chrome://inspect/#remote-debugging`) and run visual responsive checks at `360px`, `768px`, `1280px`, and `1440px`, plus physical microphone/TTS acceptance in [MANUAL_VOICE_ACCEPTANCE.md](./MANUAL_VOICE_ACCEPTANCE.md).
+- Live browser QA uncovered and resolved a React `useCallback`/`setAuthSession` object-identity loop in `StaffDashboardPage.tsx` (which had been cancelling tab loads) and an inline favicon SVG was added in `frontend/index.html` for `0` console 404s, plus `envDir: ".."` in `frontend/vite.config.ts`.
+- Complete technical baseline tagged **`day3-complete-candidate`** on `day3-reliability-v2`; physical microphone/speaker checks remain **`PENDING`** in [MANUAL_VOICE_ACCEPTANCE.md](./MANUAL_VOICE_ACCEPTANCE.md).

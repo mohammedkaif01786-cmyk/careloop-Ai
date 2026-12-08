@@ -26,7 +26,7 @@ cd C:\Users\moham\CareLoop-AI\backend
 .\.venv\Scripts\python.exe scripts\provision_staff.py --email receptionist.demo@careloop.local --full-name "Maya Reception" --role receptionist
 .\.venv\Scripts\python.exe scripts\provision_staff.py --email supervisor.demo@careloop.local --full-name "Arjun Supervisor" --role supervisor
 ```
-*(If `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_ANON_KEY` is not populated in `.env`: create users in Supabase Dashboard → Authentication → Users, insert matching `user_id` rows into `staff_profiles`, and configure `SUPABASE_ANON_KEY` for `/api/v1/staff/auth/login`.)*
+*(Verified live via `verify_phase1_supabase_auth.py` and headless Chrome Playwright `/staff` sign-in across Receptionist & Supervisor accounts; physical demo operators should set their own password interactively via `provision_staff.py`.)*
 
 ---
 
