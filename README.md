@@ -30,11 +30,11 @@ CareLoop AI is a deterministic-first, voice-capable hospital receptionist MVP bu
 
 ---
 
-- **Voice Assistant 2.0 & Multilingual Support (Day 2 Final)**:
-  - **Modes**: Manual Voice Mode (dictate, edit, send) and Smart Conversation Mode (consent-gated continuous turn-taking with cancellable pause grace, automatic pause on confirmation/clinical lock/HTTP 202 recovery/tab hide, and **Interrupt & Speak** half-duplex TTS interruption).
-  - **Context-Aware Numerical & Indian Date Normalization**: Bare spoken digit runs (`"Nine nine zero zero zero zero seven seven two two"` -> `9900007722`), `double`/`triple` digit phrases, mixed words/digits, Unicode native digits, and spoken dates (`"Fifteenth June two thousand two"` -> `15-06-2002`) formatted cleanly as `DD-MM-YYYY` in patient-facing UI while keeping ISO `YYYY-MM-DD` internally.
-  - **Multilingual Workflow**: Centralized language layer (`en-IN` default, `hi-IN`, `kn-IN`, `ur-IN` RTL, `en-US` fallback) with native-language deterministic templates, Unicode name/date/digit preservation, multilingual clinical safety pre-screening (`112`), and runtime native TTS voice detection (never silently speaking Hindi/Kannada/Urdu in an English voice).
-  - **Compatibility & Diagnostics**: `phrases-not-supported` safely disabled by default with one-time standard fallback, `VoiceTranscriptTracker` duplicate prevention, live Web Audio RMS microphone indicator, and `performance.now()` latency diagnostics.
+- **Voice Assistant 2.0 & Three-Language Support (Round 2 MVP)**:
+  - **Modes**: Manual Voice Mode (dictate, edit, send) and Smart Conversation Mode (consent-gated continuous turn-taking with adaptive silence grace `computeAdaptiveGraceMs`, instant **Send Now** override, automatic pause on confirmation/clinical lock/HTTP 202 recovery/tab hide, and **Interrupt & Speak** half-duplex TTS interruption).
+  - **Context-Aware Numerical & Indian Date Normalization**: Bare spoken digit runs (`"Nine nine zero zero zero zero seven seven two two"` -> `9900007722`), `double`/`triple` digit phrases, mixed words/digits, Devanagari (`०-९`) and Kannada (`೦-೯`) digits, and spoken dates (`"Fifteenth June two thousand two"` -> `15-06-2002`) formatted cleanly as `DD-MM-YYYY` in patient-facing UI while keeping ISO `YYYY-MM-DD` internally.
+  - **Three Supported Languages**: Strictly **English (`en-IN`)**, **Hindi (`hi-IN` & Hinglish)**, and **Kannada (`kn-IN` & Kanglish)** sharing one deterministic orchestrator, PostgreSQL schema, proactive upcoming-date fallback, multilingual `112` safety pre-screening, and runtime native TTS voice detection (never silently speaking Hindi/Kannada in an English voice). Legacy `ur-IN` requests fall back safely to `en-IN`.
+  - **Compatibility & Diagnostics**: `phrases-not-supported` safely disabled by default with one-time standard fallback, `VoiceTranscriptTracker` duplicate prevention, live Web Audio RMS microphone indicator, and `performance.now()` latency diagnostics (`Mic Startup`, `First Interim`, `Final Result`, `End-of-Speech Wait`, `Backend Turn`, `TTS Startup`, `Total Turn`). See [INTERRUPTED_DEVELOPMENT_RECOVERY_REPORT.md](./docs/INTERRUPTED_DEVELOPMENT_RECOVERY_REPORT.md).
 
 ## Clinical Safety Limitations
 
@@ -114,7 +114,7 @@ npm.cmd run build
 ## Known Limitations & Remaining Roadmap
 
 - **Current Verified Limitations**:
-  - **Voice Input & Browser Compatibility**: English `SpeechRecognition`/`webkitSpeechRecognition` (`en-IN` / `en-US`) and `speechSynthesis` depend on browser vendor support (for example Chromium/Edge/Chrome; Firefox or headless browsers without Web Speech support gracefully fall back to text input). Browser speech recognition may route audio through external vendor speech services; speech processing is not guaranteed purely local.
+  - **Voice Input & Browser Compatibility**: Browser `SpeechRecognition`/`webkitSpeechRecognition` (`en-IN`, `hi-IN`, `kn-IN` with internal `en-US` recognition fallback) and `speechSynthesis` depend on browser/OS support (Chromium/Edge/Chrome recommended; browsers without Web Speech support gracefully fall back to text input). Browser speech recognition may route audio through external vendor speech services; speech processing is not guaranteed purely local.
   - **Staff Dashboard & Background Worker**: Supabase Auth JWKS staff acknowledgement/resolution UI and autonomous background recovery/SLA sweeps remain for the next milestone (`Emergency assistance`, `Clinical staff`, `Reception` remain demonstration queue labels).
   - **Privacy & Redaction Boundaries**: Local demographic intake (`demographic_parser.py` & `registration_data`) avoids sending routine registration details to Gemini, and pre-Gemini regex sanitization blocks secret-like tokens; however, heuristic filtering on arbitrary free text does not guarantee complete privacy protection.
   - **Session Storage Trade-off**: Demonstration credentials (`sessionId`, `X-Session-Token`) are stored in browser `sessionStorage` (tab-scoped, vulnerable to XSS if untrusted scripts ran); production healthcare deployments should use `HttpOnly`, `Secure`, `SameSite` cookies.

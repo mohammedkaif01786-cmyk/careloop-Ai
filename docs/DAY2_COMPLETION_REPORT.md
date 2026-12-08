@@ -22,9 +22,10 @@
 
 ## 2. Integration Test Coverage Reconciliation
 
-- Total collected in `tests/integration/`: **23** tests (`17` original deterministic DB tests + `4` new live multilingual DB journey tests in `test_day2_multilingual_live.py` + `2` live Gemini tests).
-- Earlier `5`-test run executed only 3 integration files (`test_day2_conversation_api_live.py`, `test_day2_clinical_safety_live.py`, `test_day2_phase4b2_controlled_failures_live.py`) with `-k "not live_gemini"`.
+- Total collected in `tests/integration/`: **23** tests (`17` original deterministic DB tests + `4` live EN/HI/KN + legacy-fallback DB tests in `test_day2_multilingual_live.py` + `2` live Gemini tests).
 - Final technical closure runs **all 21 deterministic live PostgreSQL integration tests** (`-k "not live_gemini"`), with `2` live Gemini API tests deselected to conserve quota.
+
+> **Round 2 Polish Update (`round2-mvp-polished-candidate`)**: Urdu (`ur-IN`) was removed as a supported product language in favor of **English (`en-IN`)**, **Hindi (`hi-IN`)**, and **Kannada (`kn-IN`)**, while preserving safe legacy `ur-IN -> en-IN` fallback and general clinical safety screening. See [INTERRUPTED_DEVELOPMENT_RECOVERY_REPORT.md](./INTERRUPTED_DEVELOPMENT_RECOVERY_REPORT.md), [MVP_PERFORMANCE_AUDIT.md](./MVP_PERFORMANCE_AUDIT.md), and [MVP_TEN_PASS_QUALITY_AUDIT.md](./MVP_TEN_PASS_QUALITY_AUDIT.md).
 
 ---
 

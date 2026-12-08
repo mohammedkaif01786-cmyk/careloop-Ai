@@ -119,6 +119,8 @@ def normalize_email(raw_email: Optional[str]) -> Optional[str]:
 def record_patient_consent(
     session: Dict[str, Any],
     req: ConsentActionRequest,
+    *,
+    target_fsm_override: Optional[str] = None,
 ) -> ConsentActionResponse:
     """Persist explicit consent grant, decline, or withdrawal for an authorized session."""
     if is_session_clinically_locked(session):
@@ -131,7 +133,9 @@ def record_patient_consent(
     if req.action == "grant":
         new_consent_status = "granted"
         granted_at = now_utc
-        new_fsm = "IDENTIFYING" if not session.get("patient_id") else "SLOT_SELECTION"
+        new_fsm = target_fsm_override or (
+            "IDENTIFYING" if not session.get("patient_id") else "SLOT_SELECTION"
+        )
         msg = "Explicit consent recorded. You may proceed with synthetic registration or booking."
         event_type = "consent_granted"
     else:

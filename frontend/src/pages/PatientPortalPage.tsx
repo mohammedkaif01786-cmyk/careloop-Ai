@@ -35,13 +35,13 @@ import {
 } from "../utils/safetyAndRecovery.ts";
 import {
   classifyRecognitionRecovery,
+  computeAdaptiveGraceMs,
   detachAndAbortRecognition,
   isSpeechSynthesisSupported,
   MAX_SMART_RECOVERY_RETRIES,
   MicAudioLevelMonitor,
   probeSpeechCapabilities,
   resolveEffectiveVoiceMachineState,
-  SILENCE_GRACE_MS,
   speakSanitizedResponse,
   VoiceLatencyTracker,
   VoiceTranscriptTracker,
@@ -54,7 +54,6 @@ import {
   type VoiceMode,
 } from "../utils/voiceController.ts";
 import {
-  getLanguageMetadata,
   getLanguageSwitchNotice,
   getMissingNativeVoiceNotice,
 } from "../utils/i18n.ts";
@@ -784,7 +783,11 @@ export function PatientPortalPage() {
       }
       const trimmed = finalText.trim();
       if (!trimmed) return;
-      const delayMs = SILENCE_GRACE_MS[silenceGraceRef.current] ?? 1250;
+      const delayMs = computeAdaptiveGraceMs(
+        silenceGraceRef.current,
+        trimmed,
+        expectedFieldRef.current,
+      );
       setAutoSubmitPending(true);
       setMachineState("FINALIZING");
       autoSubmitTimerRef.current = window.setTimeout(() => {
@@ -797,6 +800,16 @@ export function PatientPortalPage() {
     },
     [cancelPendingAutoSubmit],
   );
+
+  const handleSendAutoSubmitNow = useCallback(() => {
+    cancelPendingAutoSubmit();
+    const latestDraft = draftMessageRef.current.trim();
+    if (!latestDraft || busyRef.current) {
+      setMachineState(listening ? "LISTENING" : "IDLE");
+      return;
+    }
+    void submitVoiceTurnRef.current?.(latestDraft);
+  }, [cancelPendingAutoSubmit, listening]);
 
   const startListening = useCallback((opts?: { disablePhraseBiasing?: boolean }) => {
     if (listening || recognitionRef.current) {
@@ -1472,7 +1485,6 @@ export function PatientPortalPage() {
           {/* Conversation Transcript & Text Composer */}
           <section
             className="card chat-card"
-            dir={getLanguageMetadata(speechLocale).dir}
             aria-label="Conversation transcript"
           >
             <div className="panel-header-row">
@@ -1549,6 +1561,7 @@ export function PatientPortalPage() {
                 cancelPendingAutoSubmit();
                 setMachineState(listening ? "LISTENING" : "IDLE");
               }}
+              onSendAutoSubmitNow={handleSendAutoSubmitNow}
               onToggleTts={() => {
                 setTtsEnabled((prev) => {
                   const next = !prev;

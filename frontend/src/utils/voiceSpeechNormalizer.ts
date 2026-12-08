@@ -185,19 +185,6 @@ const MONTH_CANONICAL: Record<string, { num: number; label: string }> = {
   "ಅಕ್ಟೋಬರ್": { num: 10, label: "October" },
   "ನವೆಂಬರ್": { num: 11, label: "November" },
   "ಡಿಸೆಂಬರ್": { num: 12, label: "December" },
-  // Urdu month names
-  "جنوری": { num: 1, label: "January" },
-  "فروری": { num: 2, label: "February" },
-  "مارچ": { num: 3, label: "March" },
-  "اپریل": { num: 4, label: "April" },
-  "مئی": { num: 5, label: "May" },
-  "جون": { num: 6, label: "June" },
-  "جولائی": { num: 7, label: "July" },
-  "اگست": { num: 8, label: "August" },
-  "ستمبر": { num: 9, label: "September" },
-  "اکتوبر": { num: 10, label: "October" },
-  "نومبر": { num: 11, label: "November" },
-  "دسمبر": { num: 12, label: "December" },
 };
 
 const ONES_AND_TEENS: Record<string, number> = {
@@ -351,9 +338,6 @@ const EXACT_DIGIT_WORDS: Record<string, string> = {
   // Kannada digit words
   "ಸೊನ್ನೆ": "0", "ಒಂದು": "1", "ಎರಡು": "2", "ಮೂರು": "3", "ನಾಲ್ಕು": "4",
   "ಐದು": "5", "ಆರು": "6", "ಏಳು": "7", "ಎಂಟು": "8", "ಒಂಬತ್ತು": "9",
-  // Urdu digit words
-  "صفر": "0", "زیرو": "0", "ایک": "1", "دو": "2", "تین": "3", "چار": "4",
-  "پانچ": "5", "چھ": "6", "سات": "7", "آٹھ": "8", "نو": "9",
 };
 
 // Common acoustic confusions ONLY considered inside verified numerical phone sequences
@@ -372,8 +356,6 @@ const MULTIPLIER_WORDS: Record<string, number> = {
   "ट्रिपल": 3,
   "ಡಬಲ್": 2,
   "ಟ್ರಿಪಲ್": 3,
-  "ڈبل": 2,
-  "ٹرپل": 3,
 };
 
 export interface ParsedSpokenPhoneResult {
@@ -391,8 +373,7 @@ export function parseSpokenPhoneDigits(
 ): ParsedSpokenPhoneResult {
   const cleaned = normalizeUnicodeDigits(rawSeq).trim();
   const tokens = cleaned.toLowerCase().replace(/-/g, " ").split(/\s+/).filter(Boolean);
-  let hasPlus =
-    cleaned.startsWith("+") || tokens[0] === "plus" || tokens[0] === "प्लस" || tokens[0] === "پلس";
+  let hasPlus = cleaned.startsWith("+") || tokens[0] === "plus" || tokens[0] === "प्लस";
   let digits = "";
   let usedAcousticSubstitution = false;
 
@@ -407,7 +388,7 @@ export function parseSpokenPhoneDigits(
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
-    if ((tok === "plus" || tok === "प्लस" || tok === "پلس") && i === 0) {
+    if ((tok === "plus" || tok === "प्लस") && i === 0) {
       hasPlus = true;
       continue;
     }
@@ -484,7 +465,7 @@ export function parseSpokenPhoneDigits(
 }
 
 const PHONE_LABELED_REGEX =
-  /(?:^|\b)((?:my\s+)?(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?|फ़ोन(?:\s*नंबर)?|मोबाइल(?:\s*नंबर)?|ಫೋನ್(?:\s*ನಂಬರ್)?|ಮೊಬೈಲ್|فون(?:\s*نمبر)?|موبائل(?:\s*نمبر)?)\s*(?::|=|\bis\b|\bहै\b|\bಇದೆ\b|\bہے\b)?\s*)([^\n,.;|]{3,120})/gi;
+  /(?:^|\b)((?:my\s+)?(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?|फ़ोन(?:\s*नंबर)?|मोबाइल(?:\s*नंबर)?|ಫೋನ್(?:\s*ನಂಬರ್)?|ಮೊಬೈಲ್)\s*(?::|=|\bis\b|\bहै\b|\bಇದೆ\b)?\s*)([^\n,.;|]{3,120})/gi;
 
 function isDigitLikeToken(tok: string, allowAcoustic: boolean): boolean {
   const lower = tok.toLowerCase();
@@ -493,7 +474,6 @@ function isDigitLikeToken(tok: string, allowAcoustic: boolean): boolean {
     lower in MULTIPLIER_WORDS ||
     lower === "plus" ||
     lower === "प्लस" ||
-    lower === "پلس" ||
     /^\+?\d+$/.test(lower) ||
     (allowAcoustic && lower in ACOUSTIC_DIGIT_ALIASES)
   );
@@ -721,7 +701,7 @@ export function prepareVoiceTranscript(
     return {
       originalText: collapsed,
       normalizedText: finalNormalized,
-      clarificationNotice: `I recognized ${phonePass.digitCount} digits. Please provide all 10 digits or edit below before sending.`,
+      clarificationNotice: `The phone number appears to contain only ${phonePass.digitCount} digits. Could you please repeat the complete 10-digit mobile number or edit below?`,
       safeForAutoSubmit: false,
       phoneIssueDetected: true,
     };
@@ -777,16 +757,12 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
         return "कृपया स्क्रीन पर अपने विवरण की समीक्षा करें और जारी रखने के लिए Confirm पर क्लिक करें।";
       if (respLang.startsWith("kn"))
         return "ದಯವಿಟ್ಟು ಪರದೆಯ ಮೇಲೆ ನಿಮ್ಮ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು Confirm ಒತ್ತಿರಿ.";
-      if (respLang.startsWith("ur"))
-        return "براہِ کرم اسکرین پر اپنی تفصیلات دیکھیں اور Confirm پر کلک کریں۔";
     }
     if (stage === "VERIFIED_BOOKING" && response.booking_verification_status?.verified_post_commit) {
       if (respLang.startsWith("hi"))
         return "आपका अपॉइंटमेंट पक्का और सत्यापित हो गया है। कृपया अपनी रसीद सुरक्षित रखें।";
       if (respLang.startsWith("kn"))
         return "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ ಮತ್ತು ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ.";
-      if (respLang.startsWith("ur"))
-        return "آپ کی اپائنٹمنٹ تصدیق شدہ اور محفوظ ہو گئی ہے۔";
     }
     return backendMsg;
   }

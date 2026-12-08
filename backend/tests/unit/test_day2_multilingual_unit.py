@@ -1,4 +1,4 @@
-"""Unit tests for Hindi, Kannada, and Urdu multilingual safety, localization, and parsing."""
+"""Unit tests for English, Hindi, and Kannada multilingual safety, localization, Urdu removal, and parsing."""
 
 from __future__ import annotations
 
@@ -39,21 +39,24 @@ def test_multilingual_clinical_safety_preserves_original_utterance_screening() -
 
 
 def test_multilingual_demographics_preserve_native_names_and_dates() -> None:
-    """Extract Hindi/Kannada/Urdu names verbatim and parse native-script dates/digits locally."""
+    """Extract English, Hindi, and Kannada names verbatim and parse native-script dates/digits locally."""
     hi_dob = parse_dob_indian("१५ जून २००२")
     assert hi_dob.iso_date == "2002-06-15"
 
     kn_dob = parse_dob_indian("೧೫ ಜೂನ್ ೨೦೦೨")
     assert kn_dob.iso_date == "2002-06-15"
 
-    ur_dob = parse_dob_indian("۱۵ جون ۲۰۰۲")
-    assert ur_dob.iso_date == "2002-06-15"
-
     hi_demo = extract_local_demographics("मेरा नाम अर्जुन डेमो है", fsm_state="REGISTERING")
     assert hi_demo.full_name == "अर्जुन डेमो"
 
+    hinglish_demo = extract_local_demographics("mera naam Arjun Demo hai", fsm_state="REGISTERING")
+    assert hinglish_demo.full_name == "Arjun Demo"
+
     kn_demo = extract_local_demographics("ನನ್ನ ಹೆಸರು ಅರ್ಜುನ್ ಡೆಮೋ", fsm_state="REGISTERING")
     assert kn_demo.full_name == "ಅರ್ಜುನ್ ಡೆಮೋ"
+
+    kanglish_demo = extract_local_demographics("nanna hesaru Arjun Demo", fsm_state="REGISTERING")
+    assert kanglish_demo.full_name == "Arjun Demo"
 
 
 def test_orchestrator_returns_localized_responses_for_hi_kn_ur(monkeypatch) -> None:
@@ -138,17 +141,30 @@ def test_orchestrator_returns_localized_responses_for_hi_kn_ur(monkeypatch) -> N
     assert r_kn.response_language == "kn-IN"
     assert "ಸಮ್ಮತಿ" in r_kn.assistant_message
 
-    # Urdu consent request
+    # Unsupported locale ("ur-IN") safely falls back to English without error
     r_ur = conversation_service.process_conversation_turn(
         session=dict(state),
         req=ConversationTurnRequest(
             session_id=sid,
-            message="مجھے ڈاکٹر سے اپائنٹمنٹ لینی ہے",
+            message="I need a doctor appointment",
             preferred_language="ur-IN",
         ),
     )
-    assert r_ur.response_language == "ur-IN"
-    assert "رضامندی" in r_ur.assistant_message
+    assert r_ur.response_language == "en-IN"
+    assert "consent" in r_ur.assistant_message.lower()
+
+    # Repeat request clarifies the current step cleanly without mutating consent
+    r_repeat = conversation_service.process_conversation_turn(
+        session=dict(state),
+        req=ConversationTurnRequest(
+            session_id=sid,
+            message="Can you repeat that?",
+            preferred_language="en-IN",
+        ),
+    )
+    assert r_repeat.response_language == "en-IN"
+    assert r_repeat.nlu_status == "not_invoked_repeat_request"
+    assert "consent" in r_repeat.assistant_message.lower()
 
 
 def test_multilingual_clinical_red_team_and_gemini_privacy() -> None:

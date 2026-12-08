@@ -1,4 +1,4 @@
-"""Live PostgreSQL database-backed end-to-end journeys for en-IN, hi-IN, kn-IN, and ur-IN."""
+"""Live PostgreSQL database-backed end-to-end journeys for en-IN, hi-IN, and kn-IN (with safe ur-IN fallback check)."""
 
 from __future__ import annotations
 
@@ -67,14 +67,6 @@ def _cleanup(db_url: str, *, session_ids: List[str], patient_ids: List[str]) -> 
             "ಅರ್ಜುನ್ ಡೆಮೋ",
             "ಕಾರ್ಡಿಯಾಲಜಿ ವಿಭಾಗ ಬೇಕು",
             "ನನಗೆ ಎದೆ ನೋವು ಇದೆ",
-        ),
-        (
-            "ur-IN",
-            "جی ہاں میں رضامند ہوں",
-            "میرا نام ارجن ڈیمو ہے ۱۵ جون ۲۰۰۲ فون 9900007724",
-            "ارجن ڈیمو",
-            "کارڈیالوجی شعبہ چاہیے",
-            "مجھے سینے میں درد ہے",
         ),
     ],
 )
@@ -255,3 +247,84 @@ def test_live_multilingual_verified_booking_and_emergency_lock(
                     assert row is not None and row[0] == "confirmed"
     finally:
         _cleanup(db_url, session_ids=created_sessions, patient_ids=created_patients)
+
+
+def test_live_unsupported_urdu_locale_falls_back_to_english() -> None:
+    """Verify unsupported ur-IN requests and en-IN/hi-IN/kn-IN switches preserve session state."""
+    db_url = _require_live_db()
+    created_sessions: List[str] = []
+
+    try:
+        with TestClient(app) as client:
+            sess = client.post("/api/v1/sessions", json={"channel": "voice"}).json()
+            sid = sess["session_id"]
+            token = sess["session_token"]
+            created_sessions.append(sid)
+            mk_headers = lambda: {
+                "X-Session-Token": token,
+                "Idempotency-Key": f"idem-{uuid4().hex}",
+            }
+
+            # 1. Start in Hindi and collect partial demographics
+            r_consent = client.post(
+                "/api/v1/conversation/turn",
+                headers=mk_headers(),
+                json={
+                    "session_id": sid,
+                    "message": "हाँ मैं सहमत हूँ",
+                    "input_channel": "voice",
+                    "preferred_language": "hi-IN",
+                },
+            )
+            assert r_consent.status_code == 200
+            assert r_consent.json()["response_language"] == "hi-IN"
+
+            r_name = client.post(
+                "/api/v1/conversation/turn",
+                headers=mk_headers(),
+                json={
+                    "session_id": sid,
+                    "message": "मेरा नाम अर्जुन डेमो है",
+                    "input_channel": "voice",
+                    "preferred_language": "hi-IN",
+                },
+            )
+            assert r_name.status_code == 200
+            assert r_name.json()["collected_fields"]["full_name"] == "अर्जुन डेमो"
+
+            # 2. Switch mid-session to Kannada -> collected full_name and consent must remain intact
+            r_kn = client.post(
+                "/api/v1/conversation/turn",
+                headers=mk_headers(),
+                json={
+                    "session_id": sid,
+                    "message": "ನನ್ನ ಹುಟ್ಟಿದ ದಿನಾಂಕ 15-06-2002",
+                    "input_channel": "voice",
+                    "preferred_language": "kn-IN",
+                },
+            )
+            assert r_kn.status_code == 200
+            kn_body = r_kn.json()
+            assert kn_body["response_language"] == "kn-IN"
+            assert kn_body["collected_fields"]["full_name"] == "अर्जुन डेमो"
+            assert kn_body["collected_fields"]["dob"] == "2002-06-15"
+
+            # 3. Legacy/unsupported ur-IN turn falls back to English without losing patient data
+            r_ur = client.post(
+                "/api/v1/conversation/turn",
+                headers=mk_headers(),
+                json={
+                    "session_id": sid,
+                    "message": "repeat",
+                    "input_channel": "voice",
+                    "preferred_language": "ur-IN",
+                },
+            )
+            assert r_ur.status_code == 200
+            ur_body = r_ur.json()
+            assert ur_body["response_language"] == "en-IN"
+            assert ur_body["session_state"]["consent_status"] == "granted"
+            assert ur_body["collected_fields"]["full_name"] == "अर्जुन डेमो"
+            assert ur_body["collected_fields"]["dob"] == "2002-06-15"
+    finally:
+        _cleanup(db_url, session_ids=created_sessions, patient_ids=[])

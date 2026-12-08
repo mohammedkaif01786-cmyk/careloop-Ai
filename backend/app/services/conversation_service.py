@@ -42,10 +42,12 @@ from app.services.handoff_service import create_handoff_ticket
 from app.services.localization import (
     extract_multilingual_department,
     extract_multilingual_relative_date,
+    GREETING_OR_HELP_PATTERN,
     localize_template,
     MULTILINGUAL_CONSENT_DECLINE,
     MULTILINGUAL_CONSENT_GRANT,
     normalize_language_code,
+    REPEAT_REQUEST_PATTERN,
 )
 from app.services.patient_service import (
     confirm_patient_registration,
@@ -275,10 +277,12 @@ def _format_patient_registration_prompt(
     base = f"To complete your synthetic registration, please share your {missing_text}."
     if hints:
         return f"{' '.join(hints)} {base}"
+    if missing_reg == ["full_name"]:
+        return "May I have your full name?"
     if missing_reg == ["dob"]:
-        return f"{base} You can enter DD-MM-YYYY (e.g. 15-06-2002), DD/MM/YYYY, or '15 June 2002'."
+        return "Thank you. What is your date of birth? (e.g. 15-06-2002)"
     if missing_reg == ["phone"]:
-        return f"{base} You can enter a 10-digit or +91 number (e.g. 9900007722 or +91 99000 07722)."
+        return "Thank you. Please tell me your 10-digit synthetic mobile number (e.g. 9900007722)."
     return base
 
 
@@ -305,18 +309,23 @@ def _save_turn_idempotency(
     scoped_key: str,
     req_hash: str,
     resp_obj: ConversationTurnResponse,
+    *,
+    conn: Optional[Any] = None,
 ) -> None:
-    with get_db_connection() as conn:
+    sql = """
+        INSERT INTO idempotency_keys (key, endpoint, request_hash, response_status, response_body, expires_at)
+        VALUES (%s, 'conversation/turn', %s, 200, %s::jsonb, now() + interval '24 hours')
+        ON CONFLICT (key) DO NOTHING
+    """
+    params = (scoped_key, req_hash, json.dumps(resp_obj.model_dump(mode="json")))
+    if conn is not None:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO idempotency_keys (key, endpoint, request_hash, response_status, response_body, expires_at)
-                VALUES (%s, 'conversation/turn', %s, 200, %s::jsonb, now() + interval '24 hours')
-                ON CONFLICT (key) DO NOTHING
-                """,
-                (scoped_key, req_hash, json.dumps(resp_obj.model_dump(mode="json"))),
-            )
-        conn.commit()
+            cur.execute(sql, params)
+        return
+    with get_db_connection() as local_conn:
+        with local_conn.cursor() as cur:
+            cur.execute(sql, params)
+        local_conn.commit()
 
 
 def process_conversation_turn(
@@ -590,25 +599,20 @@ def process_conversation_turn(
                 )
             )
         if CONSENT_GRANT_PATTERN.search(req.message) or MULTILINGUAL_CONSENT_GRANT.search(req.message):
-            record_patient_consent(session, ConsentActionRequest(action="grant"))
-            fresh = _refresh_session_row(session_id)
-            # Transition into REGISTRATION (if unregistered) or DEPARTMENT_SELECTION
-            target_fsm = "REGISTERING" if not fresh.get("patient_id") else "SLOT_SELECTION"
-            with get_db_connection() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "UPDATE conversation_sessions SET fsm_state = %s, updated_at = now() WHERE id = %s",
-                        (target_fsm, str(session_id)),
-                    )
-                conn.commit()
+            target_fsm = "REGISTERING" if not session.get("patient_id") else "SLOT_SELECTION"
+            c_res = record_patient_consent(
+                session,
+                ConsentActionRequest(action="grant"),
+                target_fsm_override=target_fsm,
+            )
             fresh = _refresh_session_row(session_id)
             stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
             prompt = (
                 localize_template(lang, "consent_granted_register")
-                or "Thank you for consenting to synthetic demonstration registration. Please share your full name, date of birth (DD-MM-YYYY), and synthetic contact phone number."
-                if target_fsm == "REGISTERING"
+                or "Welcome! With your permission recorded, may I have your full name, date of birth (DD-MM-YYYY), and 10-digit synthetic phone number?"
+                if c_res.fsm_state == "REGISTERING" or target_fsm == "REGISTERING"
                 else localize_template(lang, "consent_granted_dept")
-                or "Thank you. Which department would you like (Primary Care, Cardiology, Pediatrics, or Urgent Care)?"
+                or "Thank you. Which department would you prefer — Primary Care, Cardiology, Pediatrics, or Urgent Care?"
             )
             return _finalize(
                 ConversationTurnResponse(
@@ -631,7 +635,36 @@ def process_conversation_turn(
                 )
             )
 
+        # Handle explicit user request to repeat current instructions without counting as unclear
+        if REPEAT_REQUEST_PATTERN.search(req.message):
+            stage = map_workflow_stage(session["fsm_state"], session.get("collected_slots") or {})
+            collected = session.get("collected_slots") or {}
+            repeat_msg = localize_template(lang, "consent_required") or (
+                "Hello, welcome to CareLoop AI Reception. Please grant synthetic consent before continuing."
+            )
+            return _finalize(
+                ConversationTurnResponse(
+                    assistant_message=repeat_msg,
+                    session_state=SessionStageInfo(
+                        fsm_state=session["fsm_state"],
+                        workflow_stage=stage,  # type: ignore[arg-type]
+                        consent_status=session["consent_status"],
+                        patient_id=session.get("patient_id"),
+                        last_checkpoint_seq=session["last_checkpoint_seq"],
+                    ),
+                    collected_fields=_sanitize_collected_fields(collected),
+                    missing_fields=_missing_fields_for_stage(stage, collected, session["consent_status"]),
+                    permitted_next_action="follow_verified_workflow",
+                    safety_status=SafetyStatusSummary(
+                        classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                        is_locked_clinical=False,
+                    ),
+                    nlu_status="not_invoked_repeat_request",
+                )
+            )
+
         # Prompt for explicit consent (move GREETING -> CONSENT)
+        fresh_consent_row: Optional[Dict[str, Any]] = None
         with get_db_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -642,15 +675,22 @@ def process_conversation_turn(
                     """,
                     (str(session_id),),
                 )
-            append_ledger_event(
+            ledger_row = append_ledger_event(
                 conn,
                 session_id=session_id,
                 event_type="consent_requested",
                 input_channel=req.input_channel,
                 redacted_summary="Requested explicit synthetic consent before collecting demographics.",
             )
+            if isinstance(ledger_row, dict) and "seq" in ledger_row:
+                fresh_consent_row = {
+                    "fsm_state": "CONSENT" if session["fsm_state"] == "GREETING" else session["fsm_state"],
+                    "consent_status": session["consent_status"],
+                    "patient_id": session.get("patient_id"),
+                    "last_checkpoint_seq": ledger_row["seq"],
+                }
             conn.commit()
-        fresh = _refresh_session_row(session_id)
+        fresh = fresh_consent_row or _refresh_session_row(session_id)
         return _finalize(
             ConversationTurnResponse(
                 assistant_message=(
@@ -784,6 +824,44 @@ def process_conversation_turn(
                 )
             )
 
+    if REPEAT_REQUEST_PATTERN.search(req.message):
+        stage = map_workflow_stage(session["fsm_state"], session.get("collected_slots") or {})
+        collected = session.get("collected_slots") or {}
+        if not session.get("patient_id") and session["fsm_state"] in {"REGISTERING", "IDENTIFYING"}:
+            missing_reg = [f for f in ("full_name", "dob", "phone") if not collected.get(f)]
+            repeat_msg = _format_patient_registration_prompt(missing_reg, [], lang=lang)
+        elif stage == "DEPARTMENT_SELECTION":
+            repeat_msg = localize_template(lang, "dept_selection") or (
+                "Which clinic department would you prefer — Primary Care, Cardiology, Pediatrics, or Urgent Care?"
+            )
+        elif stage in {"REGISTRATION_CONFIRMATION", "BOOKING_CONFIRMATION"}:
+            repeat_msg = localize_template(
+                lang,
+                "reg_confirm_ready" if stage == "REGISTRATION_CONFIRMATION" else "booking_confirm_ready",
+            ) or "Please review your details on screen and click Confirm to continue."
+        else:
+            repeat_msg = localize_template(lang, "dept_selection") or "Please select a department or time slot on screen."
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=repeat_msg,
+                session_state=SessionStageInfo(
+                    fsm_state=session["fsm_state"],
+                    workflow_stage=stage,  # type: ignore[arg-type]
+                    consent_status=session["consent_status"],
+                    patient_id=session.get("patient_id"),
+                    last_checkpoint_seq=session["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(collected),
+                missing_fields=_missing_fields_for_stage(stage, collected, session["consent_status"]),
+                permitted_next_action="follow_verified_workflow",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status="not_invoked_repeat_request",
+            )
+        )
+
     # 6. Local deterministic extraction + Privacy-Hardened Gemini NLU (NO DB lock held!)
     expected_seq = session["last_checkpoint_seq"]
     local_demo = extract_local_demographics(req.message, fsm_state=session["fsm_state"])
@@ -824,11 +902,29 @@ def process_conversation_turn(
         and session["fsm_state"] in {"REGISTERING", "IDENTIFYING"}
         and (has_local_demographics or not privacy_report.should_invoke_gemini)
     )
+    is_deterministic_production_route = (
+        nlu_callable is extract_administrative_intent
+        and (
+            req.selected_schedule_slot_id is not None
+            or bool(GREETING_OR_HELP_PATTERN.match(req.message))
+            or bool(
+                local_proposal.intent == "book_appointment"
+                and (
+                    local_proposal.extracted_fields.specialty
+                    or local_proposal.extracted_fields.preferred_date_text
+                )
+            )
+        )
+    )
 
     if is_routine_registration:
         # Never send routine demographic collection turns to external Gemini NLU.
         proposal = local_proposal
         nlu_status = "not_invoked_local_registration"
+    elif is_deterministic_production_route:
+        # Fast deterministic routing avoids external Gemini latency when structured intent/department is already unambiguous.
+        proposal = local_proposal
+        nlu_status = "not_invoked_deterministic_route"
     elif not privacy_report.should_invoke_gemini:
         proposal = local_proposal
         nlu_status = (
@@ -973,7 +1069,7 @@ def process_conversation_turn(
                 """,
                 (target_fsm, json.dumps(new_slots), str(session_id)),
             )
-            append_ledger_event(
+            step_ledger = append_ledger_event(
                 conn,
                 session_id=session_id,
                 event_type="conversation_turn_checkpoint",
@@ -998,7 +1094,8 @@ def process_conversation_turn(
         fresh = _refresh_session_row(session_id)
         return _finalize(
             ConversationTurnResponse(
-                assistant_message="Your request remained unclear after clarification, so I have created a reception handoff ticket.",
+                assistant_message=localize_template(lang, "unclear_handoff")
+                or "Your request remained unclear after clarification, so I have created a reception handoff ticket.",
                 session_state=SessionStageInfo(
                     fsm_state=fresh["fsm_state"],
                     workflow_stage="HANDOFF",
@@ -1018,7 +1115,15 @@ def process_conversation_turn(
             )
         )
 
-    fresh = _refresh_session_row(session_id)
+    if isinstance(step_ledger, dict) and "seq" in step_ledger:
+        fresh = {
+            **session,
+            "fsm_state": target_fsm,
+            "collected_slots": new_slots,
+            "last_checkpoint_seq": step_ledger["seq"],
+        }
+    else:
+        fresh = _refresh_session_row(session_id)
 
     # 8. Deterministic stage progression: Registration Proposal vs Availability vs Booking Proposal
     if not fresh.get("patient_id") and target_fsm == "REGISTERING":
@@ -1118,6 +1223,22 @@ def process_conversation_turn(
     date_filter = date.fromisoformat(new_slots["preferred_date_ist"]) if new_slots.get("preferred_date_ist") else None
     avail = list_available_slots(specialty=specialty, date_ist=date_filter, limit=10)
     slots_list: List[AvailableSlotItem] = avail.slots
+    date_fallback_notice: Optional[str] = None
+    if date_filter is not None and not slots_list and not new_slots.get("schedule_slot_id"):
+        fallback_avail = list_available_slots(specialty=specialty, date_ist=None, limit=10)
+        if fallback_avail.slots:
+            slots_list = fallback_avail.slots
+            requested_ddmmyyyy = date_filter.strftime("%d-%m-%Y")
+            date_fallback_notice = (
+                localize_template(
+                    lang,
+                    "slots_date_fallback",
+                    count=len(slots_list),
+                    specialty=specialty,
+                    requested_date=requested_ddmmyyyy,
+                )
+                or f"No open {specialty} slots were available on {requested_ddmmyyyy}, so here are the next {len(slots_list)} upcoming {specialty} slots (times shown in Asia/Kolkata). Please select a slot to proceed."
+            )
 
     if new_slots.get("schedule_slot_id"):
         reason_text = new_slots.get("reason") or "Routine outpatient visit"
@@ -1200,7 +1321,8 @@ def process_conversation_turn(
     return _finalize(
         ConversationTurnResponse(
             assistant_message=(
-                localize_template(lang, "slots_found", count=len(slots_list), specialty=specialty)
+                date_fallback_notice
+                or localize_template(lang, "slots_found", count=len(slots_list), specialty=specialty)
                 or f"I found {len(slots_list)} open {specialty} slots (times shown in Asia/Kolkata). "
                 "Please select a slot to proceed to confirmation."
             ),

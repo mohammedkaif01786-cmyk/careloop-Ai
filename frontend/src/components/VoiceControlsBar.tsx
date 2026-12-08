@@ -44,6 +44,7 @@ interface VoiceControlsBarProps {
   onToggleManualListening: () => void;
   onInterruptAndSpeak: () => void;
   onCancelAutoSubmit: () => void;
+  onSendAutoSubmitNow: () => void;
   onToggleTts: () => void;
   onStopSpeaking: () => void;
   onReplayLastReply: () => void;
@@ -87,6 +88,7 @@ export function VoiceControlsBar({
   onToggleManualListening,
   onInterruptAndSpeak,
   onCancelAutoSubmit,
+  onSendAutoSubmitNow,
   onToggleTts,
   onStopSpeaking,
   onReplayLastReply,
@@ -353,15 +355,25 @@ export function VoiceControlsBar({
       {autoSubmitPending && (
         <div className="auto-submit-bar" role="status" aria-live="polite">
           <span>
-            Finalizing your spoken message shortly — review or edit below, or cancel to keep editing.
+            Finalizing your spoken message shortly — review or edit below, send now, or cancel to keep editing.
           </span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={onCancelAutoSubmit}
-          >
-            Cancel Auto-Send &amp; Edit
-          </button>
+          <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy}
+              onClick={onSendAutoSubmitNow}
+            >
+              Send Now
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onCancelAutoSubmit}
+            >
+              Cancel Auto-Send &amp; Edit
+            </button>
+          </div>
         </div>
       )}
 
@@ -412,8 +424,20 @@ export function VoiceControlsBar({
               <strong>{formatMs(latencyMetrics.finalResultMs)}</strong>
             </div>
             <div>
+              <span className="diag-key">End-of-Speech Wait:</span>{" "}
+              <strong>{formatMs(latencyMetrics.endOfSpeechWaitMs)}</strong>
+            </div>
+            <div>
               <span className="diag-key">Backend Turn:</span>{" "}
               <strong>{formatMs(latencyMetrics.backendResponseMs)}</strong>
+            </div>
+            <div>
+              <span className="diag-key">TTS Startup:</span>{" "}
+              <strong>{formatMs(latencyMetrics.ttsDelayMs)}</strong>
+            </div>
+            <div>
+              <span className="diag-key">Total Turn:</span>{" "}
+              <strong>{formatMs(latencyMetrics.totalTurnMs)}</strong>
             </div>
           </div>
           <p className="diag-honesty-note">

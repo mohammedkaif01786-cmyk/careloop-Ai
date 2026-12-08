@@ -57,19 +57,29 @@ Response Body (`ConversationTurnResponse`):
 
 ---
 
-## Day 2 Voice Assistant 2.0, Numerical Normalization & Multilingual Architecture
+## Day 2 Voice Assistant 2.0, Responsiveness & Three-Language Architecture
 
 - **Voice Assistant 2.0 (`voiceController.ts`, `VoiceControlsBar.tsx`, `PatientPortalPage.tsx`)**:
   - 11-state deterministic voice machine (`IDLE`, `STARTING`, `LISTENING`, `HEARING_SPEECH`, `FINALIZING`, `PROCESSING`, `SPEAKING`, `WAITING_FOR_CONFIRMATION`, `RECOVERY_PENDING`, `ERROR`, `STOPPED`).
   - `WebSpeechRecognitionProvider` runs `continuous = true` and `interimResults = true` with contextual phrase biasing disabled by default (`phrases-not-supported` single-attempt fallback) and `VoiceTranscriptTracker` slot-indexed deduplication.
-  - Real `performance.now()` latency diagnostics (`VoiceLatencyTracker`) and Web Audio RMS microphone level meter (`MicAudioLevelMonitor`).
+  - Adaptive Smart Conversation grace (`computeAdaptiveGraceMs`), instant **Send Now** finalization override, real `performance.now()` latency diagnostics (`VoiceLatencyTracker`, including `endOfSpeechWaitMs`, `ttsDelayMs`, and `totalTurnMs`), and Web Audio RMS microphone level meter (`MicAudioLevelMonitor`).
 - **Context-Aware Numerical & Indian Date Normalization (`voiceSpeechNormalizer.ts`, `demographic_parser.py`)**:
-  - Uses backend `workflow_stage` and `missing_fields` (`resolveExpectedField`) so bare spoken phone sequences (`"Nine nine zero zero zero zero seven seven two two"`), `double`/`triple` digit phrases, mixed words/digits, and Unicode native digits normalize to digits without requiring `"My phone number is"`.
+  - Uses backend `workflow_stage` and `missing_fields` (`resolveExpectedField`) so bare spoken phone sequences (`"Nine nine zero zero zero zero seven seven two two"`), `double`/`triple` digit phrases, mixed words/digits, and Devanagari/Kannada digits normalize cleanly without requiring `"My phone number is"`.
   - All patient-facing dates render in `DD-MM-YYYY` (`15-06-2002`) while preserving ISO `YYYY-MM-DD` internally for FastAPI/Pydantic/PostgreSQL.
-- **Centralized Multilingual Layer (`i18n.ts`, `localization.py`, `clinical_safety.py`)**:
-  - Shares one backend orchestrator, Verified Action Engine, and PostgreSQL schema across `en-IN` (default), `hi-IN`, `kn-IN`, `ur-IN` (RTL), and `en-US` (fallback).
-  - Clinical safety runs on the **original utterance** before normalization, including Hindi/Kannada/Urdu emergency, clinical advice, and SOV post-clause negation rules.
+- **Centralized Three-Language Layer (`i18n.ts`, `localization.py`, `clinical_safety.py`)**:
+  - Shares one backend orchestrator, Verified Action Engine, and PostgreSQL schema strictly across **`en-IN` (default), `hi-IN` (Hindi/Hinglish), and `kn-IN` (Kannada/Kanglish)** (all LTR). Legacy `ur-IN` sessions fall back safely to `en-IN` without losing patient data or operation state.
+  - Clinical safety runs on the **original utterance** before normalization, including English, Hindi, and Kannada emergency, clinical advice, SOV post-clause negation, and fallback safety rules.
   - Native TTS availability is checked at runtime (`pickPreferredVoiceForLanguage`); missing native voices trigger an explicit localized text notice rather than silently speaking non-English text with an English voice.
+
+---
+
+## Deterministic Fast-Path & Pluggable AI Provider Readiness
+
+- **Deterministic Routing First (`conversation_service.py`)**: Pre-consent/post-consent repeat requests (`not_invoked_repeat_request`), consent, local registration, and locally resolved department/date/slot selections bypass external LLM calls while preserving `DEFAULT_TIMEOUT_MS = 6000`, `@lru_cache` client reuse, and a 60s `429` cooldown circuit breaker in `gemini_nlu.py`.
+- **Minimal Multi-Provider Extension Strategy (Post-MVP)**:
+  - Keep Gemini (`extract_administrative_intent`) as default configurable NLU provider with deterministic fallback intact.
+  - To utilize hackathon credits (e.g., **AI Grants India**, **Agnes AI**, or **Adaption Labs**) after Round 2 closure without altering scheduling or DB integrity, isolate provider calls behind a single `AdministrativeNLUProvider` interface accepting `(sanitized_text, fsm_state) -> GeminiNLUResponse`.
+  - Every provider remains strictly untrusted: regex PII/secret redaction runs before outbound calls, clinical safety runs before everything, and FastAPI retains exclusive PostgreSQL write authority.
 
 ---
 

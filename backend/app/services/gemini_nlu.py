@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, List, Optional
 
 from google import genai
@@ -29,7 +31,20 @@ STABLE_FLASH_FALLBACKS: List[str] = [
     "gemini-2.5-flash",
 ]
 
-DEFAULT_TIMEOUT_MS = 20000
+DEFAULT_TIMEOUT_MS = 6000
+_QUOTA_COOLDOWN_SECONDS = 60.0
+_QUOTA_COOLDOWN_UNTIL = 0.0
+
+
+@lru_cache(maxsize=4)
+def _get_cached_genai_client(api_key: str, timeout_ms: int) -> genai.Client:
+    return genai.Client(
+        api_key=api_key,
+        http_options=genai_types.HttpOptions(
+            timeout=timeout_ms,
+            retry_options=genai_types.HttpRetryOptions(attempts=1),
+        ),
+    )
 
 _SECRET_PATTERNS: List[tuple[str, re.Pattern[str]]] = [
     ("db_url", re.compile(r"postgres(?:ql)?://[^\s]+", re.IGNORECASE)),
@@ -258,6 +273,7 @@ def extract_administrative_intent(
     timeout_ms: int = DEFAULT_TIMEOUT_MS,
 ) -> GeminiNLUResponse:
     """Invoke Gemini structured JSON extraction with graceful failure handling and zero DB authority."""
+    global _QUOTA_COOLDOWN_UNTIL
     settings = get_settings()
     chosen_model = _normalize_model_id(model_name or settings.gemini_model)
 
@@ -298,13 +314,16 @@ def extract_administrative_intent(
             fallback_message="Handled locally without sending personal details to the language assistant.",
         )
 
-    active_client = client or genai.Client(
-        api_key=settings.gemini_api_key.strip(),
-        http_options=genai_types.HttpOptions(
-            timeout=timeout_ms,
-            retry_options=genai_types.HttpRetryOptions(attempts=1),
-        ),
-    )
+    if client is None and time.monotonic() < _QUOTA_COOLDOWN_UNTIL:
+        return GeminiNLUResponse(
+            ok=False,
+            status="quota_exhausted",
+            model_used=chosen_model,
+            error_detail="Local 60s quota cooldown active after prior HTTP 429.",
+            fallback_message="Using fast local receptionist routing while Gemini quota recovers.",
+        )
+
+    active_client = client or _get_cached_genai_client(settings.gemini_api_key.strip(), timeout_ms)
 
     prompt = f"Current workflow state: {fsm_state}\nPatient administrative message: {sanitized.sanitized_text}"
 
@@ -321,9 +340,11 @@ def extract_administrative_intent(
     except genai_errors.APIError as exc:
         status_code, safe_msg = _classify_api_error(exc)
         err_code = getattr(exc, "code", None)
+        if status_code == "quota_exhausted" and client is None:
+            _QUOTA_COOLDOWN_UNTIL = time.monotonic() + _QUOTA_COOLDOWN_SECONDS
         # Never retry invalid_credentials (401/403) or quota_exhausted (429).
-        # If the configured model is unavailable (404/503) or hits upstream 504 deadline, try one stable Flash fallback.
-        if (status_code == "model_unavailable" or err_code == 504) and model_name is None:
+        # Only fall back once if model_unavailable (404/503) and no custom model override was given.
+        if status_code == "model_unavailable" and model_name is None:
             fallback_model = next((m for m in STABLE_FLASH_FALLBACKS if m != chosen_model), None)
             if fallback_model:
                 try:

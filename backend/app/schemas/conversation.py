@@ -10,7 +10,7 @@ from app.schemas.bookings import AvailableSlotItem, BookingOperationResponse
 from app.schemas.safety import ClinicalClassification, HandoffTicketResult
 
 
-SupportedLanguage = Literal["en-IN", "en-US", "hi-IN", "kn-IN", "ur-IN"]
+SupportedLanguage = Literal["en-IN", "hi-IN", "kn-IN"]
 
 
 class StructuredRegistrationInput(BaseModel):
@@ -31,7 +31,7 @@ class ConversationTurnRequest(BaseModel):
     selected_schedule_slot_id: Optional[UUID] = None
     confirmation_token: Optional[str] = Field(default=None, min_length=16, max_length=128)
     confirm_decision: Optional[Literal["confirm", "reject"]] = None
-    preferred_language: SupportedLanguage = "en-IN"
+    preferred_language: Optional[str] = Field(default="en-IN", max_length=16)
     registration_data: Optional[StructuredRegistrationInput] = None
 
 

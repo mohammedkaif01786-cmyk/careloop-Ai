@@ -11,15 +11,36 @@
  *   confirmation directly; protected writes require explicit confirmation with a single-use token.
  */
 
-export type SpeechLocale = "en-IN" | "hi-IN" | "kn-IN" | "ur-IN" | "en-US";
+export type SpeechLocale = "en-IN" | "hi-IN" | "kn-IN";
 export type VoiceMode = "manual" | "smart";
 export type SilenceGracePreset = "fast" | "balanced" | "patient";
 
 export const SILENCE_GRACE_MS: Record<SilenceGracePreset, number> = {
-  fast: 900,
-  balanced: 1250,
-  patient: 2000,
+  fast: 700,
+  balanced: 1100,
+  patient: 1850,
 };
+
+/**
+ * Compute adaptive end-of-speech grace timeout:
+ * - Short clear commands ("Yes", "Cardiology") dispatch quickly without sluggish pauses.
+ * - Phone / DOB dictations allow slightly longer breathing room so slow speakers are never cut off.
+ */
+export function computeAdaptiveGraceMs(
+  preset: SilenceGracePreset,
+  text: string,
+  expectedField?: string,
+): number {
+  const base = SILENCE_GRACE_MS[preset] ?? 1100;
+  if (expectedField === "phone" || expectedField === "dob") {
+    return Math.min(2500, base + 350);
+  }
+  const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
+  if (wordCount <= 3 && expectedField !== "full_name") {
+    return Math.max(450, base - 300);
+  }
+  return base;
+}
 
 export type VoiceMachineState =
   | "IDLE"
@@ -391,8 +412,10 @@ export interface VoiceLatencySnapshot {
   micStartupMs: number | null;
   firstInterimMs: number | null;
   finalResultMs: number | null;
+  endOfSpeechWaitMs: number | null;
   backendResponseMs: number | null;
   ttsDelayMs: number | null;
+  totalTurnMs: number | null;
   providerLabel: string;
 }
 
@@ -403,6 +426,7 @@ export class VoiceLatencyTracker {
   private micStartedAt: number | null = null;
   private speechAnchorAt: number | null = null;
   private firstInterimAt: number | null = null;
+  private finalResultAt: number | null = null;
   private turnSubmitAt: number | null = null;
   private backendResponseAt: number | null = null;
   private ttsStartAt: number | null = null;
@@ -410,8 +434,10 @@ export class VoiceLatencyTracker {
   private micStartupMs: number | null = null;
   private firstInterimMs: number | null = null;
   private finalResultMs: number | null = null;
+  private endOfSpeechWaitMs: number | null = null;
   private backendResponseMs: number | null = null;
   private ttsDelayMs: number | null = null;
+  private totalTurnMs: number | null = null;
 
   constructor(nowFn: () => number = () => performance.now(), providerLabel = "Web SpeechRecognition") {
     this.nowFn = nowFn;
@@ -428,6 +454,7 @@ export class VoiceLatencyTracker {
     this.micStartedAt = null;
     this.speechAnchorAt = t;
     this.firstInterimAt = null;
+    this.finalResultAt = null;
   }
 
   markMicStarted(): void {
@@ -443,6 +470,7 @@ export class VoiceLatencyTracker {
     const t = this.nowFn();
     this.speechAnchorAt = t;
     this.firstInterimAt = null;
+    this.finalResultAt = null;
   }
 
   markFirstInterim(): void {
@@ -457,6 +485,7 @@ export class VoiceLatencyTracker {
 
   markFinalResult(): void {
     const t = this.nowFn();
+    this.finalResultAt = t;
     const base = this.firstInterimAt ?? this.speechAnchorAt ?? this.micStartedAt ?? this.micClickAt;
     if (base !== null) {
       this.finalResultMs = Math.max(0, Math.round(t - base));
@@ -464,9 +493,13 @@ export class VoiceLatencyTracker {
   }
 
   markTurnSubmitted(): void {
-    this.turnSubmitAt = this.nowFn();
+    const t = this.nowFn();
+    this.turnSubmitAt = t;
     this.backendResponseAt = null;
     this.ttsStartAt = null;
+    if (this.finalResultAt !== null) {
+      this.endOfSpeechWaitMs = Math.max(0, Math.round(t - this.finalResultAt));
+    }
   }
 
   markBackendResponded(): void {
@@ -475,6 +508,10 @@ export class VoiceLatencyTracker {
     if (this.turnSubmitAt !== null) {
       this.backendResponseMs = Math.max(0, Math.round(t - this.turnSubmitAt));
     }
+    const turnAnchor = this.finalResultAt ?? this.turnSubmitAt;
+    if (turnAnchor !== null) {
+      this.totalTurnMs = Math.max(0, Math.round(t - turnAnchor));
+    }
   }
 
   markTtsStarted(): void {
@@ -482,6 +519,10 @@ export class VoiceLatencyTracker {
     const t = this.nowFn();
     this.ttsStartAt = t;
     this.ttsDelayMs = Math.max(0, Math.round(t - this.backendResponseAt));
+    const turnAnchor = this.finalResultAt ?? this.turnSubmitAt;
+    if (turnAnchor !== null) {
+      this.totalTurnMs = Math.max(0, Math.round(t - turnAnchor));
+    }
   }
 
   getSnapshot(): VoiceLatencySnapshot {
@@ -489,8 +530,10 @@ export class VoiceLatencyTracker {
       micStartupMs: this.micStartupMs,
       firstInterimMs: this.firstInterimMs,
       finalResultMs: this.finalResultMs,
+      endOfSpeechWaitMs: this.endOfSpeechWaitMs,
       backendResponseMs: this.backendResponseMs,
       ttsDelayMs: this.ttsDelayMs,
+      totalTurnMs: this.totalTurnMs,
       providerLabel: this.providerLabel,
     };
   }

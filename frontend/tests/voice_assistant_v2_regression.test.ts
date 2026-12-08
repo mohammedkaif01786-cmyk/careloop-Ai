@@ -5,11 +5,13 @@ import { InFlightTurnGuard } from "../src/utils/idempotency.ts";
 import {
   getLanguageMetadata,
   getMissingNativeVoiceNotice,
+  SUPPORTED_LANGUAGES,
 } from "../src/utils/i18n.ts";
 import {
   applyContextualPhraseHints,
   buildCareLoopJsgfGrammar,
   classifyRecognitionRecovery,
+  computeAdaptiveGraceMs,
   detachAndAbortRecognition,
   formatVoiceMachineStateLabel,
   MAX_SMART_RECOVERY_RETRIES,
@@ -76,8 +78,10 @@ test("VoiceLatencyTracker records real elapsed timings and leaves unobserved ste
     micStartupMs: null,
     firstInterimMs: null,
     finalResultMs: null,
+    endOfSpeechWaitMs: null,
     backendResponseMs: null,
     ttsDelayMs: null,
+    totalTurnMs: null,
     providerLabel: "Web SpeechRecognition",
   });
 
@@ -98,8 +102,10 @@ test("VoiceLatencyTracker records real elapsed timings and leaves unobserved ste
     micStartupMs: 65,
     firstInterimMs: 140,
     finalResultMs: 310,
+    endOfSpeechWaitMs: 0,
     backendResponseMs: 92,
     ttsDelayMs: 18,
+    totalTurnMs: 110,
     providerLabel: "Web SpeechRecognition",
   });
 });
@@ -614,7 +620,18 @@ test("Phase 6 end-to-end voice-assisted journey preserves explicit confirmation 
   assert.match(buildProactiveSpokenReply(bookedResp), /confirmed and verified/i);
 });
 
-test("Multilingual Hindi, Kannada, and Urdu voice normalization, RTL metadata, and native TTS fallback", () => {
+test("Multilingual English, Hindi, and Kannada voice normalization, Urdu removal, adaptive timing, and native TTS fallback", () => {
+  // Strictly 3 supported languages (English, Hindi, Kannada); Urdu and en-US removed
+  assert.deepEqual(
+    SUPPORTED_LANGUAGES.map((l) => l.code),
+    ["en-IN", "hi-IN", "kn-IN"],
+  );
+  assert.equal(
+    SUPPORTED_LANGUAGES.every((l) => l.dir === "ltr"),
+    true,
+  );
+  assert.equal(getLanguageMetadata("ur-IN" as never).code, "en-IN");
+
   // Hindi & Kannada spoken digits normalize cleanly to 10 ASCII digits
   const hiPhone = prepareVoiceTranscript(
     "नौ नौ शून्य शून्य शून्य शून्य सात सात दो दो",
@@ -630,17 +647,34 @@ test("Multilingual Hindi, Kannada, and Urdu voice normalization, RTL metadata, a
   assert.equal(knPhone.normalizedText, "9900007722");
   assert.equal(knPhone.safeForAutoSubmit, true);
 
-  // RTL metadata for Urdu vs LTR for Hindi/Kannada/English
-  assert.equal(getLanguageMetadata("ur-IN").dir, "rtl");
-  assert.equal(getLanguageMetadata("hi-IN").dir, "ltr");
-  assert.equal(getLanguageMetadata("kn-IN").dir, "ltr");
-  assert.equal(getLanguageMetadata("en-IN").dir, "ltr");
+  // Adaptive end-of-speech grace & extended latency snapshot fields
+  assert.ok(
+    computeAdaptiveGraceMs("balanced", "Cardiology tomorrow", "department") <
+      computeAdaptiveGraceMs("balanced", "99000", "phone"),
+  );
+  let nowVal = 100;
+  const tracker = new VoiceLatencyTracker(() => nowVal, "MockSpeech");
+  tracker.markMicRequested();
+  nowVal = 140;
+  tracker.markMicStarted();
+  nowVal = 260;
+  tracker.markFinalResult();
+  nowVal = 1000;
+  tracker.markTurnSubmitted();
+  nowVal = 1280;
+  tracker.markBackendResponded();
+  nowVal = 1310;
+  tracker.markTtsStarted();
+  const snap = tracker.getSnapshot();
+  assert.equal(snap.endOfSpeechWaitMs, 740);
+  assert.equal(snap.backendResponseMs, 280);
+  assert.equal(snap.ttsDelayMs, 30);
+  assert.equal(snap.totalTurnMs, 1050);
 
-  // Native TTS voice selection must NOT silently fall back to an English voice for Hindi/Kannada/Urdu
+  // Native TTS voice selection must NOT silently fall back to an English voice for Hindi/Kannada
   const englishOnlyVoices = [{ name: "English India", lang: "en-IN" }];
   assert.equal(pickPreferredVoiceForLanguage(englishOnlyVoices, "hi-IN"), null);
   assert.equal(pickPreferredVoiceForLanguage(englishOnlyVoices, "kn-IN"), null);
-  assert.equal(pickPreferredVoiceForLanguage(englishOnlyVoices, "ur-IN"), null);
 
   let missingVoiceNotified = false;
   const spoke = speakSanitizedResponse("ज़रूर। आप किस विभाग में अपॉइंटमेंट लेना चाहते हैं?", "hi-IN", {
@@ -689,23 +723,6 @@ test("Multilingual Hindi, Kannada, and Urdu voice normalization, RTL metadata, a
     buildProactiveSpokenReply(hiSlotResp),
     "ज़रूर। आप किस विभाग में अपॉइंटमेंट लेना चाहते हैं?",
   );
-
-  // Urdu spoken digits, multipliers, and Urdu digits normalize cleanly
-  const urPhone = prepareVoiceTranscript(
-    "نو نو صفر صفر صفر صفر سات سات دو دو",
-    { expectedField: "phone" },
-  );
-  assert.equal(urPhone.normalizedText, "9900007722");
-  assert.equal(urPhone.safeForAutoSubmit, true);
-
-  const urMulti = prepareVoiceTranscript(
-    "ڈبل نو ڈبل صفر ڈبل صفر ڈبل سات ڈبل دو",
-    { expectedField: "phone" },
-  );
-  assert.equal(urMulti.normalizedText, "9900007722");
-
-  const urDigits = prepareVoiceTranscript("۹۹۰۰۰۰۷۷۲۲", { expectedField: "phone" });
-  assert.equal(urDigits.normalizedText, "9900007722");
 
   // P0 Safety guard: clinical/emergency phrase during expectedField="phone" must NOT be blocked
   const chestPainDuringPhone = prepareVoiceTranscript("chest pain for two days", {
