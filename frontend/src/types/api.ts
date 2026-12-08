@@ -222,3 +222,28 @@ export interface ChatTranscriptEntry {
   workflowStage?: WorkflowStage;
   nluStatus?: string;
 }
+
+export type VoiceProviderMode = "auto" | "browser";
+
+export interface VoiceCapabilitiesResponse {
+  smallest_configured: boolean;
+  smallest_tts_available: boolean;
+  smallest_stt_available: boolean;
+  tts_model: string;
+  stt_model: string;
+  supported_languages: string[];
+  voices: Record<string, string>;
+  stt_requires_consent: boolean;
+  fallback_provider: string;
+  cooldown_active: boolean;
+}
+
+export interface VoiceSttResponse {
+  transcript: string;
+  language: string;
+  provider: string;
+  model: string;
+  latency_ms: number;
+  safety_classification: string;
+  requires_emergency_112: boolean;
+}

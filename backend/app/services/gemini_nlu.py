@@ -24,11 +24,9 @@ from app.core.config import get_settings
 from app.schemas.nlu import GeminiNLUResponse, NLUExtractionPayload
 
 STABLE_FLASH_FALLBACKS: List[str] = [
-    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
 ]
 
 DEFAULT_TIMEOUT_MS = 6000
@@ -146,9 +144,12 @@ def sanitize_administrative_text_for_gemini(user_text: str) -> SanitizationRepor
             categories.append(label)
             working = pattern.sub(replacement, working)
 
-    # Check if any non-placeholder administrative content actually remains.
+    # Check if any non-placeholder administrative content actually remains (Latin, Devanagari, or Kannada).
     without_tags = re.sub(r"\[REDACTED_[A-Z_]+\]", " ", working)
-    alpha_words = [w.lower() for w in re.findall(r"[A-Za-z]{2,}", without_tags)]
+    alpha_words = [
+        w.lower()
+        for w in re.findall(r"(?:[A-Za-z]{2,}|[\u0900-\u097F]{2,}|[\u0C80-\u0CFF]{2,})", without_tags)
+    ]
     substantive_words = [w for w in alpha_words if w not in _FILLER_WORDS]
 
     if secret_detected:

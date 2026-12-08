@@ -41,9 +41,9 @@ Use **Google Chrome** or **Microsoft Edge** on Windows with an active microphone
 
 - Test fresh session emergency (`"मुझे सीने में दर्द है"` / `"ನನಗೆ ಎದೆ ನೋವು ಇದೆ"` / `"I have severe chest pain"`) → `112` Emergency Guidance Banner + persistent lock.
 - Refresh page mid-session → verify session recovery, `DD-MM-YYYY` display, and clinical lock persistence.
-- Inspect `Voice Diagnostics` (`Mic Startup`, `First Interim`, `Final Result`, `End-of-Speech Wait`, `Backend Turn`, `TTS Startup`, `Total Turn`) confirming real `performance.now()` values and `—` for unobserved stages.
-- Inspect Day 3 **Transparent Request Journey**, **Verified Appointment Receipt** (`VERIFIED DB PROOF` vs `NOT YET VERIFIED`, Print Receipt, Copy Reference), and responsive rendering across `360px`, `768px`, `1280px`, and `1440px` viewports (**PENDING** live Chrome DevTools inspection).
+- Inspect `Voice Diagnostics` (`Mic Startup`, `First Interim`, `Final Result`, `End-of-Speech Wait`, `Backend Turn`, `TTS Startup`, `Total Turn`, plus `Neural TTS` engine indicator) confirming real `performance.now()` values and `—` for unobserved stages.
+- Test **TTS Engine: Smallest.ai + Browser Fallback** vs **Browser Speech Only** selector in `en-IN`, `hi-IN`, and `kn-IN` on physical speakers, plus **Interrupt & Speak** half-duplex interruption (`SmallestAudioTtsPlayer.stop()` + Web Speech cancellation) — currently **`PENDING`** physical audio hardware test.
 
-## 5. Staff Portal Live Sign-In Acceptance (`PENDING` External Key Setup)
+## 5. Staff Portal Live Sign-In Acceptance (`VERIFIED` in Headless Chrome; Hardware Pending)
 
-- Once `SUPABASE_ANON_KEY` (and `SUPABASE_SERVICE_ROLE_KEY` for CLI provisioning) are populated in `.env` and synthetic Receptionist/Supervisor accounts are created via `backend/scripts/provision_staff.py`, open `http://127.0.0.1:5173/staff`, verify real Supabase login, Handoff acknowledgement/claim/resolution, SLA escalation visibility, Operational Analytics filtering, and Sign Out cleanup.
+- Genuine Supabase GoTrue Sign-In, Refresh, All 8 Tabs, Responsive Viewports (`360px`/`768px`/`1280px`/`1440px`), and Sign Out cleanup verified in headless Chrome Playwright QA. Interactive human exploratory walkthrough with physical mic/audio remains **`PENDING`**.

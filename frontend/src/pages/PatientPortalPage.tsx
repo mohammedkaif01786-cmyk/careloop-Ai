@@ -17,6 +17,8 @@ import type {
   PendingConfirmationPayload,
   SessionRecoverResponse,
   SessionStatusResponse,
+  VoiceCapabilitiesResponse,
+  VoiceProviderMode,
   WorkflowStage,
 } from "../types/api";
 import { classifyTurnFailure } from "../utils/errorHandling";
@@ -43,6 +45,7 @@ import {
   MicAudioLevelMonitor,
   probeSpeechCapabilities,
   resolveEffectiveVoiceMachineState,
+  SmallestAudioTtsPlayer,
   speakSanitizedResponse,
   VoiceLatencyTracker,
   VoiceTranscriptTracker,
@@ -146,6 +149,9 @@ export function PatientPortalPage() {
   const [audioLevel, setAudioLevel] = useState(0);
   const [audioMeterActive, setAudioMeterActive] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [voiceCapabilities, setVoiceCapabilities] = useState<VoiceCapabilitiesResponse | null>(null);
+  const [voiceProviderMode, setVoiceProviderMode] = useState<VoiceProviderMode>("auto");
+  const [activeTtsProviderLabel, setActiveTtsProviderLabel] = useState<string | null>(null);
   const [inputChannelForDraft, setInputChannelForDraft] = useState<"voice" | "text">("text");
   const [lastLiveAssistantReply, setLastLiveAssistantReply] = useState<string | null>(null);
 
@@ -156,6 +162,7 @@ export function PatientPortalPage() {
 
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const audioMonitorRef = useRef(new MicAudioLevelMonitor());
+  const smallestPlayerRef = useRef(new SmallestAudioTtsPlayer());
   const activeMicSessionIdRef = useRef(0);
   const transcriptTrackerRef = useRef<VoiceTranscriptTracker | null>(null);
   const autoSubmitTimerRef = useRef<number | null>(null);
@@ -200,6 +207,14 @@ export function PatientPortalPage() {
   const hasUnresolvedOpState = hasUnresolvedBookingOperation(bookingResult, pendingRetry);
   const hasUnresolvedOpRef = useRef(hasUnresolvedOpState);
   hasUnresolvedOpRef.current = hasUnresolvedOpState;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const sessionTokenRef = useRef(sessionToken);
+  sessionTokenRef.current = sessionToken;
+  const voiceCapabilitiesRef = useRef(voiceCapabilities);
+  voiceCapabilitiesRef.current = voiceCapabilities;
+  const voiceProviderModeRef = useRef(voiceProviderMode);
+  voiceProviderModeRef.current = voiceProviderMode;
 
   const cancelPendingAutoSubmit = useCallback(() => {
     if (autoSubmitTimerRef.current !== null) {
@@ -240,6 +255,7 @@ export function PatientPortalPage() {
       window.clearTimeout(ttsResumeTimerRef.current);
       ttsResumeTimerRef.current = null;
     }
+    smallestPlayerRef.current.stop();
     if (typeof window !== "undefined" && window.speechSynthesis) {
       try {
         window.speechSynthesis.cancel();
@@ -252,6 +268,21 @@ export function PatientPortalPage() {
 
   const startListeningRef = useRef<((opts?: { disablePhraseBiasing?: boolean }) => void) | null>(null);
   const submitVoiceTurnRef = useRef<((text: string) => Promise<void>) | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    careloopApi
+      .getVoiceCapabilities()
+      .then((caps) => {
+        if (active) setVoiceCapabilities(caps);
+      })
+      .catch(() => {
+        // Offline or unreachable: keep browser Web Speech fallback cleanly
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const speakAssistantReply = useCallback(
     (
@@ -268,31 +299,85 @@ export function PatientPortalPage() {
         options?.onFinished?.();
         return;
       }
-      const started = speakSanitizedResponse(text, speechLocaleRef.current, {
-        rate: voiceRateRef.current,
-        stopMicBeforeSpeak: stopListening,
-        onNativeVoiceUnavailable: () => {
-          setVoiceNotice(getMissingNativeVoiceNotice(speechLocaleRef.current));
-        },
-        callbacks: {
-          onStart: () => {
-            setSpeaking(true);
-            latencyTrackerRef.current.markTtsStarted();
-            setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
+
+      const playBrowserFallback = (fallbackReason?: string) => {
+        if (fallbackReason) {
+          setVoiceNotice(fallbackReason);
+        }
+        setActiveTtsProviderLabel("Browser Web Speech");
+        const started = speakSanitizedResponse(text, speechLocaleRef.current, {
+          rate: voiceRateRef.current,
+          stopMicBeforeSpeak: stopListening,
+          onNativeVoiceUnavailable: () => {
+            setVoiceNotice(getMissingNativeVoiceNotice(speechLocaleRef.current));
           },
-          onEnd: () => {
-            setSpeaking(false);
-            options?.onFinished?.();
+          callbacks: {
+            onStart: () => {
+              setSpeaking(true);
+              latencyTrackerRef.current.markTtsStarted();
+              setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
+            },
+            onEnd: () => {
+              setSpeaking(false);
+              options?.onFinished?.();
+            },
+            onError: () => {
+              setSpeaking(false);
+              options?.onFinished?.();
+            },
           },
-          onError: () => {
-            setSpeaking(false);
-            options?.onFinished?.();
+        });
+        if (!started) {
+          options?.onFinished?.();
+        }
+      };
+
+      const caps = voiceCapabilitiesRef.current;
+      const activeSid = sessionIdRef.current;
+      const activeTok = sessionTokenRef.current;
+      const useSmallest =
+        voiceProviderModeRef.current === "auto" &&
+        Boolean(caps?.smallest_tts_available) &&
+        Boolean(activeSid && activeTok);
+
+      if (useSmallest && activeSid && activeTok) {
+        void smallestPlayerRef.current.playFromFetcher(
+          (signal) =>
+            careloopApi.synthesizeSpeechAudio(
+              {
+                session_id: activeSid,
+                text,
+                locale: speechLocaleRef.current,
+                speed: voiceRateRef.current,
+              },
+              activeTok,
+              signal,
+            ),
+          {
+            stopMicBeforeSpeak: stopListening,
+            onStart: (voiceId) => {
+              setSpeaking(true);
+              setActiveTtsProviderLabel(
+                `Smallest.ai (${caps?.tts_model ?? "lightning-v3.1"} · ${voiceId ?? "chinmayi"})`,
+              );
+              latencyTrackerRef.current.markTtsStarted();
+              setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
+            },
+            onEnd: () => {
+              setSpeaking(false);
+              options?.onFinished?.();
+            },
+            onFallback: () => {
+              playBrowserFallback(
+                "Smallest.ai voice stream unavailable; switched cleanly to browser voice.",
+              );
+            },
           },
-        },
-      });
-      if (!started) {
-        options?.onFinished?.();
+        );
+        return;
       }
+
+      playBrowserFallback();
     },
     [stopListening],
   );
@@ -1684,6 +1769,13 @@ export function PatientPortalPage() {
               audioMeterActive={audioMeterActive}
               voiceNotice={voiceNotice}
               latencyMetrics={latencyMetrics}
+              voiceCapabilities={voiceCapabilities}
+              voiceProviderMode={voiceProviderMode}
+              onVoiceProviderModeChange={(mode) => {
+                stopSpeaking();
+                setVoiceProviderMode(mode);
+              }}
+              activeTtsProviderLabel={activeTtsProviderLabel}
               onStartConversation={handleStartConversation}
               onPauseConversation={handlePauseConversation}
               onEndConversation={handleEndConversation}

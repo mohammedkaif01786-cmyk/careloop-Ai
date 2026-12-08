@@ -58,7 +58,15 @@ class GeminiNLUResponse(BaseModel):
         "privacy_blocked",
         "error",
     ]
+    provider: Literal["openai", "gemini", "deterministic"] = "gemini"
     model_used: str
     proposal: Optional[NLUExtractionPayload] = None
     error_detail: Optional[str] = None
     fallback_message: Optional[str] = None
+    latency_ms: Optional[float] = None
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+
+
+ProviderNLUResponse = GeminiNLUResponse

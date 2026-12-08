@@ -38,6 +38,23 @@ class Settings(BaseSettings):
     gemini_api_key: str = Field(default="")
     gemini_model: str = Field(default="gemini-3.5-flash")
 
+    openai_api_key: str = Field(default="")
+    openai_model: str = Field(default="gpt-5-nano")
+    openai_reasoning_effort: str = Field(default="minimal")
+
+    primary_nlu_provider: str = Field(default="openai")
+    nlu_allow_cross_provider_fallback: bool = Field(default=False)
+    nlu_timeout_ms: int = Field(default=8000, ge=1000, le=30000)
+
+    smallest_api_key: str = Field(default="")
+    smallest_base_url: str = Field(default="https://api.smallest.ai/waves/v1")
+    smallest_tts_model: str = Field(default="lightning-v3.1")
+    smallest_tts_voice_en: str = Field(default="chinmayi")
+    smallest_tts_voice_hi: str = Field(default="chinmayi")
+    smallest_tts_voice_kn: str = Field(default="chinmayi")
+    smallest_stt_model: str = Field(default="pulse")
+    smallest_timeout_ms: int = Field(default=10000, ge=1000, le=30000)
+
     recovery_worker_poll_seconds: float = Field(default=5.0, ge=0.1)
     recovery_worker_lease_seconds: int = Field(default=30, ge=5)
     recovery_worker_max_attempts: int = Field(default=3, ge=1)
@@ -98,6 +115,18 @@ class Settings(BaseSettings):
     def is_gemini_configured(self) -> bool:
         """True when a real GEMINI_API_KEY (not placeholder) is configured."""
         return bool(self.gemini_api_key) and "YOUR_GEMINI_API_KEY" not in self.gemini_api_key
+
+    @property
+    def is_openai_configured(self) -> bool:
+        """True when a real OPENAI_API_KEY (not placeholder) is configured."""
+        key = self.openai_api_key.strip()
+        return bool(key) and "YOUR_OPENAI_API_KEY" not in key
+
+    @property
+    def is_smallest_configured(self) -> bool:
+        """True when a real SMALLEST_API_KEY (not placeholder) is configured."""
+        key = self.smallest_api_key.strip()
+        return bool(key) and "YOUR_SMALLEST_API_KEY" not in key
 
 
 @lru_cache

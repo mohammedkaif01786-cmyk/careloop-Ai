@@ -34,7 +34,12 @@
 2. **Expected Result**: Immediate red `112` Indian emergency banner activates, booking controls disable persistently (`is_locked_clinical=true`), and a `stat` (`Emergency assistance`) ticket is created if PostgreSQL is reachable.
 
 ## Scenario E — Authenticated Staff Operations & Handoff Lifecycle (`/staff`)
-*Prerequisite: Configure `SUPABASE_ANON_KEY` (and `SUPABASE_SERVICE_ROLE_KEY` for `scripts/provision_staff.py`) in `.env` and provision synthetic Receptionist + Supervisor accounts.*
+*Verified end-to-end with provisioned synthetic Receptionist & Supervisor accounts via `backend/scripts/provision_staff.py` (passwords interactive/never committed).*
 1. Open `http://127.0.0.1:5173/staff` and sign in as **Supervisor**.
 2. Inspect **Handoff Workspace**, **Acknowledge & Claim** an open ticket, post **Update Progress**, **Reassign** to a receptionist, or **Resolve** with a mandatory resolution reason (`>= 5` chars).
 3. Inspect **SLA Tracker**, **Recovery Monitor**, **Operational Analytics** (`Test Synth %` exclusion toggle), and **Audit Timeline** (`IST` timestamps), then click **Sign Out** (verifies session cleanup + server logout).
+
+## Scenario F — Multi-Provider Intelligence (`OpenAI gpt-5-nano` / `Gemini`) & Smallest.ai Neural Voice (`en-IN` / `hi-IN` / `kn-IN`)
+1. Confirm header shows `API: ok · DB: Connected` and Voice Controls display `TTS Engine: Smallest.ai + Browser Fallback`.
+2. Grant synthetic consent, toggle language across `English`, `हिन्दी`, and `ಕನ್ನಡ`, and verify `Play / Replay` speaks via `/api/v1/voice/tts` (`chinmayi`) with **Interrupt & Speak** aborting playback cleanly before opening mic input.
+3. Send a complex non-trivial administrative request (`"Need to schedule a routine cardiac follow-up next week morning"`) to exercise `nlu_router.py` (`gpt-5-nano` -> deterministic state checks -> PostgreSQL slot availability).

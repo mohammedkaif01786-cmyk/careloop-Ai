@@ -1042,3 +1042,156 @@ export class MicAudioLevelMonitor {
     this.analyser = null;
   }
 }
+
+/**
+ * Clean single-active-stream audio playback manager for backend neural TTS (Smallest.ai).
+ * Supports immediate stop/interrupt, AbortController fetch cancellation, object-URL cleanup,
+ * and clean fallback callback when upstream audio fails or drops mid-stream.
+ */
+export class SmallestAudioTtsPlayer {
+  private controller: AbortController | null = null;
+  private audioEl: HTMLAudioElement | null = null;
+  private objectUrl: string | null = null;
+  private playEpoch = 0;
+
+  stop(): void {
+    this.playEpoch += 1;
+    if (this.controller) {
+      try {
+        this.controller.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      this.controller = null;
+    }
+    if (this.audioEl) {
+      try {
+        this.audioEl.onended = null;
+        this.audioEl.onerror = null;
+        this.audioEl.pause();
+        this.audioEl.src = "";
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.audioEl = null;
+    }
+    if (this.objectUrl && typeof URL !== "undefined") {
+      try {
+        URL.revokeObjectURL(this.objectUrl);
+      } catch {
+        // Ignore revoke errors
+      }
+      this.objectUrl = null;
+    }
+  }
+
+  async playFromFetcher(
+    fetcher: (signal: AbortSignal) => Promise<{ blob: Blob; voiceId: string | null }>,
+    callbacks: {
+      stopMicBeforeSpeak?: () => void;
+      onStart?: (voiceId: string | null) => void;
+      onEnd?: () => void;
+      onFallback?: () => void;
+    } = {},
+  ): Promise<boolean> {
+    this.stop();
+    if (typeof window === "undefined" || typeof Audio === "undefined" || typeof URL === "undefined") {
+      callbacks.onFallback?.();
+      return false;
+    }
+    const epoch = this.playEpoch;
+    const controller = new AbortController();
+    this.controller = controller;
+    let startedPlayback = false;
+
+    try {
+      const { blob, voiceId } = await fetcher(controller.signal);
+      if (epoch !== this.playEpoch || controller.signal.aborted || !blob || blob.size < 64) {
+        return false;
+      }
+      callbacks.stopMicBeforeSpeak?.();
+      if (typeof window.speechSynthesis !== "undefined") {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // Ignore
+        }
+      }
+      const url = URL.createObjectURL(blob);
+      this.objectUrl = url;
+      const audio = new Audio(url);
+      this.audioEl = audio;
+
+      await new Promise<void>((resolve, reject) => {
+        audio.onended = () => resolve();
+        audio.onerror = () => reject(new Error("audio_playback_error"));
+        const p = audio.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => {
+            if (epoch === this.playEpoch) {
+              startedPlayback = true;
+              callbacks.onStart?.(voiceId);
+            }
+          }).catch(reject);
+        } else {
+          startedPlayback = true;
+          callbacks.onStart?.(voiceId);
+        }
+      });
+
+      if (epoch === this.playEpoch) {
+        this.stop();
+        callbacks.onEnd?.();
+      }
+      return true;
+    } catch {
+      const aborted = controller.signal.aborted || epoch !== this.playEpoch;
+      this.stop();
+      if (aborted) {
+        return false;
+      }
+      // Do NOT replay entire clip from browser TTS if partial audio already started playing cleanly
+      if (!startedPlayback) {
+        callbacks.onFallback?.();
+      } else {
+        callbacks.onEnd?.();
+      }
+      return false;
+    }
+  }
+}
+
+/**
+ * Encode Float32 mono PCM microphone samples into a standard 16-bit PCM RIFF/WAV byte buffer
+ * suitable for Smallest.ai Pulse STT uploads without storing files locally.
+ */
+export function encodePcm16WavBytes(samples: Float32Array, sampleRate = 16000): Uint8Array {
+  const byteLength = 44 + samples.length * 2;
+  const buf = new ArrayBuffer(byteLength);
+  const view = new DataView(buf);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i += 1) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, samples.length * 2, true);
+  let offset = 44;
+  for (let i = 0; i < samples.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    offset += 2;
+  }
+  return new Uint8Array(buf);
+}

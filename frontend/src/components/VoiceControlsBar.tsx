@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { VoiceCapabilitiesResponse, VoiceProviderMode } from "../types/api";
 import { SUPPORTED_LANGUAGES } from "../utils/i18n.ts";
 import {
   formatVoiceMachineStateLabel,
@@ -38,6 +39,10 @@ interface VoiceControlsBarProps {
   audioMeterActive: boolean;
   voiceNotice: string | null;
   latencyMetrics: VoiceLatencySnapshot;
+  voiceCapabilities?: VoiceCapabilitiesResponse | null;
+  voiceProviderMode?: VoiceProviderMode;
+  onVoiceProviderModeChange?: (mode: VoiceProviderMode) => void;
+  activeTtsProviderLabel?: string | null;
   onStartConversation: () => void;
   onPauseConversation: () => void;
   onEndConversation: () => void;
@@ -82,6 +87,10 @@ export function VoiceControlsBar({
   audioMeterActive,
   voiceNotice,
   latencyMetrics,
+  voiceCapabilities,
+  voiceProviderMode = "auto",
+  onVoiceProviderModeChange,
+  activeTtsProviderLabel,
   onStartConversation,
   onPauseConversation,
   onEndConversation,
@@ -286,7 +295,7 @@ export function VoiceControlsBar({
         </div>
 
         <div className="voice-tuning-group">
-          {ttsSupported && (
+          {(ttsSupported || voiceCapabilities?.smallest_tts_available) && (
             <label className="voice-mini-setting">
               <span>Speed:</span>
               <select
@@ -300,6 +309,21 @@ export function VoiceControlsBar({
                 <option value="1.05">1.05x</option>
                 <option value="1.15">1.15x</option>
                 <option value="1.25">1.25x</option>
+              </select>
+            </label>
+          )}
+
+          {voiceCapabilities?.smallest_configured && onVoiceProviderModeChange && (
+            <label className="voice-mini-setting">
+              <span>TTS Engine:</span>
+              <select
+                value={voiceProviderMode}
+                onChange={(e) => onVoiceProviderModeChange(e.target.value as VoiceProviderMode)}
+                aria-label="Voice synthesis engine"
+                className="voice-locale-select"
+              >
+                <option value="auto">Smallest.ai + Browser Fallback</option>
+                <option value="browser">Browser Speech Only</option>
               </select>
             </label>
           )}
@@ -410,6 +434,15 @@ export function VoiceControlsBar({
             <div>
               <span className="diag-key">English Voices:</span>{" "}
               <span>{capabilities.availableEnglishVoices}</span>
+            </div>
+            <div>
+              <span className="diag-key">Neural TTS:</span>{" "}
+              <strong>
+                {activeTtsProviderLabel ??
+                  (voiceCapabilities?.smallest_tts_available
+                    ? `${voiceCapabilities.tts_model} (${voiceCapabilities.voices[locale] ?? "chinmayi"})`
+                    : "Browser fallback")}
+              </strong>
             </div>
             <div>
               <span className="diag-key">Mic Startup:</span>{" "}

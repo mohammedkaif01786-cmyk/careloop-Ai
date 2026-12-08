@@ -10,6 +10,7 @@ import {
 } from "../src/utils/staffPermissions.ts";
 import type { StaffProfile } from "../src/types/staff.ts";
 import type { BookingOperationResponse, HandoffTicketResult } from "../src/types/api.ts";
+import { encodePcm16WavBytes, SmallestAudioTtsPlayer } from "../src/utils/voiceController.ts";
 
 test("RequestJourneyTimeline builds evidence-backed stages and keeps handoff resolution separate from booking verification", () => {
   const handoffResolved: HandoffTicketResult = {
@@ -116,4 +117,49 @@ test("Staff RBAC tab visibility, SLA countdown, and null-safe analytics formatti
   assert.equal(formatNullSafeMetricPercent(0.875), "87.5%");
   assert.equal(formatNullSafeDurationSeconds(null), "Insufficient data");
   assert.equal(formatNullSafeDurationSeconds(42.3), "42.3 s");
+});
+
+test("SmallestAudioTtsPlayer aborts cleanly without overlapping or triggering fallback when stopped", async () => {
+  const player = new SmallestAudioTtsPlayer();
+  let abortedObserved = false;
+  let fallbackCalled = false;
+
+  const origWindow = (globalThis as { window?: unknown }).window;
+  const origAudio = (globalThis as { Audio?: unknown }).Audio;
+  try {
+    (globalThis as { window?: unknown }).window = {};
+    (globalThis as { Audio?: unknown }).Audio = function FakeAudio() {
+      return { play: () => Promise.resolve() };
+    };
+    const playPromise = player.playFromFetcher(
+      (signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            abortedObserved = true;
+            reject(new Error("aborted"));
+          });
+        }),
+      {
+        onFallback: () => {
+          fallbackCalled = true;
+        },
+      },
+    );
+    player.stop();
+    const res = await playPromise;
+    assert.equal(res, false);
+    assert.equal(abortedObserved, true);
+    assert.equal(fallbackCalled, false);
+  } finally {
+    (globalThis as { window?: unknown }).window = origWindow;
+    (globalThis as { Audio?: unknown }).Audio = origAudio;
+  }
+});
+
+test("encodePcm16WavBytes outputs valid RIFF WAVE header and 16-bit sample byte length", () => {
+  const samples = new Float32Array([0.0, 0.5, -0.5, 1.0]);
+  const wav = encodePcm16WavBytes(samples, 16000);
+  assert.equal(wav.byteLength, 44 + 8);
+  assert.equal(String.fromCharCode(wav[0], wav[1], wav[2], wav[3]), "RIFF");
+  assert.equal(String.fromCharCode(wav[8], wav[9], wav[10], wav[11]), "WAVE");
 });

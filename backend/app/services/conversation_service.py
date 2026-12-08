@@ -38,6 +38,7 @@ from app.services.gemini_nlu import (
     extract_administrative_intent,
     sanitize_administrative_text_for_gemini,
 )
+from app.services.nlu_router import route_administrative_nlu
 from app.services.handoff_service import create_handoff_ticket
 from app.services.localization import (
     extract_multilingual_department,
@@ -216,8 +217,10 @@ def _format_patient_registration_prompt(
     missing_reg: List[str],
     validation_errors: List[str],
     lang: str = "en-IN",
+    collected_fields: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Build friendly patient-facing guidance without exposing internal field names."""
+    """Build warm receptionist guidance remembering collected fields without leaking internal field names."""
+    collected = collected_fields or {}
     if not lang.startswith("en"):
         if not validation_errors:
             if missing_reg == ["full_name"]:
@@ -280,8 +283,12 @@ def _format_patient_registration_prompt(
     if missing_reg == ["full_name"]:
         return "May I have your full name?"
     if missing_reg == ["dob"]:
+        if collected.get("full_name"):
+            return "Thank you — I have your name noted. What is your date of birth? (e.g. 15-06-2002)"
         return "Thank you. What is your date of birth? (e.g. 15-06-2002)"
     if missing_reg == ["phone"]:
+        if collected.get("full_name") and collected.get("dob"):
+            return "Got it — I have your name and date of birth. May I have your 10-digit synthetic mobile number (e.g. 9900007722)?"
         return "Thank you. Please tell me your 10-digit synthetic mobile number (e.g. 9900007722)."
     return base
 
@@ -334,7 +341,7 @@ def process_conversation_turn(
     req: ConversationTurnRequest,
     turn_idempotency_key: Optional[str] = None,
     confirm_idempotency_key: Optional[str] = None,
-    nlu_callable: Callable[..., GeminiNLUResponse] = extract_administrative_intent,
+    nlu_callable: Callable[..., GeminiNLUResponse] = route_administrative_nlu,
 ) -> ConversationTurnResponse:
     """Execute one deterministic conversation turn without holding DB locks during Gemini calls."""
     session_id: UUID = session["id"]
@@ -903,7 +910,7 @@ def process_conversation_turn(
         and (has_local_demographics or not privacy_report.should_invoke_gemini)
     )
     is_deterministic_production_route = (
-        nlu_callable is extract_administrative_intent
+        nlu_callable in {extract_administrative_intent, route_administrative_nlu}
         and (
             req.selected_schedule_slot_id is not None
             or bool(GREETING_OR_HELP_PATTERN.match(req.message))
@@ -917,12 +924,15 @@ def process_conversation_turn(
         )
     )
 
+    nlu_provider = "deterministic"
+    nlu_model = "deterministic"
+
     if is_routine_registration:
-        # Never send routine demographic collection turns to external Gemini NLU.
+        # Never send routine demographic collection turns to external AI NLU.
         proposal = local_proposal
         nlu_status = "not_invoked_local_registration"
     elif is_deterministic_production_route:
-        # Fast deterministic routing avoids external Gemini latency when structured intent/department is already unambiguous.
+        # Fast deterministic routing avoids external AI latency when structured intent/department is already unambiguous.
         proposal = local_proposal
         nlu_status = "not_invoked_deterministic_route"
     elif not privacy_report.should_invoke_gemini:
@@ -933,10 +943,25 @@ def process_conversation_turn(
             else "not_invoked_local_sanitized"
         )
     else:
-        nlu_res = nlu_callable(user_text=privacy_report.sanitized_text, fsm_state=session["fsm_state"])
+        if nlu_callable is route_administrative_nlu:
+            collected_names = [
+                k
+                for k in ("full_name", "dob", "phone", "specialty", "preferred_date_text", "reason")
+                if (session.get("collected_slots") or {}).get(k)
+            ]
+            nlu_res = nlu_callable(
+                user_text=privacy_report.sanitized_text,
+                fsm_state=session["fsm_state"],
+                collected_field_names=collected_names,
+                language_code=lang,
+            )
+        else:
+            nlu_res = nlu_callable(user_text=privacy_report.sanitized_text, fsm_state=session["fsm_state"])
+        nlu_provider = str(getattr(nlu_res, "provider", "gemini") or "gemini")
+        nlu_model = str(getattr(nlu_res, "model_used", "unknown") or "unknown")
         if nlu_res.ok and nlu_res.proposal is not None:
             proposal = nlu_res.proposal
-            # Preserve locally extracted relative/ISO dates, specialties, or slot details redacted from Gemini text.
+            # Preserve locally extracted relative/ISO dates, specialties, or slot details redacted from external AI text.
             if not proposal.extracted_fields.specialty and local_proposal.extracted_fields.specialty:
                 proposal.extracted_fields.specialty = local_proposal.extracted_fields.specialty
             if not proposal.extracted_fields.preferred_date_text and local_proposal.extracted_fields.preferred_date_text:
@@ -1075,7 +1100,12 @@ def process_conversation_turn(
                 event_type="conversation_turn_checkpoint",
                 input_channel=req.input_channel,
                 transcript_sha256=sha256_text(req.message),
-                nlu_intent_payload={"intent": proposal.intent, "nlu_status": nlu_status},
+                nlu_intent_payload={
+                    "intent": proposal.intent,
+                    "nlu_status": nlu_status,
+                    "provider": nlu_provider,
+                    "model": nlu_model,
+                },
                 redacted_summary=f"Turn processed in {target_fsm} (progress={progress_made}, nlu={nlu_status}).",
             )
             conn.commit()
@@ -1170,7 +1200,12 @@ def process_conversation_turn(
                 )
             )
 
-        friendly_prompt = _format_patient_registration_prompt(missing_reg, validation_errors, lang=lang)
+        friendly_prompt = _format_patient_registration_prompt(
+            missing_reg,
+            validation_errors,
+            lang=lang,
+            collected_fields=new_slots,
+        )
         return _finalize(
             ConversationTurnResponse(
                 assistant_message=friendly_prompt,

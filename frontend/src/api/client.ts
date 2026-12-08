@@ -8,6 +8,8 @@ import type {
   SessionCreateResponse,
   SessionRecoverResponse,
   SessionStatusResponse,
+  VoiceCapabilitiesResponse,
+  VoiceSttResponse,
 } from "../types/api";
 
 const ENV_BASE = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL;
@@ -212,5 +214,78 @@ export const careloopApi = {
       },
     );
     return data;
+  },
+
+  async getVoiceCapabilities(): Promise<VoiceCapabilitiesResponse> {
+    const { data } = await requestJson<VoiceCapabilitiesResponse>("/voice/capabilities", {
+      method: "GET",
+    });
+    return data;
+  },
+
+  async synthesizeSpeechAudio(
+    params: { session_id: string; text: string; locale: string; speed: number },
+    sessionToken: string,
+    signal?: AbortSignal,
+  ): Promise<{ blob: Blob; voiceId: string | null }> {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE_URL}/voice/tts`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": sessionToken,
+        },
+        body: JSON.stringify(params),
+        signal,
+      });
+    } catch (err) {
+      throw new ApiClientError(
+        err instanceof Error ? err.message : "Voice synthesis network error.",
+        0,
+        "network_error",
+      );
+    }
+    if (!response.ok) {
+      const body = await parseJsonSafe(response);
+      const detail =
+        body && typeof body === "object" && "detail" in (body as Record<string, unknown>)
+          ? (body as Record<string, unknown>).detail
+          : body;
+      const parsed = formatHttpErrorMessage(response.status, detail);
+      throw new ApiClientError(parsed.message, response.status, parsed.code, undefined, detail);
+    }
+    const blob = await response.blob();
+    return { blob, voiceId: response.headers.get("X-Voice-Id") };
+  },
+
+  async transcribePulseAudio(
+    params: { session_id: string; locale: string; audioBlob: Blob },
+    sessionToken: string,
+    signal?: AbortSignal,
+  ): Promise<VoiceSttResponse> {
+    const query = new URLSearchParams({
+      session_id: params.session_id,
+      locale: params.locale,
+    });
+    const res = await fetch(`${API_BASE_URL}/voice/stt?${query.toString()}`, {
+      method: "POST",
+      headers: {
+        "X-Session-Token": sessionToken,
+        "Content-Type": params.audioBlob.type || "audio/wav",
+      },
+      body: params.audioBlob,
+      signal,
+    });
+    const body = await parseJsonSafe(res);
+    if (!res.ok) {
+      const detail =
+        body && typeof body === "object" && "detail" in (body as Record<string, unknown>)
+          ? (body as Record<string, unknown>).detail
+          : body;
+      const parsed = formatHttpErrorMessage(res.status, detail);
+      throw new ApiClientError(parsed.message, res.status, parsed.code, undefined, detail);
+    }
+    return body as VoiceSttResponse;
   },
 };

@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.v1 import availability, bookings, conversation, health, intake, patients, sessions, staff
+from app.api.v1 import availability, bookings, conversation, health, intake, patients, sessions, staff, voice
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -13,3 +13,4 @@ api_router.include_router(patients.router)
 api_router.include_router(availability.router)
 api_router.include_router(bookings.router)
 api_router.include_router(staff.router)
+api_router.include_router(voice.router)

@@ -1,20 +1,16 @@
 # CareLoop AI — Day 4 Handover Guide
 
-**From Branch:** `day3-reliability-v2`
-**Completed Day 3 Baseline:** Autonomous Recovery Worker + Protected Staff Operations + Accountable Handoff + Dual SLA + Null-Safe Operational Analytics + Patient Request Journey & Staff Command Centre UI (`43` backend unit tests, `28` frontend tests, live PostgreSQL integration tests).
+**From Branch:** `day3.5-intelligence-upgrade` (extending verified Day 3 `day3-complete-candidate` `c89b0da`)
+**Completed Baseline:** Day 1 Verified Action Engine + Day 2 Safety/Voice + Day 3 Autonomous Recovery Worker, Genuine Supabase GoTrue Auth, Accountable Handoff, Dual SLA & Analytics + Day 3.5 OpenAI (`gpt-5-nano`) / Gemini (`gemini-3.5-flash-lite`) NLU Routing, Smallest.ai (`lightning-v3.1` TTS & consent-gated `pulse` STT) Backend Proxy, Natural Receptionist Prompting, and Live Chrome QA (`360/768/1280/1440px`, `0` console errors).
 
 ---
 
-## 1. Immediate Pre-Demo & External Configuration Actions
+## 1. Remaining Manual Acceptance Before Production / Live Pitch
 
-Before live demonstration of `/staff` sign-in or physical voice testing:
-1. **Configure Supabase Auth Keys in root `.env` (Operator Action Required)**:
-   - Set `SUPABASE_ANON_KEY` (required for `POST /api/v1/staff/auth/login`, `/refresh`, `/logout`).
-   - Set `SUPABASE_SERVICE_ROLE_KEY` temporarily or during admin runs to execute `backend/scripts/provision_staff.py` for Receptionist & Supervisor demo accounts (never expose in `VITE_*` or frontend bundles).
-2. **Run Physical Browser Voice & Hardware Acceptance (`docs/MANUAL_VOICE_ACCEPTANCE.md`)**:
-   - All microphone, speaker, Web Speech API latency, native OS HI/KN TTS voice availability, and live Chrome DevTools responsive visual inspection checks remain **`PENDING`** until executed manually on physical Windows hardware.
-3. **Verify Genuine Supabase Login Flow End-to-End**:
-   - Once keys and accounts are provisioned, sign in at `http://127.0.0.1:5173/staff` and verify live GoTrue token issuance -> FastAPI JWKS validation -> clinic-scoped dashboard operations.
+1. **Physical Hardware Microphone, Speaker & Native OS TTS Acceptance ([MANUAL_VOICE_ACCEPTANCE.md](./MANUAL_VOICE_ACCEPTANCE.md))**:
+   - All live audio capture, Smallest.ai + Browser speaker playback quality, real-room barge-in (`Interrupt & Speak`), and OS native TTS voice output checks remain **`PENDING`** until manually exercised on the physical Windows laptop microphone/speakers.
+2. **Interactive Receptionist + Supervisor UI Provisioning**:
+   - Synthetic Receptionist and Supervisor verification passed via ephemeral provisioned test accounts in `verify_phase1_supabase_auth.py` and `verify_phase1_browser.py`; before live demo judging, provision persistent demo credentials via `backend/scripts/provision_staff.py`.
 
 ---
 

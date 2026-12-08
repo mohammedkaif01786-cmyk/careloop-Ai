@@ -2,7 +2,7 @@
 
 **Team Crimson Codex — CODERED ’26 (Cassette Labs Track: Autonomous Hospital Receptionist)**
 
-CareLoop AI is a deterministic-first, voice-capable hospital receptionist and accountable request-management system built with **React (Vite + TypeScript)**, **FastAPI**, **Supabase PostgreSQL**, **Gemini API**, **Browser Speech Recognition**, an **Autonomous PostgreSQL Recovery & SLA Worker**, and a **Role-Aware Staff Operations Command Centre** (`day3-reliability-v2`).
+CareLoop AI is a deterministic-first, voice-capable hospital receptionist and accountable request-management system built with **React (Vite + TypeScript)**, **FastAPI**, **Supabase PostgreSQL**, **OpenAI (`gpt-5-nano`) + Gemini (`gemini-3.5-flash-lite` / `gemini-3.5-flash`) + Deterministic NLU**, **Smallest.ai (`lightning-v3.1` TTS + `pulse` STT) + Browser Web Speech Fallback**, an **Autonomous PostgreSQL Recovery & SLA Worker**, and a **Role-Aware Staff Operations Command Centre** (`day3.5-intelligence-upgrade`).
 
 ---
 
@@ -60,6 +60,9 @@ CareLoop AI is a **demonstration administrative receptionist** using synthetic d
 | `POST /api/v1/bookings/confirm` | `X-Session-Token` + `Idempotency-Key` | Persist intent, execute atomic DB booking, and verify post-commit. |
 | `GET /api/v1/bookings/operations/{operation_id}` | `X-Session-Token` | Reconcile or inspect verified booking status by `operation_id`. |
 | `/api/v1/staff/*` (21 routes) | `Authorization: Bearer <jwt>` | Protected Staff Operations (auth login/refresh/logout, summary, clinic-scoped appointments, recovery monitor, handoff queue & lifecycle, SLA, workload, analytics, audit). See [STAFF_DASHBOARD_API_CONTRACT.md](./docs/STAFF_DASHBOARD_API_CONTRACT.md). |
+| `GET /api/v1/voice/capabilities` | Public | Safe runtime voice provider status (`smallest_tts_available`, supported EN/HI/KN voices, no secrets). |
+| `POST /api/v1/voice/tts` | `X-Session-Token` | Streams `audio/wav` via Smallest.ai (`lightning-v3.1`) backend proxy with PII sanitization & browser fallback. |
+| `POST /api/v1/voice/stt` | `X-Session-Token` + `consent=granted` | Consent-gated audio transcription via Smallest.ai (`pulse`) with immediate clinical safety pre-screening. |
 
 Swagger UI is available at `http://127.0.0.1:8000/docs` when running the backend locally.
 
@@ -137,9 +140,10 @@ npm.cmd run build
 
 - **Current Verified Limitations**:
   - **Voice Input & Browser Compatibility**: Browser `SpeechRecognition`/`webkitSpeechRecognition` (`en-IN`, `hi-IN`, `kn-IN` with internal `en-US` recognition fallback) and `speechSynthesis` depend on browser/OS support (Chromium/Edge/Chrome recommended; browsers without Web Speech support gracefully fall back to text input). Browser speech recognition may route audio through external vendor speech services; speech processing is not guaranteed purely local.
-  - **Staff Operations & Authentication (Day 3 Execution 2–3)**: 21 protected `/api/v1/staff/*` routes, asymmetric JWKS verification (`ES256`/`RS256`), dual administrative SLA policies (`2/10/30 min` ack, `15/45/180 min` resolution), accountable ownership history, and `/staff` UI are implemented; **genuine Supabase GoTrue staff sign-in (`POST /api/v1/staff/auth/login`) remains `BLOCKED` until `SUPABASE_ANON_KEY` (and `SUPABASE_SERVICE_ROLE_KEY` for CLI provisioning) are populated in `.env`**.
-  - **Privacy & Redaction Boundaries**: Local demographic intake (`demographic_parser.py` & `registration_data`) avoids sending routine registration details to Gemini, and pre-Gemini regex sanitization blocks secret-like tokens; however, heuristic filtering on arbitrary free text does not guarantee complete privacy protection.
+  - **Staff Operations & Authentication (Day 3 Verified)**: Genuine Supabase Auth GoTrue sign-in (`Receptionist` & `Supervisor`), `refresh`, `logout`, JWKS (`ES256`), clinic/queue RBAC across 21 `/api/v1/staff/*` routes, dual SLA (`2/10/30 min` ack, `15/45/180 min` resolution), and Chrome Playwright QA across `360/768/1280/1440px` (`0` console errors) are verified cleanly (`day3-complete-candidate`).
+  - **Multi-Provider NLU & Smallest.ai Voice (Day 3.5)**: OpenAI `gpt-5-nano` (`reasoning_effort="minimal"`), Gemini (`gemini-3.5-flash` / `gemini-3.5-flash-lite`), and Smallest.ai (`lightning-v3.1` TTS + consent-gated `pulse` STT) route safely through backend proxies with PII/secret redaction and browser/deterministic fallbacks. See [AI_PROVIDER_ARCHITECTURE.md](./docs/AI_PROVIDER_ARCHITECTURE.md) and [VOICE_PROVIDER_INTEGRATION.md](./docs/VOICE_PROVIDER_INTEGRATION.md).
+  - **Privacy & Redaction Boundaries**: Local demographic intake (`demographic_parser.py` & `registration_data`) avoids sending routine registration details to external NLU providers, and pre-call regex sanitization blocks secret-like tokens; however, heuristic filtering on arbitrary free text does not guarantee complete privacy protection.
   - **Session Storage Trade-off**: Demonstration credentials (`sessionId`, `X-Session-Token`, staff tokens) are stored in browser `sessionStorage` (tab-scoped, vulnerable to XSS if untrusted scripts ran); production healthcare deployments should use `HttpOnly`, `Secure`, `SameSite` cookies.
-  - **Physical Hardware & Browser QA Pending**: Physical Chrome microphone/speaker, native HI/KN OS TTS voices, and live Chrome DevTools responsive verification remain `PENDING` / `BLOCKED` locally.
+  - **Physical Hardware Pending**: Physical Windows microphone, speaker, acoustic latency, and native OS TTS playback remain `PENDING` ([MANUAL_VOICE_ACCEPTANCE.md](./docs/MANUAL_VOICE_ACCEPTANCE.md)).
 - **Remaining Roadmap (Day 4)**:
   - Populate Supabase Auth keys (`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`), execute physical hardware voice acceptance, and co-locate compute/deployment near `aws-0-ap-south-1`. See [DAY3_COMPLETION_REPORT.md](./docs/DAY3_COMPLETION_REPORT.md) and [DAY4_HANDOVER.md](./docs/DAY4_HANDOVER.md).
