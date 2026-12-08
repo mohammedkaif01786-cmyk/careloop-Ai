@@ -3,6 +3,7 @@ import test from "node:test";
 import type { ConversationTurnResponse } from "../src/types/api.ts";
 import { InFlightTurnGuard } from "../src/utils/idempotency.ts";
 import {
+  getHandoffStatusCopy,
   getLanguageMetadata,
   getMissingNativeVoiceNotice,
   getRecoveryStatusCopy,
@@ -733,8 +734,11 @@ test("Multilingual English, Hindi, and Kannada voice normalization, Urdu removal
   assert.equal(chestPainDuringPhone.phoneIssueDetected, false);
   assert.equal(chestPainDuringPhone.normalizedText, "chest pain for two days");
 
-  // Localized patient recovery statuses (en-IN, hi-IN, kn-IN)
+  // Localized patient recovery & handoff statuses (en-IN, hi-IN, kn-IN)
   assert.match(getRecoveryStatusCopy("human_assistance", "en-IN").title, /Human Assistance/i);
   assert.match(getRecoveryStatusCopy("human_assistance", "hi-IN").title, /मानव सहायता/);
   assert.match(getRecoveryStatusCopy("verified", "kn-IN").title, /ಪರಿಶೀಲಿಸಿದ/);
+  assert.match(getHandoffStatusCopy("in_progress", true, "en-IN").label, /In Progress/i);
+  assert.match(getHandoffStatusCopy("resolved", true, "hi-IN").label, /पूर्ण/);
+  assert.match(getHandoffStatusCopy("acknowledged", true, "kn-IN").label, /ಸ್ವೀಕರಿಸಿದ್ದಾರೆ/);
 });

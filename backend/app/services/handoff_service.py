@@ -9,6 +9,7 @@ from uuid import UUID
 
 import psycopg
 
+from app.core.config import get_settings
 from app.core.database import get_db_connection
 from app.schemas.safety import DestinationQueue, HandoffTicketResult, TicketDeliveryState
 from app.services.recovery_ledger import append_ledger_event, record_audit_event
@@ -20,6 +21,27 @@ SLA_MINUTES_BY_PRIORITY = {
 }
 
 PRIORITY_RANK = {"normal": 1, "urgent": 2, "stat": 3}
+
+
+def compute_sla_deadlines(priority: str, created_at: datetime) -> tuple[datetime, datetime]:
+    """Compute canonical UTC (ack_sla_due_at, resolution_sla_due_at) anchored to ticket creation."""
+    s = get_settings()
+    ack_map = {
+        "stat": s.ack_sla_stat_minutes,
+        "urgent": s.ack_sla_urgent_minutes,
+        "normal": s.ack_sla_normal_minutes,
+    }
+    res_map = {
+        "stat": s.res_sla_stat_minutes,
+        "urgent": s.res_sla_urgent_minutes,
+        "normal": s.res_sla_normal_minutes,
+    }
+    ack_mins = ack_map.get(priority, s.ack_sla_normal_minutes)
+    res_mins = res_map.get(priority, s.res_sla_normal_minutes)
+    return (
+        created_at + timedelta(minutes=ack_mins),
+        created_at + timedelta(minutes=res_mins),
+    )
 
 
 def derive_ticket_delivery_state(ticket_row: Dict[str, Any]) -> TicketDeliveryState:
@@ -48,13 +70,19 @@ def create_or_reuse_handoff_in_tx(
     summary: str,
     redacted_context: Dict[str, Any],
     operation_id: Optional[UUID] = None,
+    clinic_id: Optional[UUID] = None,
 ) -> HandoffTicketResult:
     """Create or reuse an active handoff ticket inside an existing locked session transaction.
 
     Caller MUST hold `SELECT ... FROM conversation_sessions WHERE id = %s FOR UPDATE`
     on `conn` to prevent concurrent duplicate active handoff tickets.
     """
-    sla_due_at = datetime.now(timezone.utc) + timedelta(minutes=SLA_MINUTES_BY_PRIORITY[priority])
+    now_utc = datetime.now(timezone.utc)
+    ack_sla_due_at, res_sla_due_at = compute_sla_deadlines(priority, now_utc)
+    sla_due_at = res_sla_due_at
+    resolved_clinic_id = clinic_id or (
+        UUID(str(redacted_context["clinic_id"])) if redacted_context.get("clinic_id") else None
+    )
     snapshot = {
         "destination_queue": destination_queue.value,
         "queue_notice": "Demonstration queue label only; no live hospital staff monitoring claimed.",
@@ -141,13 +169,23 @@ def create_or_reuse_handoff_in_tx(
                 status_message=_status_message_for_state(delivery_state, existing["id"], DestinationQueue(queue_val)),
             )
 
+        if resolved_clinic_id is None and operation_id is not None:
+            cur.execute(
+                "SELECT normalized_payload->>'clinic_id' AS cid FROM verified_actions WHERE operation_id = %s",
+                (str(operation_id),),
+            )
+            va_cid_row = cur.fetchone()
+            if va_cid_row and va_cid_row.get("cid"):
+                resolved_clinic_id = UUID(str(va_cid_row["cid"]))
+
         cur.execute(
             """
             INSERT INTO handoff_tickets (
-                session_id, patient_id, escalation_id, operation_id, reason_code,
-                priority, status, summary, context_snapshot, sla_due_at
+                session_id, patient_id, escalation_id, operation_id, clinic_id, reason_code,
+                priority, status, summary, context_snapshot, sla_due_at,
+                ack_sla_due_at, resolution_sla_due_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, 'open', %s, %s::jsonb, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'open', %s, %s::jsonb, %s, %s, %s)
             RETURNING id, session_id, reason_code, priority, status, sla_due_at,
                       assigned_staff_id, acknowledged_at, resolved_at
             """,
@@ -156,14 +194,27 @@ def create_or_reuse_handoff_in_tx(
                 str(patient_id) if patient_id else None,
                 str(escalation_id) if escalation_id else None,
                 str(operation_id) if operation_id else None,
+                str(resolved_clinic_id) if resolved_clinic_id else None,
                 reason_code,
                 priority,
                 summary,
                 json.dumps(snapshot, default=str),
                 sla_due_at,
+                ack_sla_due_at,
+                res_sla_due_at,
             ),
         )
         created = cur.fetchone()
+        cur.execute(
+            """
+            INSERT INTO handoff_ownership_history (
+                ticket_id, previous_owner_id, new_owner_id, previous_status, new_status,
+                actor_type, actor_id, action, reason
+            )
+            VALUES (%s, NULL, NULL, NULL, 'open', 'system', 'handoff_service', 'ticket_created', %s)
+            """,
+            (str(created["id"]), reason_code),
+        )
 
     record_audit_event(
         conn,
@@ -177,6 +228,11 @@ def create_or_reuse_handoff_in_tx(
             "priority": priority,
             "destination_queue": destination_queue.value,
         },
+        new_state="open",
+        reason=reason_code,
+        operation_id=operation_id,
+        ticket_id=created["id"],
+        clinic_id=resolved_clinic_id,
     )
     delivery_state = derive_ticket_delivery_state(created)
     return HandoffTicketResult(

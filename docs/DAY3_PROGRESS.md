@@ -42,11 +42,22 @@ npm.cmd run dev
 
 ---
 
-## Next Up: Execution 2/3 (Authenticated Staff Dashboard & Accountable Handoffs)
-**Starting Branch:** `day3-reliability-v2` (from Execution 1/3 checkpoint commit).
-- Implement Supabase Auth JWKS verification (`Authorization: Bearer <jwt>`, `staff_profiles` lookup, zero `X-Session-Token` reuse).
-- Implement `/api/v1/staff/...` routes matching [STAFF_DASHBOARD_API_CONTRACT.md](./STAFF_DASHBOARD_API_CONTRACT.md) (`summary`, `appointments`, `recoveries`, `handoffs`, `acknowledge`, `assign`, `resolve`, `escalate` with `FOR UPDATE` concurrency & audit logging).
-- Build authenticated Staff Dashboard React view (`StaffPortalPage` / route `/staff`) and SLA overdue highlighting.
+## Next Up: Execution 2/3 — COMPLETED (Secure Staff Operations, Accountable Handoffs, SLA & Intelligence)
 
-## Execution 3/3 (Final Regression, Audit & Acceptance Gate)
-- Run complete repository-wide unit + deterministic live PostgreSQL integration suite (`tests/integration -k "not live_gemini"`), final 10-point reliability/security/clinical audit, physical acceptance prep (hardware mic/TTS remains **PENDING** Chrome testing).
+### Completed in Execution 2/3
+- [x] Applied additive migration [005_staff_operations_and_sla.sql](file:///C:/Users/moham/CareLoop-AI/supabase/migrations/005_staff_operations_and_sla.sql) (`staff_profiles.clinic_id` & `'supervisor'` role, `handoff_tickets` dual SLA/ownership/version columns, append-only `handoff_ownership_history`, structured `audit_events` columns, `REVOKE` direct Data API writes from `anon`/`authenticated`).
+- [x] Implemented [staff_auth.py](file:///C:/Users/moham/CareLoop-AI/backend/app/core/staff_auth.py) (asymmetric `ES256`/`RS256` JWKS verification via cached `PyJWKClient` with key-rotation refresh, strict `iss`/`aud`/`exp`/`sub` checks, `alg=none`/`HS256` rejection, zero stale permission caching via live `staff_profiles` lookup, explicit `RECEPTIONIST_PERMISSIONS` vs `SUPERVISOR_PERMISSIONS`, clinic/queue IDOR enforcement) and [staff_auth_service.py](file:///C:/Users/moham/CareLoop-AI/backend/app/services/staff_auth_service.py) (`/auth/login`, `/auth/refresh`, `/auth/logout`, `/accounts/{id}/status`).
+- [x] Built [sla_service.py](file:///C:/Users/moham/CareLoop-AI/backend/app/services/sla_service.py), [staff_handoff_service.py](file:///C:/Users/moham/CareLoop-AI/backend/app/services/staff_handoff_service.py), and [staff_analytics_service.py](file:///C:/Users/moham/CareLoop-AI/backend/app/services/staff_analytics_service.py) + integrated automatic SLA sweeps into `recovery_worker.run_recovery_sweep`.
+- [x] Exposed 21 protected routes in [staff.py](file:///C:/Users/moham/CareLoop-AI/backend/app/api/v1/staff.py), added CLI provisioning script [provision_staff.py](file:///C:/Users/moham/CareLoop-AI/backend/scripts/provision_staff.py), and wired patient-facing localized EN/HI/KN handoff continuity (`handoff_ticket_status`, hiding internal staff notes).
+- [x] Created [STAFF_OPERATIONS_GUIDE.md](./STAFF_OPERATIONS_GUIDE.md) and updated [STAFF_DASHBOARD_API_CONTRACT.md](./STAFF_DASHBOARD_API_CONTRACT.md).
+
+### Observed Execution 2/3 Verification Results
+- **Live JWKS Network Check (`test_live_supabase_jwks_reachable`)**: **PASS** (Supabase JWKS returned EC P-256 `ES256` key).
+- **Staff Live PostgreSQL Operations (`test_day3_staff_operations_live.py`)**: **2 passed, 0 failed** (`36.59 s` — missing/tampered/non-staff/disabled JWTs, role escalation blocking, cross-clinic IDOR, queue isolation, concurrent claim `200/409`, idempotency, stale version `409`, supervisor reassignment preserving history, booking/handoff separation, SLA deduplication, null-safe empty analytics, audit trail, patient note redaction, immediate deactivation).
+- **Backend Unit Suite (`pytest tests/unit -q`)**: **43 passed, 0 failed** (`1.45 s`).
+- **Frontend Regression + Build (`node --test tests/*.test.ts`, `tsc.cmd --noEmit`, `npm.cmd run build`)**: **26 passed, 0 failed** (`302.38 ms`), build `1.41 s`, secret scan `0`.
+- **Measured Staff Endpoint Timings (`TestClient(app)` vs live DB)**: `/staff/me` `749.0 ms`, `/dashboard/summary` `1066.3 ms`, `/handoffs` `461.4 ms`, `/workload` `439.7 ms`, `/analytics` `788.1 ms`, `/sla/summary` `490.5 ms`.
+- **Manual Configuration Required for Real Supabase Login**: `SUPABASE_ANON_KEY` (and `SUPABASE_SERVICE_ROLE_KEY` for CLI provisioning) in `backend/.env` (`is_supabase_auth_configured=False` currently -> `/auth/login` truthfully returns `503 supabase_auth_not_configured` until configured).
+
+## Execution 3/3 (Final Dashboard UI, Patient UX Polish, Ten-Pass Audit & Regression Gate)
+- Implement Staff Login + Operations Command Centre UI, Request Journey Timeline, Verified Receipt polish, complete EN/HI/KN patient experience, execute 10-pass audit, run full repository regression (`-k "not live_gemini"`), and tag `day3-complete-candidate`.

@@ -9,8 +9,11 @@ import type {
   WorkflowStage,
 } from "../types/api";
 
-import { formatTicketDeliveryStateLabel } from "../utils/safetyAndRecovery.ts";
-import { getRecoveryStatusCopy, type PatientRecoveryUiStage } from "../utils/i18n.ts";
+import {
+  getHandoffStatusCopy,
+  getRecoveryStatusCopy,
+  type PatientRecoveryUiStage,
+} from "../utils/i18n.ts";
 import type { SpeechLocale } from "../utils/voiceController.ts";
 import { formatDateDDMMYYYY } from "../utils/voiceSpeechNormalizer.ts";
 
@@ -709,30 +712,37 @@ export function StageActionPanel({
       })()}
 
       {/* Human Handoff Card */}
-      {stage === "HANDOFF" && handoffResult && (
-        <div className="stage-box handoff-card">
-          <div className="confirm-title">Human Assistance Handoff</div>
-          <p>{handoffResult.status_message}</p>
-          <dl className="summary-grid">
-            <div className="summary-row">
-              <dt>Delivery State</dt>
-              <dd>{formatTicketDeliveryStateLabel(handoffResult.delivery_state)}</dd>
-            </div>
-            <div className="summary-row">
-              <dt>Queue Label</dt>
-              <dd>{handoffResult.destination_queue ?? "Reception"} (demo label)</dd>
-            </div>
-            {handoffResult.ticket_id && (
+      {handoffResult && (stage === "HANDOFF" || stage === "ESCALATED") && (() => {
+        const handoffCopy = getHandoffStatusCopy(
+          handoffResult.ticket_status,
+          handoffResult.persisted,
+          locale,
+        );
+        return (
+          <div className="stage-box handoff-card">
+            <div className="confirm-title">Human Assistance Handoff</div>
+            <p>{handoffCopy.summary}</p>
+            <dl className="summary-grid">
               <div className="summary-row">
-                <dt>Ticket ID</dt>
-                <dd>
-                  <code>{handoffResult.ticket_id}</code>
-                </dd>
+                <dt>Delivery State</dt>
+                <dd>{handoffCopy.label}</dd>
               </div>
-            )}
-          </dl>
-        </div>
-      )}
+              <div className="summary-row">
+                <dt>Queue Label</dt>
+                <dd>{handoffResult.destination_queue ?? "Reception"} (demo label)</dd>
+              </div>
+              {handoffResult.ticket_id && (
+                <div className="summary-row">
+                  <dt>Ticket ID</dt>
+                  <dd>
+                    <code>{handoffResult.ticket_id}</code>
+                  </dd>
+                </div>
+              )}
+            </dl>
+          </div>
+        );
+      })()}
     </section>
   );
 }

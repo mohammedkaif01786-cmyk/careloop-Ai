@@ -52,6 +52,7 @@ export interface ClinicalSafetyStatusSummary {
   latest_escalation_id?: string | null;
   active_handoff_ticket_id?: string | null;
   handoff_delivery_state?: string | null;
+  handoff_ticket_status?: string | null;
   destination_queue?: string | null;
 }
 

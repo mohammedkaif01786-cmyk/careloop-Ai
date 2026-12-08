@@ -52,7 +52,12 @@ export function reconstructHandoffFromClinicalSafety(
     priority: "stat",
     destination_queue: safety.destination_queue ?? null,
     ticket_status:
-      deliveryState === "ticket_resolved"
+      safety.handoff_ticket_status === "open" ||
+      safety.handoff_ticket_status === "acknowledged" ||
+      safety.handoff_ticket_status === "in_progress" ||
+      safety.handoff_ticket_status === "resolved"
+        ? safety.handoff_ticket_status
+        : deliveryState === "ticket_resolved"
         ? "resolved"
         : deliveryState === "staff_acknowledged"
         ? "acknowledged"

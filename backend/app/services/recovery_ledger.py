@@ -86,13 +86,22 @@ def record_audit_event(
     entity_id: str,
     action: str,
     metadata: Optional[Dict[str, Any]] = None,
+    previous_state: Optional[str] = None,
+    new_state: Optional[str] = None,
+    reason: Optional[str] = None,
+    operation_id: Optional[UUID | str] = None,
+    ticket_id: Optional[UUID | str] = None,
+    clinic_id: Optional[UUID | str] = None,
 ) -> None:
     """Persist minimal accountability event (no raw transcripts, secrets, or excess PII)."""
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO audit_events (actor_type, actor_id, entity_type, entity_id, action, metadata)
-            VALUES (%s, %s, %s, %s, %s, %s::jsonb)
+            INSERT INTO audit_events (
+                actor_type, actor_id, entity_type, entity_id, action, metadata,
+                previous_state, new_state, reason, operation_id, ticket_id, clinic_id
+            )
+            VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s)
             """,
             (
                 actor_type,
@@ -101,6 +110,12 @@ def record_audit_event(
                 entity_id,
                 action,
                 json.dumps(metadata or {}, default=str),
+                previous_state,
+                new_state,
+                reason,
+                str(operation_id) if operation_id else None,
+                str(ticket_id) if ticket_id else None,
+                str(clinic_id) if clinic_id else None,
             ),
         )
 

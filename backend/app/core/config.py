@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     supabase_anon_key: str = Field(default="")
     supabase_jwks_url: str = Field(default="")
     supabase_jwt_secret: str = Field(default="")
+    supabase_jwt_audience: str = Field(default="authenticated")
+    supabase_service_role_key: str = Field(default="")
+    staff_allowed_jwt_algs: str = Field(default="ES256,RS256")
 
     gemini_api_key: str = Field(default="")
     gemini_model: str = Field(default="gemini-3.5-flash")
@@ -42,6 +45,32 @@ class Settings(BaseSettings):
     recovery_worker_max_backoff_seconds: float = Field(default=60.0, ge=0.0)
     recovery_worker_batch_size: int = Field(default=10, ge=1, le=50)
     recovery_worker_embedded_enabled: bool = Field(default=False)
+
+    ack_sla_stat_minutes: int = Field(default=2, ge=1)
+    ack_sla_urgent_minutes: int = Field(default=10, ge=1)
+    ack_sla_normal_minutes: int = Field(default=30, ge=1)
+    res_sla_stat_minutes: int = Field(default=15, ge=1)
+    res_sla_urgent_minutes: int = Field(default=45, ge=1)
+    res_sla_normal_minutes: int = Field(default=180, ge=1)
+    sla_sweep_enabled: bool = Field(default=True)
+
+    @property
+    def effective_issuer(self) -> str:
+        """Canonical Supabase Auth JWT issuer URL."""
+        base = self.supabase_url.strip().rstrip("/")
+        if base and "YOUR_PROJECT_REF" not in base:
+            return f"{base}/auth/v1"
+        return ""
+
+    @property
+    def allowed_jwt_alg_list(self) -> List[str]:
+        return [a.strip() for a in self.staff_allowed_jwt_algs.split(",") if a.strip()]
+
+    @property
+    def is_supabase_auth_configured(self) -> bool:
+        anon = self.supabase_anon_key.strip()
+        base = self.supabase_url.strip()
+        return bool(base and "YOUR_PROJECT_REF" not in base and anon and "YOUR_SUPABASE_ANON_KEY" not in anon)
 
     @property
     def cors_origin_list(self) -> List[str]:

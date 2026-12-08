@@ -59,6 +59,7 @@ CareLoop AI is a **demonstration administrative receptionist** using synthetic d
 | `POST /api/v1/bookings/propose` | `X-Session-Token` | Validate slot/consent/registration & issue `operation_id` + `confirmation_token`. |
 | `POST /api/v1/bookings/confirm` | `X-Session-Token` + `Idempotency-Key` | Persist intent, execute atomic DB booking, and verify post-commit. |
 | `GET /api/v1/bookings/operations/{operation_id}` | `X-Session-Token` | Reconcile or inspect verified booking status by `operation_id`. |
+| `/api/v1/staff/*` (21 routes) | `Authorization: Bearer <jwt>` | Protected Staff Operations (auth login/refresh/logout, summary, clinic-scoped appointments, recovery monitor, handoff queue & lifecycle, SLA, workload, analytics, audit). See [STAFF_DASHBOARD_API_CONTRACT.md](./docs/STAFF_DASHBOARD_API_CONTRACT.md). |
 
 Swagger UI is available at `http://127.0.0.1:8000/docs` when running the backend locally.
 

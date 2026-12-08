@@ -79,3 +79,86 @@ export function getRecoveryStatusCopy(
   };
   return table[locale]?.[stage] ?? table["en-IN"][stage];
 }
+
+export type PatientHandoffUiStatus = "open" | "acknowledged" | "in_progress" | "resolved" | "failed";
+
+export function getHandoffStatusCopy(
+  statusVal: string | null | undefined,
+  persisted: boolean,
+  locale: SpeechLocale = "en-IN",
+): { label: string; summary: string } {
+  const key: PatientHandoffUiStatus = !persisted
+    ? "failed"
+    : statusVal === "resolved" || statusVal === "in_progress" || statusVal === "acknowledged"
+    ? statusVal
+    : "open";
+  const table: Record<SpeechLocale, Record<PatientHandoffUiStatus, { label: string; summary: string }>> = {
+    "en-IN": {
+      open: {
+        label: "Ticket Created — Awaiting Staff Acknowledgement",
+        summary: "Your request is saved in the human assistance queue. Staff acknowledgement is pending.",
+      },
+      acknowledged: {
+        label: "Staff Acknowledged",
+        summary: "An authorized staff member has acknowledged and claimed your request.",
+      },
+      in_progress: {
+        label: "Staff Handling In Progress",
+        summary: "An authorized staff member is actively handling your request.",
+      },
+      resolved: {
+        label: "Handoff Resolved",
+        summary: "Human assistance follow-up for this request has been marked resolved.",
+      },
+      failed: {
+        label: "Ticket Persistence Failed — Call 112 For Emergencies",
+        summary: "Could not save handoff ticket. Do not assume staff were notified.",
+      },
+    },
+    "hi-IN": {
+      open: {
+        label: "टिकट बनाया गया — स्टाफ स्वीकृति लंबित",
+        summary: "आपका अनुरोध सहायता कतार में सहेजा गया है। स्टाफ द्वारा स्वीकृति लंबित है।",
+      },
+      acknowledged: {
+        label: "स्टाफ द्वारा स्वीकार किया गया",
+        summary: "एक अधिकृत स्टाफ सदस्य ने आपका अनुरोध स्वीकार कर लिया है।",
+      },
+      in_progress: {
+        label: "स्टाफ सहायता जारी है",
+        summary: "एक अधिकृत स्टाफ सदस्य सक्रिय रूप से आपके अनुरोध पर कार्य कर रहा है।",
+      },
+      resolved: {
+        label: "हैंडऑफ़ पूर्ण",
+        summary: "इस अनुरोध के लिए मानव सहायता प्रक्रिया पूरी कर ली गई है।",
+      },
+      failed: {
+        label: "टिकट सहेजा नहीं जा सका — आपातकाल में 112 पर कॉल करें",
+        summary: "हैंडऑफ़ सहेजा नहीं जा सका। कृपया सीधे संपर्क करें।",
+      },
+    },
+    "kn-IN": {
+      open: {
+        label: "ಟಿಕೆಟ್ ರಚಿಸಲಾಗಿದೆ — ಸಿಬ್ಬಂದಿ ಅನುಮೋದನೆ ಬಾಕಿ ಇದೆ",
+        summary: "ನಿಮ್ಮ ವಿನಂತಿಯನ್ನು ಸಹಾಯ ಸಾಲಿನಲ್ಲಿ ಉಳಿಸಲಾಗಿದೆ. ಸಿಬ್ಬಂದಿ ಅನುಮೋದನೆ ಬಾಕಿ ಇದೆ.",
+      },
+      acknowledged: {
+        label: "ಸಿಬ್ಬಂದಿ ಸ್ವೀಕರಿಸಿದ್ದಾರೆ",
+        summary: "ಅಧಿಕೃತ ಸಿಬ್ಬಂದಿಯೊಬ್ಬರು ನಿಮ್ಮ ವಿನಂತಿಯನ್ನು ಸ್ವೀಕರಿಸಿದ್ದಾರೆ.",
+      },
+      in_progress: {
+        label: "ಸಿಬ್ಬಂದಿ ಸಹಾಯ ಪ್ರಗತಿಯಲ್ಲಿದೆ",
+        summary: "ಅಧಿಕೃತ ಸಿಬ್ಬಂದಿ ನಿಮ್ಮ ವಿನಂತಿಯನ್ನು ಸಕ್ರಿಯವಾಗಿ ನಿರ್ವಹಿಸುತ್ತಿದ್ದಾರೆ.",
+      },
+      resolved: {
+        label: "ಹ್ಯಾಂಡ್‌ಆಫ್ ಪರಿಹರಿಸಲಾಗಿದೆ",
+        summary: "ಈ ವಿನಂತಿಗೆ ಮಾನವ ಸಹಾಯ ಪ್ರಕ್ರಿಯೆ ಪೂರ್ಣಗೊಂಡಿದೆ.",
+      },
+      failed: {
+        label: "ಟಿಕೆಟ್ ಉಳಿಸಲು ವಿಫಲವಾಗಿದೆ — ತುರ್ತು ಇದ್ದರೆ 112 ಗೆ ಕರೆ ಮಾಡಿ",
+        summary: "ಹ್ಯಾಂಡ್‌ಆಫ್ ಉಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ನೇರವಾಗಿ ಸಂಪರ್ಕಿಸಿ.",
+      },
+    },
+  };
+  return table[locale]?.[key] ?? table["en-IN"][key];
+}

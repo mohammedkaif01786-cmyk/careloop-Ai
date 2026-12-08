@@ -209,6 +209,7 @@ def _load_session_telemetry(
             latest_escalation_id=esc["id"] if esc else None,
             active_handoff_ticket_id=ticket["id"] if ticket else None,
             handoff_delivery_state=delivery_state,
+            handoff_ticket_status=ticket["status"] if ticket is not None else None,
             destination_queue=queue_val,
         )
     return clinical, latest_op

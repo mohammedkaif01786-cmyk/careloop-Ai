@@ -34,6 +34,7 @@ class ClinicalSafetyStatusSummary(BaseModel):
     latest_escalation_id: Optional[UUID] = None
     active_handoff_ticket_id: Optional[UUID] = None
     handoff_delivery_state: Optional[str] = None
+    handoff_ticket_status: Optional[str] = None
     destination_queue: Optional[str] = None
 
 

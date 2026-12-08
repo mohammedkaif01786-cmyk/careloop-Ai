@@ -23,6 +23,7 @@ from app.services.availability_service import format_ist_range, is_within_clinic
 from app.services.clinical_safety import is_session_clinically_locked
 from app.services.handoff_service import create_or_reuse_handoff_in_tx
 from app.services.recovery_ledger import append_ledger_event, record_audit_event
+from app.services.sla_service import evaluate_sla_overdue_sweep
 from app.services.verified_actions import ActionStatus
 
 logger = logging.getLogger("careloop.recovery_worker")
@@ -1011,6 +1012,18 @@ def run_recovery_sweep(
             summary.stale_fenced += 1
         elif outcome == "error":
             summary.errors += 1
+
+    if get_settings().sla_sweep_enabled:
+        try:
+            sla_res = evaluate_sla_overdue_sweep(actor_id=cfg.worker_id, batch_size=cfg.batch_size)
+            if sla_res.unack_escalated or sla_res.resolution_escalated:
+                _log_worker_event(
+                    "sla_overdue_sweep",
+                    worker_id=cfg.worker_id,
+                    outcome=f"unack={sla_res.unack_escalated},res={sla_res.resolution_escalated}",
+                )
+        except Exception as exc:
+            _log_worker_event("sla_sweep_error", worker_id=cfg.worker_id, failure_code=type(exc).__name__)
 
     summary.duration_ms = round((time.perf_counter() - t0) * 1000, 1)
     return summary
