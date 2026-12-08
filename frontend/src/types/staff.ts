@@ -1,0 +1,253 @@
+export type StaffRole = "receptionist" | "supervisor" | "nurse" | "clinician" | "admin";
+
+export interface StaffProfile {
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: StaffRole;
+  is_active: boolean;
+  clinic_id?: string | null;
+  scope_mode: "all_clinics" | "single_clinic";
+  allowed_queues?: string[] | null;
+  permissions: string[];
+}
+
+export interface StaffAuthSession {
+  access_token: string;
+  refresh_token?: string | null;
+  token_type: "bearer";
+  expires_in?: number | null;
+  expires_at?: string | null;
+  staff: StaffProfile;
+}
+
+export interface StaffAppointmentItem {
+  appointment_id: string;
+  operation_id: string;
+  patient_mrn: string;
+  patient_name: string;
+  specialty: string;
+  provider_id: string;
+  provider_name: string;
+  clinic_id: string;
+  clinic_name: string;
+  schedule_slot_id: string;
+  slot_start_utc: string;
+  slot_end_utc: string;
+  slot_start_ist: string;
+  status: string;
+  reason: string;
+  recovered_by_worker: boolean;
+  created_at: string;
+}
+
+export interface StaffAppointmentListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: StaffAppointmentItem[];
+}
+
+export interface StaffRecoveryOperationSummary {
+  operation_id: string;
+  session_id: string;
+  clinic_id?: string | null;
+  action_status: string;
+  recovery_status: string;
+  recovery_eligible: boolean;
+  recovery_attempts: number;
+  lease_epoch: number;
+  locked_by_worker?: string | null;
+  locked_until?: string | null;
+  next_recovery_at?: string | null;
+  last_recovery_attempt_at?: string | null;
+  recovery_completed_at?: string | null;
+  last_failure_code?: string | null;
+  requires_staff_escalation: boolean;
+  escalation_reason?: string | null;
+  handoff_ticket_id?: string | null;
+  resulting_appointment_id?: string | null;
+  created_at: string;
+}
+
+export interface StaffRecoveryListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: StaffRecoveryOperationSummary[];
+}
+
+export interface RecoveryAttemptEvent {
+  event_id: string;
+  actor_type: string;
+  actor_id: string;
+  action: string;
+  previous_state?: string | null;
+  new_state?: string | null;
+  reason?: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface StaffRecoveryDetailResponse {
+  operation: StaffRecoveryOperationSummary;
+  appointment?: StaffAppointmentItem | null;
+  attempt_history: RecoveryAttemptEvent[];
+}
+
+export interface HandoffOwnershipHistoryEntry {
+  id: string;
+  ticket_id: string;
+  previous_owner_id?: string | null;
+  new_owner_id?: string | null;
+  previous_status?: string | null;
+  new_status?: string | null;
+  actor_type: string;
+  actor_id: string;
+  action: string;
+  reason?: string | null;
+  created_at: string;
+}
+
+export interface StaffHandoffTicketItem {
+  ticket_id: string;
+  session_id: string;
+  patient_mrn?: string | null;
+  operation_id?: string | null;
+  escalation_id?: string | null;
+  clinic_id?: string | null;
+  reason_code: string;
+  priority: "stat" | "urgent" | "normal";
+  status: "open" | "acknowledged" | "in_progress" | "resolved";
+  destination_queue: string;
+  clinical_escalation_active: boolean;
+  assigned_staff_id?: string | null;
+  assigned_staff_name?: string | null;
+  acknowledged_by_staff_id?: string | null;
+  resolved_by_staff_id?: string | null;
+  ack_sla_due_at?: string | null;
+  resolution_sla_due_at?: string | null;
+  sla_due_at: string;
+  ack_overdue: boolean;
+  resolution_overdue: boolean;
+  sla_breached: boolean;
+  overdue_escalation_level: number;
+  escalated_overdue_at?: string | null;
+  escalation_reason?: string | null;
+  acknowledged_at?: string | null;
+  resolved_at?: string | null;
+  resolution_notes?: string | null;
+  last_progress_note?: string | null;
+  summary: string;
+  version: number;
+  priority_score: number;
+  highlight_reasons: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StaffHandoffListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: StaffHandoffTicketItem[];
+}
+
+export interface StaffHandoffDetailResponse {
+  ticket: StaffHandoffTicketItem;
+  ownership_history: HandoffOwnershipHistoryEntry[];
+  related_operation?: StaffRecoveryOperationSummary | null;
+  related_audit_events: RecoveryAttemptEvent[];
+}
+
+export interface StaffWorkloadItem {
+  user_id: string;
+  full_name: string;
+  role: string;
+  clinic_id?: string | null;
+  is_active: boolean;
+  assigned_count: number;
+  active_count: number;
+  unresolved_count: number;
+  overdue_assigned_count: number;
+  recently_resolved_count: number;
+}
+
+export interface StaffWorkloadResponse {
+  scope_mode: string;
+  recently_resolved_window_hours: number;
+  staff_members: StaffWorkloadItem[];
+}
+
+export interface MetricDefinition {
+  name: string;
+  numerator: string;
+  denominator: string;
+  eligible_population: string;
+  date_field: string;
+  notes: string;
+}
+
+export interface StaffAnalyticsResponse {
+  timezone_display: string;
+  date_from?: string | null;
+  date_to?: string | null;
+  include_synthetic_test_records: boolean;
+  verified_bookings: number;
+  department_distribution: Record<string, number>;
+  pending_recovery_operations: number;
+  successfully_recovered_operations: number;
+  unresolved_operations: number;
+  recovery_success_rate?: number | null;
+  avg_recovery_duration_seconds?: number | null;
+  attempt_distribution: Record<string, number>;
+  failure_categories: Record<string, number>;
+  escalation_reasons: Record<string, number>;
+  pending_handoffs: number;
+  acknowledged_handoffs: number;
+  in_progress_handoffs: number;
+  resolved_handoffs: number;
+  overdue_handoffs: number;
+  avg_acknowledgement_duration_seconds?: number | null;
+  avg_resolution_duration_seconds?: number | null;
+  daily_activity: Array<{ date_ist: string; verified_bookings: number }>;
+  metric_definitions: MetricDefinition[];
+}
+
+export interface StaffDashboardSummaryResponse {
+  staff: StaffProfile;
+  verified_bookings: number;
+  pending_recoveries: number;
+  recovered_operations: number;
+  escalated_unresolved_operations: number;
+  pending_handoffs: number;
+  acknowledged_handoffs: number;
+  in_progress_handoffs: number;
+  resolved_handoffs: number;
+  overdue_handoffs: number;
+  sla_policy_summary: {
+    ack_sla_minutes?: Record<string, number>;
+    resolution_sla_minutes?: Record<string, number>;
+    unacknowledged_overdue?: number;
+    acknowledged_or_in_progress_overdue?: number;
+    total_escalated_overdue?: number;
+    note?: string;
+  };
+}
+
+export interface StaffSlaSummaryResponse {
+  ack_sla_minutes: Record<string, number>;
+  resolution_sla_minutes: Record<string, number>;
+  anchored_to: string;
+  unacknowledged_overdue: number;
+  acknowledged_or_in_progress_overdue: number;
+  total_escalated_overdue: number;
+  disclaimer: string;
+}
+
+export interface StaffAuditListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: RecoveryAttemptEvent[];
+}

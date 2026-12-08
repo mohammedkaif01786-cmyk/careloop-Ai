@@ -51,12 +51,12 @@ Uses `verified_actions.operation_id` as canonical identifier and adds backward-c
 
 - **Atomic Claim**: Short claim transaction uses `FOR UPDATE SKIP LOCKED`, increments `lease_epoch`, writes fresh `worker_claim_token`, and sets `locked_until = now() + lease_seconds`, committing before work starts (no locks held during backoff or checks).
 - **Expired Lease Reclaim**: Crashed workers leave `locked_until` to expire; subsequent sweeps reclaim the row, generate a new `worker_claim_token`, and increment `lease_epoch`.
-- **Stale Worker Fencing**: Every finalization, retry schedule, and escalation `UPDATE` requires `WHERE id = %s AND worker_claim_token = %s AND lease_epoch = %s AND status <> 'verified'`. Manual reconciliation (`booking_service.reconcile_booking_operation`) also guards `status <> 'verified'` and clears lease fields atomically.
+- **Stale Worker Fencing (Before & After Reclaim)**: Every finalization (`mark_operation_verified_fenced`), retry schedule (`_schedule_retry_fenced`), escalation (`_escalate_operation_fenced`), and Case B booking (`_execute_case_b_atomic_booking`) enforces **not only** `worker_claim_token = %s AND lease_epoch = %s AND status <> 'verified'`, **but also** `locked_until IS NOT NULL AND locked_until >= now()`, preventing an expired worker from mutating state even before another worker reclaims the row. Manual reconciliation (`booking_service.reconcile_booking_operation`) also guards `status <> 'verified'` and clears lease fields atomically.
 
 ---
 
 ## 5. Durable Escalation & Patient Visibility
 
 - Escalations inside `_escalate_operation_fenced` lock `conversation_sessions` -> `verified_actions`, create or reuse a single active `handoff_tickets` record (`reason_code` `recovery_unresolved` / `duplicate_conflict`, linked via `handoff_tickets.operation_id`), link `verified_actions.handoff_ticket_id`, and emit `booking_recovery_escalated` ledger events.
-- If DB fails during escalation persistence, ticket ID is **not** fabricated and `recovery_status` is not falsely marked resolved.
+- If DB escalation persistence fails after retry exhaustion (`attempt >= max_attempts`), no fake ticket ID is saved; `recover_single_operation` releases the worker lease via `_schedule_retry_fenced` (`recovery_status='scheduled'`, `escalation_persistence_failed`) so the unresolved operation is immediately eligible for the next sweep rather than abandoned.
 - Patient-facing status (`BookingOperationResponse` + `SessionStatusResponse.latest_recovery_operation` + localized EN/HI/KN labels + bounded visibility/expiry-aware polling in `PatientPortalPage.tsx`) truthfully distinguishes: `Processing`, `Verification Pending`, `Recovery Scheduled`, `Recovering`, `Verified Outcome`, `Human Assistance Required`, and `Unresolved`.

@@ -321,6 +321,8 @@ def mark_operation_verified_fenced(
                 WHERE id = %s
                   AND worker_claim_token = %s
                   AND lease_epoch = %s
+                  AND locked_until IS NOT NULL
+                  AND locked_until >= now()
                   AND status <> 'verified'
                 RETURNING id
                 """,
@@ -404,6 +406,8 @@ def _schedule_retry_fenced(
                 WHERE id = %s
                   AND worker_claim_token = %s
                   AND lease_epoch = %s
+                  AND locked_until IS NOT NULL
+                  AND locked_until >= now()
                   AND status <> 'verified'
                 RETURNING id
                 """,
@@ -469,7 +473,7 @@ def _escalate_operation_fenced(
 
             cur.execute(
                 """
-                SELECT id, status, worker_claim_token, lease_epoch
+                SELECT id, status, worker_claim_token, lease_epoch, locked_until, now() AS db_now
                 FROM verified_actions
                 WHERE id = %s
                 FOR UPDATE
@@ -482,6 +486,8 @@ def _escalate_operation_fenced(
                 or locked_va["status"] == ActionStatus.VERIFIED.value
                 or str(locked_va["worker_claim_token"]) != str(action_row["worker_claim_token"])
                 or locked_va["lease_epoch"] != action_row["lease_epoch"]
+                or locked_va["locked_until"] is None
+                or locked_va["locked_until"] < locked_va["db_now"]
             ):
                 conn.rollback()
                 return "stale_fenced"
@@ -704,10 +710,10 @@ def _execute_case_b_atomic_booking(
                         hooks=hooks,
                     )
 
-                # Fence check on verified_actions
+                # Fence check on verified_actions (claim token, epoch, and active unexpired lease)
                 cur.execute(
                     """
-                    SELECT id, status, worker_claim_token, lease_epoch, created_at
+                    SELECT id, status, worker_claim_token, lease_epoch, locked_until, now() AS db_now, created_at
                     FROM verified_actions
                     WHERE id = %s
                     FOR UPDATE
@@ -720,6 +726,8 @@ def _execute_case_b_atomic_booking(
                     or locked_va["status"] == ActionStatus.VERIFIED.value
                     or str(locked_va["worker_claim_token"]) != str(claim_token)
                     or locked_va["lease_epoch"] != lease_epoch
+                    or locked_va["locked_until"] is None
+                    or locked_va["locked_until"] < locked_va["db_now"]
                 ):
                     tx_conn.rollback()
                     return "stale_fenced"
@@ -948,6 +956,16 @@ def recover_single_operation(
                     operation_id=operation_id,
                     failure_code="escalation_persistence_failed",
                 )
+                try:
+                    _schedule_retry_fenced(
+                        action_row=action_row,
+                        worker_id=config.worker_id,
+                        delay_seconds=min(2.0, float(config.base_backoff_seconds)),
+                        failure_code="escalation_persistence_failed",
+                        error_message="Handoff escalation persistence failed; retrying safely without abandoning operation.",
+                    )
+                except Exception:
+                    pass
                 return "error"
 
         delay = compute_backoff_seconds(

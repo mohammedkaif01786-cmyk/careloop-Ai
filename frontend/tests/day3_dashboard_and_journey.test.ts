@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildRequestJourneyStages, formatIstTimestamp } from "../src/utils/requestJourneyModel.ts";
+import {
+  formatNullSafeDurationSeconds,
+  formatNullSafeMetricPercent,
+  formatSlaDeadlineCountdown,
+  getVisibleStaffTabs,
+  hasStaffPermission,
+} from "../src/utils/staffPermissions.ts";
+import type { StaffProfile } from "../src/types/staff.ts";
+import type { BookingOperationResponse, HandoffTicketResult } from "../src/types/api.ts";
+
+test("RequestJourneyTimeline builds evidence-backed stages and keeps handoff resolution separate from booking verification", () => {
+  const handoffResolved: HandoffTicketResult = {
+    delivery_state: "ticket_resolved",
+    persisted: true,
+    reused_existing: false,
+    ticket_id: "t-123",
+    session_id: "s-1",
+    ticket_status: "resolved",
+    destination_queue: "Reception",
+    staff_acknowledged: true,
+    resolved_at: "2026-12-08T15:00:00Z",
+    status_message: "Resolved",
+  };
+  const stages = buildRequestJourneyStages({
+    sessionId: "s-1",
+    sessionStatus: {
+      session_id: "s-1",
+      patient_id: "p-1",
+      consent_status: "granted",
+      consent_granted_at: "2026-12-08T14:50:00Z",
+      fsm_state: "HANDOFF",
+      collected_slots: {},
+      failure_count: 0,
+      is_locked_clinical: false,
+      last_checkpoint_seq: 5,
+      expires_at: "2026-12-08T18:50:00Z",
+    },
+    lastResponse: null,
+    pendingConfirmation: null,
+    bookingResult: null,
+    handoffResult: handoffResolved,
+  });
+
+  const verifiedStage = stages.find((s) => s.id === "verified_booking");
+  const handoffResolveStage = stages.find((s) => s.id === "handoff_resolve");
+  // Resolved handoff MUST NOT mark booking verified
+  assert.equal(verifiedStage?.status, "pending");
+  assert.equal(handoffResolveStage?.status, "completed");
+
+  // Interrupted booking recovered asynchronously shows recovery track with real reference
+  const recoveredBooking: BookingOperationResponse = {
+    operation_id: "op-999",
+    status: "verified",
+    verified_post_commit: true,
+    appointment_id: "appt-888",
+    recovery_pending: false,
+    recovery_status: "recovered",
+    recovery_attempts: 2,
+    message: "Verified",
+  };
+  const recStages = buildRequestJourneyStages({
+    sessionId: "s-1",
+    sessionStatus: null,
+    lastResponse: null,
+    pendingConfirmation: null,
+    bookingResult: recoveredBooking,
+    handoffResult: null,
+  });
+  assert.equal(recStages.find((s) => s.id === "recovery_worker")?.status, "completed");
+  assert.equal(recStages.find((s) => s.id === "verified_booking")?.referenceId, "appt-888");
+  assert.match(formatIstTimestamp("2026-12-08T14:50:00Z") ?? "", /08-12-2026 .* IST/);
+});
+
+test("Staff RBAC tab visibility, SLA countdown, and null-safe analytics formatting", () => {
+  const recp: StaffProfile = {
+    user_id: "u1",
+    email: "r@careloop.local",
+    full_name: "Recp",
+    role: "receptionist",
+    is_active: true,
+    scope_mode: "single_clinic",
+    permissions: ["view_appointments", "view_handoffs", "view_own_workload"],
+  };
+  const recpTabs = getVisibleStaffTabs(recp).map((t) => t.id);
+  assert.equal(recpTabs.includes("analytics"), false);
+  assert.equal(recpTabs.includes("audit"), false);
+  assert.equal(recpTabs.includes("recoveries"), false);
+  assert.equal(hasStaffPermission(recp, "reassign_handoff"), false);
+
+  const sup: StaffProfile = {
+    ...recp,
+    role: "supervisor",
+    permissions: [
+      "view_appointments",
+      "view_handoffs",
+      "view_own_workload",
+      "view_recoveries",
+      "view_analytics",
+      "view_audit_history",
+      "reassign_handoff",
+    ],
+  };
+  const supTabs = getVisibleStaffTabs(sup).map((t) => t.id);
+  assert.equal(supTabs.includes("analytics"), true);
+  assert.equal(supTabs.includes("audit"), true);
+  assert.equal(supTabs.includes("recoveries"), true);
+
+  const overdueCd = formatSlaDeadlineCountdown("2026-12-08T12:00:00Z", new Date("2026-12-08T12:05:30Z").getTime());
+  assert.equal(overdueCd.overdue, true);
+  assert.match(overdueCd.text, /Overdue by 5m/);
+
+  assert.equal(formatNullSafeMetricPercent(null), "Insufficient data");
+  assert.equal(formatNullSafeMetricPercent(0.875), "87.5%");
+  assert.equal(formatNullSafeDurationSeconds(null), "Insufficient data");
+  assert.equal(formatNullSafeDurationSeconds(42.3), "42.3 s");
+});

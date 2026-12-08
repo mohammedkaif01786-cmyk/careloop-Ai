@@ -1,0 +1,298 @@
+import { API_BASE_URL, ApiClientError } from "./client";
+import type {
+  StaffAnalyticsResponse,
+  StaffAppointmentItem,
+  StaffAppointmentListResponse,
+  StaffAuditListResponse,
+  StaffAuthSession,
+  StaffDashboardSummaryResponse,
+  StaffHandoffDetailResponse,
+  StaffHandoffListResponse,
+  StaffHandoffTicketItem,
+  StaffProfile,
+  StaffRecoveryDetailResponse,
+  StaffRecoveryListResponse,
+  StaffSlaSummaryResponse,
+  StaffWorkloadResponse,
+} from "../types/staff";
+
+const STAFF_SESSION_KEY = "careloop_staff_session_v1";
+
+export function loadStoredStaffSession(): StaffAuthSession | null {
+  if (typeof window === "undefined" || !window.sessionStorage) return null;
+  try {
+    const raw = window.sessionStorage.getItem(STAFF_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StaffAuthSession;
+    return parsed && parsed.access_token ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredStaffSession(session: StaffAuthSession): void {
+  if (typeof window === "undefined" || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.setItem(STAFF_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearStoredStaffSession(): void {
+  if (typeof window === "undefined" || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.removeItem(STAFF_SESSION_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+async function staffRequest<T>(
+  path: string,
+  options: RequestInit & { token?: string } = {},
+): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch (err) {
+    throw new ApiClientError(
+      err instanceof Error ? `Network error: ${err.message}` : "Network error contacting CareLoop API.",
+      0,
+      "network_error",
+    );
+  }
+
+  const text = await response.text();
+  let body: unknown = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
+    }
+  }
+  if (!response.ok) {
+    const detail =
+      body && typeof body === "object" && "detail" in (body as Record<string, unknown>)
+        ? ((body as Record<string, unknown>).detail as Record<string, unknown>)
+        : null;
+    const code = detail && typeof detail.error === "string" ? detail.error : `http_${response.status}`;
+    const msg =
+      detail && typeof detail.message === "string"
+        ? detail.message
+        : `Staff request failed (HTTP ${response.status}).`;
+    throw new ApiClientError(msg, response.status, code, null, detail);
+  }
+  return body as T;
+}
+
+function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
+  const sp = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      sp.set(k, String(v));
+    }
+  });
+  const q = sp.toString();
+  return q ? `?${q}` : "";
+}
+
+export const staffApi = {
+  login(email: string, password: string): Promise<StaffAuthSession> {
+    return staffRequest<StaffAuthSession>("/staff/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    });
+  },
+
+  refresh(refreshToken: string): Promise<StaffAuthSession> {
+    return staffRequest<StaffAuthSession>("/staff/auth/refresh", {
+      method: "POST",
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+  },
+
+  logout(token: string, scope: "local" | "global" = "local"): Promise<{ logged_out: boolean }> {
+    return staffRequest<{ logged_out: boolean }>("/staff/auth/logout", {
+      method: "POST",
+      token,
+      body: JSON.stringify({ scope }),
+    });
+  },
+
+  getMe(token: string): Promise<StaffProfile> {
+    return staffRequest<StaffProfile>("/staff/me", { method: "GET", token });
+  },
+
+  getSummary(token: string): Promise<StaffDashboardSummaryResponse> {
+    return staffRequest<StaffDashboardSummaryResponse>("/staff/dashboard/summary", { method: "GET", token });
+  },
+
+  getAppointments(
+    token: string,
+    params: {
+      specialty?: string;
+      status?: string;
+      date_from?: string;
+      date_to?: string;
+      search?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ): Promise<StaffAppointmentListResponse> {
+    return staffRequest<StaffAppointmentListResponse>(
+      `/staff/appointments${buildQuery(params)}`,
+      { method: "GET", token },
+    );
+  },
+
+  getAppointmentDetail(token: string, appointmentId: string): Promise<StaffAppointmentItem> {
+    return staffRequest<StaffAppointmentItem>(`/staff/appointments/${appointmentId}`, {
+      method: "GET",
+      token,
+    });
+  },
+
+  getRecoveries(
+    token: string,
+    params: { recovery_status?: string; search?: string; limit?: number; offset?: number } = {},
+  ): Promise<StaffRecoveryListResponse> {
+    return staffRequest<StaffRecoveryListResponse>(
+      `/staff/recoveries${buildQuery(params)}`,
+      { method: "GET", token },
+    );
+  },
+
+  getRecoveryDetail(token: string, operationId: string): Promise<StaffRecoveryDetailResponse> {
+    return staffRequest<StaffRecoveryDetailResponse>(`/staff/recoveries/${operationId}`, {
+      method: "GET",
+      token,
+    });
+  },
+
+  getHandoffs(
+    token: string,
+    params: {
+      status?: string;
+      priority?: string;
+      queue?: string;
+      assigned_to_me?: boolean;
+      overdue_only?: boolean;
+      search?: string;
+      sort_by?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ): Promise<StaffHandoffListResponse> {
+    return staffRequest<StaffHandoffListResponse>(
+      `/staff/handoffs${buildQuery(params)}`,
+      { method: "GET", token },
+    );
+  },
+
+  getHandoffDetail(token: string, ticketId: string): Promise<StaffHandoffDetailResponse> {
+    return staffRequest<StaffHandoffDetailResponse>(`/staff/handoffs/${ticketId}`, {
+      method: "GET",
+      token,
+    });
+  },
+
+  acknowledgeHandoff(
+    token: string,
+    ticketId: string,
+    payload: { expected_version?: number; note?: string } = {},
+  ): Promise<StaffHandoffTicketItem> {
+    return staffRequest<StaffHandoffTicketItem>(`/staff/handoffs/${ticketId}/acknowledge`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateHandoffProgress(
+    token: string,
+    ticketId: string,
+    payload: { progress_note: string; expected_version?: number },
+  ): Promise<StaffHandoffTicketItem> {
+    return staffRequest<StaffHandoffTicketItem>(`/staff/handoffs/${ticketId}/progress`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  reassignHandoff(
+    token: string,
+    ticketId: string,
+    payload: { target_staff_id: string; reason: string; expected_version?: number },
+  ): Promise<StaffHandoffTicketItem> {
+    return staffRequest<StaffHandoffTicketItem>(`/staff/handoffs/${ticketId}/reassign`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  resolveHandoff(
+    token: string,
+    ticketId: string,
+    payload: { resolution_notes: string; expected_version?: number },
+  ): Promise<StaffHandoffTicketItem> {
+    return staffRequest<StaffHandoffTicketItem>(`/staff/handoffs/${ticketId}/resolve`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  escalateHandoff(
+    token: string,
+    ticketId: string,
+    payload: { reason: string; priority: "stat" | "urgent" | "normal"; expected_version?: number },
+  ): Promise<StaffHandoffTicketItem> {
+    return staffRequest<StaffHandoffTicketItem>(`/staff/handoffs/${ticketId}/escalate`, {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getSlaSummary(token: string): Promise<StaffSlaSummaryResponse> {
+    return staffRequest<StaffSlaSummaryResponse>("/staff/sla/summary", { method: "GET", token });
+  },
+
+  getWorkload(token: string): Promise<StaffWorkloadResponse> {
+    return staffRequest<StaffWorkloadResponse>("/staff/workload", { method: "GET", token });
+  },
+
+  getAnalytics(
+    token: string,
+    params: { date_from?: string; date_to?: string; include_synthetic_test_records?: boolean } = {},
+  ): Promise<StaffAnalyticsResponse> {
+    return staffRequest<StaffAnalyticsResponse>(
+      `/staff/analytics${buildQuery(params)}`,
+      { method: "GET", token },
+    );
+  },
+
+  getAudit(
+    token: string,
+    params: { entity_type?: string; action?: string; limit?: number; offset?: number } = {},
+  ): Promise<StaffAuditListResponse> {
+    return staffRequest<StaffAuditListResponse>(
+      `/staff/audit${buildQuery(params)}`,
+      { method: "GET", token },
+    );
+  },
+};

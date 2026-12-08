@@ -2,7 +2,7 @@
 
 **Branch:** `day3-reliability-v2`
 **Backend Modules:** `backend/app/core/staff_auth.py`, `backend/app/api/v1/staff.py`, `backend/app/services/staff_auth_service.py`, `backend/app/services/staff_handoff_service.py`, `backend/app/services/staff_analytics_service.py`, `backend/app/services/sla_service.py`, `backend/scripts/provision_staff.py`
-**Migration Applied:** `supabase/migrations/005_staff_operations_and_sla.sql`
+**Migrations Applied:** `supabase/migrations/005_staff_operations_and_sla.sql`, `supabase/migrations/006_harden_data_api_grants.sql`
 
 ---
 
@@ -13,8 +13,8 @@
   - Uses `PyJWKClient(cache_jwk_set=True, lifespan=300)` with automatic single-retry JWKS refresh on key rotation (`kid` miss).
   - Enforces permitted algorithms (`ES256`, `RS256` by default; `alg=none` and `HS256` downgrade attacks rejected when JWKS is active), `issuer` (`https://<project>/auth/v1`), `audience` (`authenticated`), `exp`, and UUID `sub`.
   - **Zero Stale Privilege Caching**: Every request executes a primary-key PostgreSQL lookup on `staff_profiles` (`is_active = true`, `deactivated_at IS NULL`, DB `role`, `clinic_id`, `allowed_queues`). Deactivated staff accounts lose API access immediately even with an unexpired token.
-- **Direct DB / Data API Protection (`005_staff_operations_and_sla.sql`)**:
-  - Revokes table access from `anon` and revokes direct `INSERT`/`UPDATE`/`DELETE` from `authenticated` across operational tables; FastAPI RBAC remains authoritative.
+- **Direct DB / Data API Protection (`005` & `006` migrations)**:
+  - RLS is enabled across all `14` public tables (`13` policies). `anon` holds `SELECT`-only access exclusively on public directory tables (`clinics`, `providers`, `provider_schedules`); `authenticated` holds `SELECT`-only access (no `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `REFERENCES`, or `TRIGGER`) guarded by `is_active_staff()`, while FastAPI enforces authoritative clinic/queue RBAC.
 
 ---
 

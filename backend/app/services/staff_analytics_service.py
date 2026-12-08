@@ -415,6 +415,13 @@ def get_staff_analytics(
     if not include_synthetic_test_records:
         # Exclude obvious ephemeral unit/integration test subjects while preserving demo records
         appt_clauses.append("p.full_name NOT LIKE 'Test Synth %%'")
+        va_clauses.append(
+            "NOT EXISTS (SELECT 1 FROM conversation_sessions cs JOIN patients p ON p.id = cs.patient_id "
+            "WHERE cs.id = va.session_id AND p.full_name LIKE 'Test Synth %%')"
+        )
+        ht_clauses.append(
+            "NOT EXISTS (SELECT 1 FROM patients p WHERE p.id = ht.patient_id AND p.full_name LIKE 'Test Synth %%')"
+        )
 
     if date_from:
         appt_clauses.append("a.created_at >= %s")

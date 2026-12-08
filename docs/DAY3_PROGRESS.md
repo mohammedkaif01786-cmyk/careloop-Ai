@@ -1,63 +1,53 @@
 # CareLoop AI — Day 3 Execution Progress & Continuation Log
 
 **Project:** CareLoop AI (Team Crimson Codex · CODERED 2026 · Cassette Labs)
-**Active Integration Branch:** `day3-reliability-v2` (branched from `round2-mvp-polished-candidate` `9cd4818` + cherry-picked `8890f92`)
+**Active Integration Branch:** `day3-reliability-v2`
 **Preserved Checkpoints:** `main` (`4ef6b36`), `round2-mvp-candidate` (`4ef6b36`), `round2-mvp-polish` (`9cd4818`), `round2-mvp-polished-candidate` (`9cd4818`), `day3-reliability` (`e4148fa`)
+**Overall Day 3 Acceptance Gate:** **PARTIAL (Blocked on external Supabase keys & Chrome DevTools connection; zero code regressions)**
 
 ---
 
-## Execution 1/3 — COMPLETED (Autonomous Recovery & Reliability Foundation)
+## Requirement Coverage Matrix (Day 3 Executions 1–3)
 
-### Completed Tasks
-- [x] Synchronized polished MVP (`9cd4818`) + Day 3 additive draft (`8890f92`) onto `day3-reliability-v2` without disturbing `main`, `round2-mvp-polish`, or original `day3-reliability`.
-- [x] Verified and applied additive migration `supabase/migrations/004_autonomous_recovery_worker.sql` via fixed `backend/scripts/apply_migration.py` against live Supabase PostgreSQL (`verified_actions` recovery columns + `handoff_tickets.operation_id` + indexes).
-- [x] Implemented `backend/app/services/recovery_worker.py` (`RecoveryWorkerConfig`, `claim_eligible_operations` via `FOR UPDATE SKIP LOCKED`, `worker_claim_token` + `lease_epoch` fencing, Case A committed appointment read-back & verify, Case B atomic execution with full consent/lock/slot/expiry/supersede validation, Case C bounded exponential backoff with jitter & durable `handoff_tickets` escalation, `ManagedRecoveryWorker`, PII-redacted logging) and standalone CLI `backend/scripts/run_recovery_worker.py` + opt-in lifespan hook in `backend/app/main.py` (`recovery_worker_embedded_enabled=False` default).
-- [x] Updated `backend/app/core/config.py`, `backend/app/core/database.py` (increased `connect_timeout=10`, pool `timeout=15.0` to prevent `PoolTimeout` under concurrent remote Supabase checkouts), `backend/app/schemas/bookings.py`, `backend/app/schemas/sessions.py`, `backend/app/services/booking_service.py`, `backend/app/services/handoff_service.py`, and `backend/app/services/session_service.py`.
-- [x] Integrated patient-facing recovery visibility (`frontend/src/types/api.ts`, `frontend/src/utils/i18n.ts` localized EN/HI/KN labels, `frontend/src/components/StageActionPanel.tsx`, and `frontend/src/pages/PatientPortalPage.tsx` recovery restore + bounded, visibility-aware, expiry-checked polling).
-- [x] Created [DAY3_RECOVERY_WORKER.md](./DAY3_RECOVERY_WORKER.md) and [STAFF_DASHBOARD_API_CONTRACT.md](./STAFF_DASHBOARD_API_CONTRACT.md); updated [DAY3_HANDOVER.md](./DAY3_HANDOVER.md), [architecture.md](./architecture.md), and [README.md](./README.md).
-
-### Observed Verification Results (After Final Edits)
-- **Frontend Regression (`node --test tests/*.test.ts`)**: **26 passed, 0 failed** (`179.37 ms`).
-- **TypeScript & Vite Build (`tsc.cmd --noEmit` & `npm.cmd run build`)**: **PASS** (`846 ms`, `55` modules).
-- **Secret Exclusion (`frontend/dist/assets/*.js` & `git ls-files`)**: **0 matches** (`.env` excluded).
-- **Backend Unit Suite (`pytest tests/unit -q`)**: **41 passed, 0 failed** (`1.01 s`; includes 3 new unit tests in `test_day3_recovery_worker_unit.py`).
-- **Day 3 Recovery Worker Live PostgreSQL (`pytest tests/integration/test_day3_recovery_worker_live.py -v`)**: **2 passed, 0 failed** (`177.41 s`).
-- **Core Day 1 & Day 2 Live PostgreSQL Recovery/Safety (`pytest tests/integration/test_day1_verified_booking.py tests/integration/test_day2_clinical_safety_live.py tests/integration/test_day2_phase4b2_controlled_failures_live.py -v`)**: **9 passed, 0 failed** (`253.43 s`). *(Other Day 2 integration files & 2 `live_gemini` tests deferred to Execution 3/3 full regression.)*
-- **Worker Sweep Latency vs. Live Supabase PostgreSQL (`measure_worker_latency.py` & `run_recovery_worker.py --once`)**: Cold pool sweep `2873.9 ms`; warm pool sweeps `118.2 ms`, `182.9 ms`, `752.3 ms`; CLI `--once` `932.6 ms` (`claimed=0`). Previous HTTP API range (`~1.5–7.3 s`) reflects remote WAN/TLS RTT variability to `aws-0-ap-south-1`.
-
-### Exact Windows Startup Commands
-```powershell
-# Terminal 1 — FastAPI Backend
-cd C:\Users\moham\CareLoop-AI\backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
-
-# Terminal 2 — Standalone Autonomous Recovery Worker
-cd C:\Users\moham\CareLoop-AI\backend
-.\.venv\Scripts\python.exe scripts\run_recovery_worker.py
-
-# Terminal 3 — Vite Frontend
-cd C:\Users\moham\CareLoop-AI\frontend
-npm.cmd run dev
-```
+| Area | Requirement | Classification | Evidence / Exact Blocker |
+|---|---|---|---|
+| **Recovery** | Discovery, `FOR UPDATE SKIP LOCKED`, Case A/B/C/D, lease expiration & mutation fencing (`locked_until >= now()`), escalation retry fallback | **IMPLEMENTED AND VERIFIED** | `recovery_worker.py`, `004` migration, `4` unit tests (`test_day3_recovery_worker_unit.py`), `2` live DB suites (`test_day3_recovery_worker_live.py`) |
+| **Staff Auth (Core & JWKS)** | `ES256`/`RS256` JWKS validation, `alg=none`/`HS256` block, DB `staff_profiles` per-request active check, role & clinic/queue IDOR isolation | **IMPLEMENTED AND VERIFIED** *(cryptographic test keys + live JWKS endpoint)* | `staff_auth.py`, `test_day3_staff_auth_unit.py`, `test_live_supabase_jwks_reachable`, `test_day3_staff_operations_live.py` |
+| **Staff Auth (Live GoTrue Login)** | Genuine `/staff/auth/login`, `/refresh`, `/logout` with real provisioned Supabase user | **BLOCKED** *(external env config)* | `SUPABASE_ANON_KEY` & `SUPABASE_SERVICE_ROLE_KEY` unset in root `.env`; `/auth/login` returns `503 supabase_auth_not_configured` |
+| **Staff Ops & RLS** | 21 `/api/v1/staff/*` endpoints, RLS on all 14 tables, `anon`/`authenticated` Data API write/`TRUNCATE` revocation | **IMPLEMENTED AND VERIFIED** | `005` & `006` migrations, `verify_rls_and_perf.py` |
+| **Accountable Handoff & SLA** | `open -> acknowledged -> in_progress -> resolved`, claim race (`200/409`), `expected_version`, `handoff_ownership_history`, dual SLA & overdue sweeps | **IMPLEMENTED AND VERIFIED** | `staff_handoff_service.py`, `sla_service.py`, `test_day3_staff_operations_live.py` |
+| **Operational Analytics** | DB-derived bookings, departments, recovery rates/durations, null on empty denominators, `Test Synth %` fixture exclusion | **IMPLEMENTED AND VERIFIED** | `staff_analytics_service.py`, `StaffAnalyticsPanel.tsx` |
+| **Patient & Staff Frontend** | Request Journey Timeline, Verified Receipt (`VERIFIED DB PROOF` vs `NOT YET VERIFIED`), Staff 8-tab Command Centre, `360px`/`520px`/`900px` CSS, accessibility | **IMPLEMENTED AND VERIFIED** *(unit/TS/build/secret scan)* / **BLOCKED** *(live browser QA)* | `28/28` frontend tests, `tsc --noEmit`, Vite build `0` secrets; Chrome DevTools `DevToolsActivePort` missing |
+| **Physical Hardware Voice** | Live microphone, speakers, native OS HI/KN TTS, hardware latency | **PENDING** | Manual Windows Chrome testing (`docs/MANUAL_VOICE_ACCEPTANCE.md`) |
 
 ---
 
-## Next Up: Execution 2/3 — COMPLETED (Secure Staff Operations, Accountable Handoffs, SLA & Intelligence)
+## Completed Day 3 Work & Audit Fixes
 
-### Completed in Execution 2/3
-- [x] Applied additive migration [005_staff_operations_and_sla.sql](file:///C:/Users/moham/CareLoop-AI/supabase/migrations/005_staff_operations_and_sla.sql) (`staff_profiles.clinic_id` & `'supervisor'` role, `handoff_tickets` dual SLA/ownership/version columns, append-only `handoff_ownership_history`, structured `audit_events` columns, `REVOKE` direct Data API writes from `anon`/`authenticated`).
-- [x] Implemented [staff_auth.py](file:///C:/Users/moham/CareLoop-AI/backend/app/core/staff_auth.py) (asymmetric `ES256`/`RS256` JWKS verification via cached `PyJWKClient` with key-rotation refresh, strict `iss`/`aud`/`exp`/`sub` checks, `alg=none`/`HS256` rejection, zero stale permission caching via live `staff_profiles` lookup, explicit `RECEPTIONIST_PERMISSIONS` vs `SUPERVISOR_PERMISSIONS`, clinic/queue IDOR enforcement) and [staff_auth_service.py](file:///C:/Users/moham/CareLoop-AI/backend/app/services/staff_auth_service.py) (`/auth/login`, `/auth/refresh`, `/auth/logout`, `/accounts/{id}/status`).
-- [x] Built [sla_service.py](file:///C:/Users/moham/CareLoop-AI/backend/app/services/sla_service.py), [staff_handoff_service.py](file:///C:/Users/moham/CareLoop-AI/backend/app/services/staff_handoff_service.py), and [staff_analytics_service.py](file:///C:/Users/moham/CareLoop-AI/backend/app/services/staff_analytics_service.py) + integrated automatic SLA sweeps into `recovery_worker.run_recovery_sweep`.
-- [x] Exposed 21 protected routes in [staff.py](file:///C:/Users/moham/CareLoop-AI/backend/app/api/v1/staff.py), added CLI provisioning script [provision_staff.py](file:///C:/Users/moham/CareLoop-AI/backend/scripts/provision_staff.py), and wired patient-facing localized EN/HI/KN handoff continuity (`handoff_ticket_status`, hiding internal staff notes).
-- [x] Created [STAFF_OPERATIONS_GUIDE.md](./STAFF_OPERATIONS_GUIDE.md) and updated [STAFF_DASHBOARD_API_CONTRACT.md](./STAFF_DASHBOARD_API_CONTRACT.md).
+1. **Execution 1/3 (`6b43001`) + Closure Fencing Hardening**:
+   - Enforced `locked_until IS NOT NULL AND locked_until >= now()` at all four mutation boundaries (`mark_operation_verified_fenced`, `_schedule_retry_fenced`, `_escalate_operation_fenced`, `_execute_case_b_atomic_booking`) so expired workers cannot mutate even before another worker reclaims.
+   - Added immediate `_schedule_retry_fenced` release fallback if escalation DB persistence fails after max attempts.
+2. **Execution 2/3 (`ce80bb3`) + Closure Security/Analytics Hardening**:
+   - Applied `supabase/migrations/006_harden_data_api_grants.sql` stripping `INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER` from `anon` and `authenticated` across all `14` RLS-enabled public tables.
+   - Extended `Test Synth %` fixture exclusion across `verified_actions` and `handoff_tickets` in `staff_analytics_service.py`.
+3. **Execution 3/3 (Frontend Signature Features & Responsive/Security Polish)**:
+   - Implemented `RequestJourneyTimeline.tsx`, `VerifiedAppointmentReceipt.tsx`, `StaffDashboardPage.tsx`, `StaffHandoffWorkspace.tsx`, `StaffAnalyticsPanel.tsx`, `staffClient.ts`, `staffPermissions.ts`, `requestJourneyModel.ts`.
+   - Fixed duplicate/missing `formatIstDateAndTime` in `StageActionPanel.tsx` cleanly via shared helpers in `requestJourneyModel.ts`.
+   - Removed internal backend script path / env var names from unauthenticated login policy UI text in `StaffDashboardPage.tsx`.
+   - Added `@media (max-width: 520px)`, `:focus-visible`, and `overflow-wrap: anywhere` rules in `frontend/src/index.css`.
+4. **Documentation & Audit**:
+   - Completed [DAY3_FIFTEEN_PASS_AUDIT.md](./DAY3_FIFTEEN_PASS_AUDIT.md), [DAY3_COMPLETION_REPORT.md](./DAY3_COMPLETION_REPORT.md), [DAY3_UI_UX_GUIDE.md](./DAY3_UI_UX_GUIDE.md), [DEMO_SCENARIOS.md](./DEMO_SCENARIOS.md), [DAY4_HANDOVER.md](./DAY4_HANDOVER.md), and updated `README.md`, `architecture.md`, `DAY3_RECOVERY_WORKER.md`, `STAFF_OPERATIONS_GUIDE.md`, and `MANUAL_VOICE_ACCEPTANCE.md`.
 
-### Observed Execution 2/3 Verification Results
-- **Live JWKS Network Check (`test_live_supabase_jwks_reachable`)**: **PASS** (Supabase JWKS returned EC P-256 `ES256` key).
-- **Staff Live PostgreSQL Operations (`test_day3_staff_operations_live.py`)**: **2 passed, 0 failed** (`36.59 s` — missing/tampered/non-staff/disabled JWTs, role escalation blocking, cross-clinic IDOR, queue isolation, concurrent claim `200/409`, idempotency, stale version `409`, supervisor reassignment preserving history, booking/handoff separation, SLA deduplication, null-safe empty analytics, audit trail, patient note redaction, immediate deactivation).
-- **Backend Unit Suite (`pytest tests/unit -q`)**: **43 passed, 0 failed** (`1.45 s`).
-- **Frontend Regression + Build (`node --test tests/*.test.ts`, `tsc.cmd --noEmit`, `npm.cmd run build`)**: **26 passed, 0 failed** (`302.38 ms`), build `1.41 s`, secret scan `0`.
-- **Measured Staff Endpoint Timings (`TestClient(app)` vs live DB)**: `/staff/me` `749.0 ms`, `/dashboard/summary` `1066.3 ms`, `/handoffs` `461.4 ms`, `/workload` `439.7 ms`, `/analytics` `788.1 ms`, `/sla/summary` `490.5 ms`.
-- **Manual Configuration Required for Real Supabase Login**: `SUPABASE_ANON_KEY` (and `SUPABASE_SERVICE_ROLE_KEY` for CLI provisioning) in `backend/.env` (`is_supabase_auth_configured=False` currently -> `/auth/login` truthfully returns `503 supabase_auth_not_configured` until configured).
+---
 
-## Execution 3/3 (Final Dashboard UI, Patient UX Polish, Ten-Pass Audit & Regression Gate)
-- Implement Staff Login + Operations Command Centre UI, Request Journey Timeline, Verified Receipt polish, complete EN/HI/KN patient experience, execute 10-pass audit, run full repository regression (`-k "not live_gemini"`), and tag `day3-complete-candidate`.
+## Exact Verified Final Results (Post-Final-Edit)
+
+- **Frontend Regression (`node --experimental-strip-types --test tests/*.test.ts`)**: **28 passed, 0 failed** (`215.58 ms`).
+- **TypeScript & Vite Build (`tsc.cmd --noEmit` & `npm.cmd run build`)**: **PASS** (`63` modules, `864 ms`).
+- **Bundle Secret Scan (`dist/assets/*`)**: **SECRET SCAN CLEAN** (`0` matches).
+- **Backend Unit Suite (`pytest tests/unit -q`)**: **43 passed, 0 failed** (`1.19 s`, 1 PyJWT HMAC length warning from HS256 downgrade rejection test).
+- **Deterministic Live PostgreSQL Integration Suite (`pytest tests/integration -k "not live_gemini" -v`)**: **25 passed, 0 failed, 2 deselected** (`301.27 s`; total collected `27`, deselected = `2` live Gemini tests).
+- **Cold & Warm API / Recovery Latency (`TestClient` vs live `aws-0-ap-south-1` Supabase PostgreSQL)**:
+  - `/api/v1/health` COLD: `715.9 ms` | WARM (`n=5`): avg `199.1 ms` (`169.2–246.9 ms`).
+  - `/api/v1/availability` WARM (`n=3`): avg `221.3 ms`.
+  - `confirm_and_execute`: `1903.4 ms` | Synthetic Case A recovery sweep (`recovered=1`): `1341.8 ms`.

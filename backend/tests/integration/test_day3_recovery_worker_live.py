@@ -184,11 +184,63 @@ def test_day3_worker_discovery_reconcile_case_a_case_b_and_crash_protection() ->
                 )
             conn.commit()
 
+        # Verify Case B worker blocks expired lease EVEN BEFORE another worker reclaims (Section 3 A & B)
+        with psycopg.connect(db_url, **kw) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, operation_id, session_id, normalized_payload, status,
+                           confirmation_token_hash, idempotency_key, intent_persisted_at,
+                           recovery_eligible, recovery_attempts, lease_epoch
+                    FROM verified_actions
+                    WHERE operation_id = %s
+                    """,
+                    (op_b,),
+                )
+                row_b_raw = cur.fetchone()
+                exp_tok = uuid4()
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET worker_claim_token = %s,
+                        lease_epoch = lease_epoch + 1,
+                        locked_by_worker = 'expired-before-reclaim',
+                        locked_until = now() - interval '3 seconds'
+                    WHERE operation_id = %s
+                    """,
+                    (str(exp_tok), op_b),
+                )
+            conn.commit()
+        from app.services.recovery_worker import _execute_case_b_atomic_booking
+        exp_case_b_res = _execute_case_b_atomic_booking(
+            action_row={
+                "id": row_b_raw[0],
+                "operation_id": row_b_raw[1],
+                "session_id": row_b_raw[2],
+                "normalized_payload": row_b_raw[3],
+                "status": row_b_raw[4],
+                "confirmation_token_hash": row_b_raw[5],
+                "idempotency_key": row_b_raw[6],
+                "intent_persisted_at": row_b_raw[7],
+                "recovery_eligible": row_b_raw[8],
+                "recovery_attempts": row_b_raw[9],
+                "worker_claim_token": exp_tok,
+                "lease_epoch": row_b_raw[10] + 1,
+            },
+            config=RecoveryWorkerConfig(worker_id="expired-before-reclaim", max_attempts=3, use_jitter=False),
+        )
+        assert exp_case_b_res == "stale_fenced"
+        with psycopg.connect(db_url, **kw) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) FROM appointments WHERE operation_id = %s", (op_b,))
+                assert cur.fetchone()[0] == 0
+
         # Worker executes atomic Case B booking, commits appointment, then simulates crash before verify
-        run_recovery_sweep(
+        res_b1 = run_recovery_sweep(
             config=RecoveryWorkerConfig(worker_id="worker-b-1", max_attempts=3, use_jitter=False),
             hooks=RecoveryWorkerHooks(fail_after_commit_before_verify=True),
         )
+        assert res_b1.duration_ms >= 0.0
         with psycopg.connect(db_url, **kw) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT count(*), min(id::text) FROM appointments WHERE operation_id = %s", (op_b,))
@@ -198,7 +250,8 @@ def test_day3_worker_discovery_reconcile_case_a_case_b_and_crash_protection() ->
             conn.commit()
 
         # Worker restart / second sweep finds Case A row and verifies WITHOUT duplicating!
-        run_recovery_sweep(config=RecoveryWorkerConfig(worker_id="worker-b-2", max_attempts=3, use_jitter=False))
+        res_b2 = run_recovery_sweep(config=RecoveryWorkerConfig(worker_id="worker-b-2", max_attempts=3, use_jitter=False))
+        assert res_b2.recovered_verified >= 1 and res_b2.duration_ms >= 0.0
         rec_b = client.get(f"/api/v1/sessions/{sid_b}/recover", headers={"X-Session-Token": tok_b})
         assert rec_b.status_code == 200
         latest_b = rec_b.json()["session"]["latest_recovery_operation"]

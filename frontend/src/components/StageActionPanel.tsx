@@ -9,11 +9,9 @@ import type {
   WorkflowStage,
 } from "../types/api";
 
-import {
-  getHandoffStatusCopy,
-  getRecoveryStatusCopy,
-  type PatientRecoveryUiStage,
-} from "../utils/i18n.ts";
+import { VerifiedAppointmentReceipt } from "./VerifiedAppointmentReceipt";
+import { getHandoffStatusCopy } from "../utils/i18n.ts";
+import { formatIstDateAndTime, formatIstTimeOnly } from "../utils/requestJourneyModel.ts";
 import type { SpeechLocale } from "../utils/voiceController.ts";
 import { formatDateDDMMYYYY } from "../utils/voiceSpeechNormalizer.ts";
 
@@ -65,68 +63,6 @@ function formatSummaryLabel(key: string): string {
 
 function formatFriendlyField(key: string): string {
   return FRIENDLY_FIELD_LABELS[key] ?? formatSummaryLabel(key);
-}
-
-function formatIstDateAndTime(isoString?: string | null): { date: string; time: string } {
-  if (!isoString) return { date: "—", time: "—" };
-  const parsed = new Date(isoString);
-  if (Number.isNaN(parsed.getTime())) {
-    return { date: isoString, time: "IST" };
-  }
-  const date = formatDateDDMMYYYY(isoString);
-  const time = new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  }).format(parsed);
-  return { date, time: `${time.toUpperCase()} IST` };
-}
-
-function formatIstTimeOnly(isoString?: string | null): string {
-  if (!isoString) return "";
-  const parsed = new Date(isoString);
-  if (Number.isNaN(parsed.getTime())) return "";
-  return (
-    new Intl.DateTimeFormat("en-IN", {
-      timeZone: "Asia/Kolkata",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: true,
-    })
-      .format(parsed)
-      .toUpperCase() + " IST"
-  );
-}
-
-function formatPatientRecoveryStatus(
-  res: BookingOperationResponse,
-  locale: SpeechLocale = "en-IN",
-): {
-  title: string;
-  label: string;
-} {
-  let stage: PatientRecoveryUiStage;
-  if (res.verified_post_commit && res.status === "verified" && res.appointment_id) {
-    stage = "verified";
-  } else if (res.requires_staff_escalation || res.recovery_status === "escalated") {
-    stage = "human_assistance";
-  } else if (res.recovery_status === "in_progress") {
-    stage = "recovering";
-  } else if (res.recovery_status === "scheduled") {
-    stage = "recovery_scheduled";
-  } else if (res.recovery_status === "pending" || res.status === "committed_unverified") {
-    stage = "verification_pending";
-  } else if (res.status === "intent_persisted" || res.status === "executing") {
-    stage = "processing";
-  } else {
-    stage = "unresolved";
-  }
-  const copy = getRecoveryStatusCopy(stage, locale);
-  if (stage === "human_assistance" && res.escalation_reason) {
-    return { title: copy.title, label: `${copy.label} · ${res.escalation_reason}` };
-  }
-  return copy;
 }
 
 export function StageActionPanel({
@@ -618,13 +554,8 @@ export function StageActionPanel({
         </div>
       )}
 
-      {/* Verified Booking / Unknown Recovery Pending */}
+      {/* Verified Booking Receipt / Truthful Recovery Status */}
       {bookingResult && (() => {
-        const isVerifiedSuccess = Boolean(
-          bookingResult.verified_post_commit &&
-            bookingResult.status === "verified" &&
-            bookingResult.appointment_id,
-        );
         const matchedSlot = availableSlots.find(
           (s) => s.schedule_slot_id === bookingResult.schedule_slot_id,
         );
@@ -632,82 +563,18 @@ export function StageActionPanel({
           (typeof collected.specialty === "string" && collected.specialty) ||
           matchedSlot?.specialty ||
           "Outpatient Clinic";
-        const formattedIst = formatIstDateAndTime(bookingResult.slot_start_ist);
-        const recoveryLabels = formatPatientRecoveryStatus(bookingResult, locale);
+        const patientName =
+          typeof collected.full_name === "string" ? collected.full_name : null;
 
         return (
-          <div
-            className={`stage-box ${
-              isVerifiedSuccess ? "receipt-verified" : "receipt-pending"
-            }`}
-          >
-            <div className="confirm-title">{recoveryLabels.title}</div>
-            <p>{bookingResult.message}</p>
-            <dl className="summary-grid">
-              {bookingResult.appointment_id && (
-                <div className="summary-row">
-                  <dt>Appointment Reference</dt>
-                  <dd>
-                    <code>{bookingResult.appointment_id}</code>
-                  </dd>
-                </div>
-              )}
-              {bookingResult.provider_name && (
-                <div className="summary-row">
-                  <dt>Provider</dt>
-                  <dd>{bookingResult.provider_name}</dd>
-                </div>
-              )}
-              <div className="summary-row">
-                <dt>Department</dt>
-                <dd>{departmentLabel}</dd>
-              </div>
-              {bookingResult.clinic_name && (
-                <div className="summary-row">
-                  <dt>Clinic</dt>
-                  <dd>{bookingResult.clinic_name}</dd>
-                </div>
-              )}
-              {bookingResult.slot_start_ist && (
-                <>
-                  <div className="summary-row">
-                    <dt>Appointment Date</dt>
-                    <dd>{formattedIst.date}</dd>
-                  </div>
-                  <div className="summary-row">
-                    <dt>Appointment Time (IST)</dt>
-                    <dd>{formattedIst.time}</dd>
-                  </div>
-                </>
-              )}
-              <div className="summary-row">
-                <dt>Verification Status</dt>
-                <dd>{recoveryLabels.label}</dd>
-              </div>
-              {bookingResult.handoff_ticket_id && (
-                <div className="summary-row">
-                  <dt>Handoff Ticket</dt>
-                  <dd>
-                    <code>{bookingResult.handoff_ticket_id}</code>
-                  </dd>
-                </div>
-              )}
-              <div className="summary-row">
-                <dt>Operation ID</dt>
-                <dd>
-                  <code>{bookingResult.operation_id}</code>
-                </dd>
-              </div>
-            </dl>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy}
-              onClick={() => onCheckOperation(bookingResult.operation_id)}
-            >
-              Reconcile Operation Status
-            </button>
-          </div>
+          <VerifiedAppointmentReceipt
+            bookingResult={bookingResult}
+            departmentLabel={departmentLabel}
+            patientName={patientName}
+            locale={locale}
+            busy={busy}
+            onCheckOperation={onCheckOperation}
+          />
         );
       })()}
 

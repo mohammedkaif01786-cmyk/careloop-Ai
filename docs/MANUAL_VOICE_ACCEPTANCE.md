@@ -42,3 +42,8 @@ Use **Google Chrome** or **Microsoft Edge** on Windows with an active microphone
 - Test fresh session emergency (`"मुझे सीने में दर्द है"` / `"ನನಗೆ ಎದೆ ನೋವು ಇದೆ"` / `"I have severe chest pain"`) → `112` Emergency Guidance Banner + persistent lock.
 - Refresh page mid-session → verify session recovery, `DD-MM-YYYY` display, and clinical lock persistence.
 - Inspect `Voice Diagnostics` (`Mic Startup`, `First Interim`, `Final Result`, `End-of-Speech Wait`, `Backend Turn`, `TTS Startup`, `Total Turn`) confirming real `performance.now()` values and `—` for unobserved stages.
+- Inspect Day 3 **Transparent Request Journey**, **Verified Appointment Receipt** (`VERIFIED DB PROOF` vs `NOT YET VERIFIED`, Print Receipt, Copy Reference), and responsive rendering across `360px`, `768px`, `1280px`, and `1440px` viewports (**PENDING** live Chrome DevTools inspection).
+
+## 5. Staff Portal Live Sign-In Acceptance (`PENDING` External Key Setup)
+
+- Once `SUPABASE_ANON_KEY` (and `SUPABASE_SERVICE_ROLE_KEY` for CLI provisioning) are populated in `.env` and synthetic Receptionist/Supervisor accounts are created via `backend/scripts/provision_staff.py`, open `http://127.0.0.1:5173/staff`, verify real Supabase login, Handoff acknowledgement/claim/resolution, SLA escalation visibility, Operational Analytics filtering, and Sign Out cleanup.

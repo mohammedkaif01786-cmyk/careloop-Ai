@@ -2,19 +2,8 @@ import { useEffect, useState } from "react";
 import { Link, NavLink, Route, Routes } from "react-router-dom";
 import { careloopApi } from "./api/client";
 import { PatientPortalPage } from "./pages/PatientPortalPage";
+import { StaffDashboardPage } from "./pages/StaffDashboardPage";
 import type { HealthStatus } from "./types/api";
-
-function StaffPlaceholder() {
-  return (
-    <section className="card">
-      <h1>Staff Dashboard (Scheduled for Phase 5 / Day 3)</h1>
-      <p className="muted-copy">
-        Supabase Auth JWKS login, accountable handoff queue acknowledgement, clinical escalation
-        review, and recovery ledger controls will be connected after Phase 4B.
-      </p>
-    </section>
-  );
-}
 
 export default function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
@@ -53,7 +42,9 @@ export default function App() {
             </span>
             <span>
               CareLoop AI
-              <small className="brand-subtitle">Autonomous Hospital Reception</small>
+              <small className="brand-subtitle">
+                Healthcare starts with a conversation · Verified outcomes
+              </small>
             </span>
           </Link>
         </div>
@@ -80,7 +71,7 @@ export default function App() {
       <main className="main-container">
         <Routes>
           <Route path="/" element={<PatientPortalPage />} />
-          <Route path="/staff" element={<StaffPlaceholder />} />
+          <Route path="/staff" element={<StaffDashboardPage />} />
         </Routes>
       </main>
     </div>

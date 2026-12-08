@@ -127,6 +127,20 @@ def test_recover_single_operation_case_a_retry_and_stale_fence(monkeypatch) -> N
         == "escalated"
     )
 
+    # 3b. Escalation persistence outage reschedules instead of abandoning unresolved op
+    scheduled_fallback = []
+    monkeypatch.setattr(recovery_worker, "_escalate_operation_fenced", lambda **_kw: (_ for _ in ()).throw(RuntimeError("handoff db down")))
+    monkeypatch.setattr(recovery_worker, "_schedule_retry_fenced", lambda **kw: scheduled_fallback.append(kw["failure_code"]) or "scheduled_retry")
+    assert (
+        recover_single_operation(
+            {**action, "recovery_attempts": 2},
+            config=cfg,
+            hooks=RecoveryWorkerHooks(fail_during_readback=True),
+        )
+        == "error"
+    )
+    assert scheduled_fallback == ["escalation_persistence_failed"]
+
     # 4. Graceful worker start/stop shuts down cleanly
     monkeypatch.setattr(recovery_worker, "run_recovery_sweep", lambda **_kw: recovery_worker.WorkerSweepResult())
     mgr = ManagedRecoveryWorker(RecoveryWorkerConfig(worker_id="mgr-test", poll_seconds=0.05))

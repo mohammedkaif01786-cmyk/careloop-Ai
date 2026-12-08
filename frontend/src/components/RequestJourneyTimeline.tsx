@@ -1,0 +1,101 @@
+import {
+  buildRequestJourneyStages,
+  formatIstTimestamp,
+} from "../utils/requestJourneyModel.ts";
+import type {
+  BookingOperationResponse,
+  ConversationTurnResponse,
+  HandoffTicketResult,
+  SessionRecoverResponse,
+  SessionStatusResponse,
+  PendingConfirmationPayload,
+} from "../types/api";
+
+interface RequestJourneyTimelineProps {
+  sessionId: string | null;
+  sessionStatus: SessionStatusResponse | null;
+  recoveryData: SessionRecoverResponse | null;
+  lastResponse: ConversationTurnResponse | null;
+  pendingConfirmation: PendingConfirmationPayload | null;
+  bookingResult: BookingOperationResponse | null;
+  handoffResult: HandoffTicketResult | null;
+}
+
+export function RequestJourneyTimeline({
+  sessionId,
+  sessionStatus,
+  recoveryData,
+  lastResponse,
+  pendingConfirmation,
+  bookingResult,
+  handoffResult,
+}: RequestJourneyTimelineProps) {
+  const stages = buildRequestJourneyStages({
+    sessionId,
+    sessionStatus,
+    lastResponse,
+    pendingConfirmation,
+    bookingResult,
+    handoffResult,
+    recentEvents: recoveryData?.recent_events,
+  });
+
+  if (stages.length === 0) {
+    return null;
+  }
+
+  return (
+    <section
+      className="card request-journey-card"
+      aria-label="Transparent Request Journey timeline"
+    >
+      <div className="panel-header-row">
+        <div>
+          <h2 className="section-heading">Transparent Request Journey</h2>
+          <p className="muted-caption">
+            Evidence-backed milestones from PostgreSQL checkpoints (no simulated progress)
+          </p>
+        </div>
+        {sessionStatus && (
+          <span className="checkpoint-badge">
+            Checkpoint #{sessionStatus.last_checkpoint_seq}
+          </span>
+        )}
+      </div>
+
+      <ol className="timeline-list">
+        {stages.map((st) => {
+          const istLabel = formatIstTimestamp(st.timestampIso);
+          return (
+            <li key={st.id} className={`timeline-item status-${st.status}`}>
+              <span className="timeline-dot" aria-hidden="true" />
+              <div className="timeline-body">
+                <div className="timeline-head">
+                  <span className="timeline-title">{st.title}</span>
+                  <span className={`timeline-pill pill-${st.track}`}>
+                    {st.track === "booking"
+                      ? "Booking"
+                      : st.track === "recovery"
+                      ? "Recovery"
+                      : "Handoff"}
+                  </span>
+                </div>
+                <p className="timeline-detail">{st.detail}</p>
+                {(istLabel || st.referenceId) && (
+                  <div className="timeline-meta">
+                    {istLabel && <span>{istLabel}</span>}
+                    {st.referenceId && (
+                      <span>
+                        Ref: <code>{st.referenceId}</code>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}

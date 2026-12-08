@@ -3,6 +3,7 @@ import { ApiClientError, careloopApi } from "../api/client";
 import { EmergencyGuidanceBanner } from "../components/EmergencyGuidanceBanner";
 import { JourneyProgress } from "../components/JourneyProgress";
 import { RecoveryAndSessionDrawer } from "../components/RecoveryAndSessionDrawer";
+import { RequestJourneyTimeline } from "../components/RequestJourneyTimeline";
 import { StageActionPanel, type TurnDispatchOptions } from "../components/StageActionPanel";
 import { VoiceControlsBar } from "../components/VoiceControlsBar";
 import type {
@@ -1601,6 +1602,16 @@ export function PatientPortalPage() {
             busy={busy}
             onSendTurn={(payload, opts) => executeTurn(payload, opts)}
             onCheckOperation={handleCheckOperation}
+          />
+
+          <RequestJourneyTimeline
+            sessionId={sessionId}
+            sessionStatus={sessionStatus}
+            recoveryData={recoveryData}
+            lastResponse={lastTurnResponse}
+            pendingConfirmation={pendingConfirmation}
+            bookingResult={bookingResult}
+            handoffResult={handoffResult}
           />
 
           {/* Conversation Transcript & Text Composer */}

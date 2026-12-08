@@ -2,7 +2,7 @@
 
 **Team Crimson Codex — CODERED ’26 (Cassette Labs Track: Autonomous Hospital Receptionist)**
 
-CareLoop AI is a deterministic-first, voice-capable hospital receptionist and accountable request-management system built with **React (Vite + TypeScript)**, **FastAPI**, **Supabase PostgreSQL**, **Gemini API**, **Browser Speech Recognition**, and an **Autonomous PostgreSQL Recovery Worker** (Day 3 Phase 1 on `day3-reliability-v2`).
+CareLoop AI is a deterministic-first, voice-capable hospital receptionist and accountable request-management system built with **React (Vite + TypeScript)**, **FastAPI**, **Supabase PostgreSQL**, **Gemini API**, **Browser Speech Recognition**, an **Autonomous PostgreSQL Recovery & SLA Worker**, and a **Role-Aware Staff Operations Command Centre** (`day3-reliability-v2`).
 
 ---
 
@@ -81,11 +81,21 @@ cd C:\Users\moham\CareLoop-AI\backend
 .\.venv\Scripts\python.exe scripts\run_recovery_worker.py
 ```
 
-### 2b. Apply Day 3 Additive Recovery Migration (Idempotent)
+### 2b. Apply Day 3 Migrations (Idempotent)
 ```powershell
 cd C:\Users\moham\CareLoop-AI\backend
 .\.venv\Scripts\python.exe scripts\apply_migration.py ..\supabase\migrations\004_autonomous_recovery_worker.sql
+.\.venv\Scripts\python.exe scripts\apply_migration.py ..\supabase\migrations\005_staff_operations_and_sla.sql
+.\.venv\Scripts\python.exe scripts\apply_migration.py ..\supabase\migrations\006_harden_data_api_grants.sql
 ```
+
+### 2c. Start React Frontend
+```powershell
+cd C:\Users\moham\CareLoop-AI\frontend
+npm.cmd run dev
+```
+- **Patient Portal**: `http://127.0.0.1:5173/`
+- **Staff Dashboard**: `http://127.0.0.1:5173/staff` (requires `SUPABASE_ANON_KEY` in `.env` and staff accounts provisioned server-side)
 
 ### 3. Seed Synthetic Demo Data (Idempotent)
 ```powershell
@@ -127,11 +137,9 @@ npm.cmd run build
 
 - **Current Verified Limitations**:
   - **Voice Input & Browser Compatibility**: Browser `SpeechRecognition`/`webkitSpeechRecognition` (`en-IN`, `hi-IN`, `kn-IN` with internal `en-US` recognition fallback) and `speechSynthesis` depend on browser/OS support (Chromium/Edge/Chrome recommended; browsers without Web Speech support gracefully fall back to text input). Browser speech recognition may route audio through external vendor speech services; speech processing is not guaranteed purely local.
-  - **Staff Dashboard (Day 3 Execution 2/3)**: Autonomous Recovery Worker and Staff Dashboard API contract ([STAFF_DASHBOARD_API_CONTRACT.md](./docs/STAFF_DASHBOARD_API_CONTRACT.md)) are complete on `day3-reliability-v2`; Supabase Auth JWKS staff endpoints and Staff Dashboard UI remain for Execution 2/3 (`Emergency assistance`, `Clinical staff`, `Reception` remain demonstration queue labels).
+  - **Staff Operations & Authentication (Day 3 Execution 2–3)**: 21 protected `/api/v1/staff/*` routes, asymmetric JWKS verification (`ES256`/`RS256`), dual administrative SLA policies (`2/10/30 min` ack, `15/45/180 min` resolution), accountable ownership history, and `/staff` UI are implemented; **genuine Supabase GoTrue staff sign-in (`POST /api/v1/staff/auth/login`) remains `BLOCKED` until `SUPABASE_ANON_KEY` (and `SUPABASE_SERVICE_ROLE_KEY` for CLI provisioning) are populated in `.env`**.
   - **Privacy & Redaction Boundaries**: Local demographic intake (`demographic_parser.py` & `registration_data`) avoids sending routine registration details to Gemini, and pre-Gemini regex sanitization blocks secret-like tokens; however, heuristic filtering on arbitrary free text does not guarantee complete privacy protection.
-  - **Session Storage Trade-off**: Demonstration credentials (`sessionId`, `X-Session-Token`) are stored in browser `sessionStorage` (tab-scoped, vulnerable to XSS if untrusted scripts ran); production healthcare deployments should use `HttpOnly`, `Secure`, `SameSite` cookies.
-  - **Gemini Free-Tier Quota**: External Gemini calls fall back automatically to local deterministic extraction on upstream `429` (`quota_exhausted`) or `504` (`timeout`).
-  - **Clinical Pre-Screening**: Deterministic keyword/negation rules cannot detect every atypical clinical emergency; formal hospital governance approval is required before any real-world use.
-- **Remaining Roadmap**:
-  - **Day 3 / Next**: Staff JWKS auth/dashboard (`handoff_tickets` acknowledgement), and autonomous background recovery worker.
-  - **Final Hardening**: Full acceptance verification and CODERED ’26 demo readiness.
+  - **Session Storage Trade-off**: Demonstration credentials (`sessionId`, `X-Session-Token`, staff tokens) are stored in browser `sessionStorage` (tab-scoped, vulnerable to XSS if untrusted scripts ran); production healthcare deployments should use `HttpOnly`, `Secure`, `SameSite` cookies.
+  - **Physical Hardware & Browser QA Pending**: Physical Chrome microphone/speaker, native HI/KN OS TTS voices, and live Chrome DevTools responsive verification remain `PENDING` / `BLOCKED` locally.
+- **Remaining Roadmap (Day 4)**:
+  - Populate Supabase Auth keys (`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`), execute physical hardware voice acceptance, and co-locate compute/deployment near `aws-0-ap-south-1`. See [DAY3_COMPLETION_REPORT.md](./docs/DAY3_COMPLETION_REPORT.md) and [DAY4_HANDOVER.md](./docs/DAY4_HANDOVER.md).
