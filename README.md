@@ -2,7 +2,7 @@
 
 **Team Crimson Codex — CODERED ’26 (Cassette Labs Track: Autonomous Hospital Receptionist)**
 
-CareLoop AI is a deterministic-first, voice-capable hospital receptionist MVP built with **React (Vite + TypeScript)**, **FastAPI**, **Supabase PostgreSQL**, **Gemini API** (Day 2), and **Browser Speech Recognition** (Day 3).
+CareLoop AI is a deterministic-first, voice-capable hospital receptionist and accountable request-management system built with **React (Vite + TypeScript)**, **FastAPI**, **Supabase PostgreSQL**, **Gemini API**, **Browser Speech Recognition**, and an **Autonomous PostgreSQL Recovery Worker** (Day 3 Phase 1 on `day3-reliability-v2`).
 
 ---
 
@@ -69,10 +69,21 @@ Swagger UI is available at `http://127.0.0.1:8000/docs` when running the backend
 ### 1. Environment Setup
 Copy `.env.example` to `.env` and populate your Supabase Session Pooler `DATABASE_URL` (`?sslmode=require`), `SUPABASE_URL`, and `SUPABASE_ANON_KEY`. Never commit `.env`.
 
-### 2. Start Backend (FastAPI)
+### 2. Start Backend & Autonomous Recovery Worker (FastAPI + Worker CLI)
 ```powershell
+# Terminal 1 — FastAPI Backend
 cd C:\Users\moham\CareLoop-AI\backend
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+
+# Terminal 2 — Autonomous Recovery Worker (standalone process avoids reload duplicates)
+cd C:\Users\moham\CareLoop-AI\backend
+.\.venv\Scripts\python.exe scripts\run_recovery_worker.py
+```
+
+### 2b. Apply Day 3 Additive Recovery Migration (Idempotent)
+```powershell
+cd C:\Users\moham\CareLoop-AI\backend
+.\.venv\Scripts\python.exe scripts\apply_migration.py ..\supabase\migrations\004_autonomous_recovery_worker.sql
 ```
 
 ### 3. Seed Synthetic Demo Data (Idempotent)
@@ -115,7 +126,7 @@ npm.cmd run build
 
 - **Current Verified Limitations**:
   - **Voice Input & Browser Compatibility**: Browser `SpeechRecognition`/`webkitSpeechRecognition` (`en-IN`, `hi-IN`, `kn-IN` with internal `en-US` recognition fallback) and `speechSynthesis` depend on browser/OS support (Chromium/Edge/Chrome recommended; browsers without Web Speech support gracefully fall back to text input). Browser speech recognition may route audio through external vendor speech services; speech processing is not guaranteed purely local.
-  - **Staff Dashboard & Background Worker**: Supabase Auth JWKS staff acknowledgement/resolution UI and autonomous background recovery/SLA sweeps remain for the next milestone (`Emergency assistance`, `Clinical staff`, `Reception` remain demonstration queue labels).
+  - **Staff Dashboard (Day 3 Execution 2/3)**: Autonomous Recovery Worker and Staff Dashboard API contract ([STAFF_DASHBOARD_API_CONTRACT.md](./docs/STAFF_DASHBOARD_API_CONTRACT.md)) are complete on `day3-reliability-v2`; Supabase Auth JWKS staff endpoints and Staff Dashboard UI remain for Execution 2/3 (`Emergency assistance`, `Clinical staff`, `Reception` remain demonstration queue labels).
   - **Privacy & Redaction Boundaries**: Local demographic intake (`demographic_parser.py` & `registration_data`) avoids sending routine registration details to Gemini, and pre-Gemini regex sanitization blocks secret-like tokens; however, heuristic filtering on arbitrary free text does not guarantee complete privacy protection.
   - **Session Storage Trade-off**: Demonstration credentials (`sessionId`, `X-Session-Token`) are stored in browser `sessionStorage` (tab-scoped, vulnerable to XSS if untrusted scripts ran); production healthcare deployments should use `HttpOnly`, `Secure`, `SameSite` cookies.
   - **Gemini Free-Tier Quota**: External Gemini calls fall back automatically to local deterministic extraction on upstream `429` (`quota_exhausted`) or `504` (`timeout`).

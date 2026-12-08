@@ -47,6 +47,7 @@ def create_or_reuse_handoff_in_tx(
     destination_queue: DestinationQueue,
     summary: str,
     redacted_context: Dict[str, Any],
+    operation_id: Optional[UUID] = None,
 ) -> HandoffTicketResult:
     """Create or reuse an active handoff ticket inside an existing locked session transaction.
 
@@ -61,20 +62,35 @@ def create_or_reuse_handoff_in_tx(
     }
 
     with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT id, session_id, reason_code, priority, status, sla_due_at,
-                   assigned_staff_id, acknowledged_at, resolved_at, context_snapshot
-            FROM handoff_tickets
-            WHERE session_id = %s
-              AND reason_code = %s
-              AND status IN ('open', 'acknowledged', 'in_progress')
-            ORDER BY created_at DESC
-            LIMIT 1
-            FOR UPDATE
-            """,
-            (str(session_id), reason_code),
-        )
+        if operation_id is not None:
+            cur.execute(
+                """
+                SELECT id, session_id, reason_code, priority, status, sla_due_at,
+                       assigned_staff_id, acknowledged_at, resolved_at, context_snapshot
+                FROM handoff_tickets
+                WHERE (operation_id = %s OR (session_id = %s AND reason_code = %s))
+                  AND status IN ('open', 'acknowledged', 'in_progress')
+                ORDER BY created_at DESC
+                LIMIT 1
+                FOR UPDATE
+                """,
+                (str(operation_id), str(session_id), reason_code),
+            )
+        else:
+            cur.execute(
+                """
+                SELECT id, session_id, reason_code, priority, status, sla_due_at,
+                       assigned_staff_id, acknowledged_at, resolved_at, context_snapshot
+                FROM handoff_tickets
+                WHERE session_id = %s
+                  AND reason_code = %s
+                  AND status IN ('open', 'acknowledged', 'in_progress')
+                ORDER BY created_at DESC
+                LIMIT 1
+                FOR UPDATE
+                """,
+                (str(session_id), reason_code),
+            )
         existing = cur.fetchone()
 
         if existing is not None:
@@ -128,10 +144,10 @@ def create_or_reuse_handoff_in_tx(
         cur.execute(
             """
             INSERT INTO handoff_tickets (
-                session_id, patient_id, escalation_id, reason_code,
+                session_id, patient_id, escalation_id, operation_id, reason_code,
                 priority, status, summary, context_snapshot, sla_due_at
             )
-            VALUES (%s, %s, %s, %s, %s, 'open', %s, %s::jsonb, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, 'open', %s, %s::jsonb, %s)
             RETURNING id, session_id, reason_code, priority, status, sla_due_at,
                       assigned_staff_id, acknowledged_at, resolved_at
             """,
@@ -139,6 +155,7 @@ def create_or_reuse_handoff_in_tx(
                 str(session_id),
                 str(patient_id) if patient_id else None,
                 str(escalation_id) if escalation_id else None,
+                str(operation_id) if operation_id else None,
                 reason_code,
                 priority,
                 summary,
@@ -188,6 +205,7 @@ def create_handoff_ticket(
     destination_queue: DestinationQueue,
     summary: str,
     redacted_context: Dict[str, Any],
+    operation_id: Optional[UUID] = None,
     set_session_handoff_state: bool = True,
 ) -> HandoffTicketResult:
     """Safely create or reuse a handoff ticket in PostgreSQL, handling DB outages honestly."""
@@ -223,6 +241,7 @@ def create_handoff_ticket(
                     destination_queue=destination_queue,
                     summary=summary,
                     redacted_context=redacted_context,
+                    operation_id=operation_id,
                 )
 
                 # Never overwrite an existing ESCALATED clinical lock with HANDOFF

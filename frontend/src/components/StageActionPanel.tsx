@@ -10,6 +10,8 @@ import type {
 } from "../types/api";
 
 import { formatTicketDeliveryStateLabel } from "../utils/safetyAndRecovery.ts";
+import { getRecoveryStatusCopy, type PatientRecoveryUiStage } from "../utils/i18n.ts";
+import type { SpeechLocale } from "../utils/voiceController.ts";
 import { formatDateDDMMYYYY } from "../utils/voiceSpeechNormalizer.ts";
 
 export interface TurnDispatchOptions {
@@ -24,6 +26,7 @@ interface StageActionPanelProps {
   bookingResult: BookingOperationResponse | null;
   availableSlots: AvailableSlotItem[];
   handoffResult: HandoffTicketResult | null;
+  locale?: SpeechLocale;
   stageError?: string | null;
   isLockedClinical?: boolean;
   hasUnresolvedOperation?: boolean;
@@ -93,6 +96,36 @@ function formatIstTimeOnly(isoString?: string | null): string {
   );
 }
 
+function formatPatientRecoveryStatus(
+  res: BookingOperationResponse,
+  locale: SpeechLocale = "en-IN",
+): {
+  title: string;
+  label: string;
+} {
+  let stage: PatientRecoveryUiStage;
+  if (res.verified_post_commit && res.status === "verified" && res.appointment_id) {
+    stage = "verified";
+  } else if (res.requires_staff_escalation || res.recovery_status === "escalated") {
+    stage = "human_assistance";
+  } else if (res.recovery_status === "in_progress") {
+    stage = "recovering";
+  } else if (res.recovery_status === "scheduled") {
+    stage = "recovery_scheduled";
+  } else if (res.recovery_status === "pending" || res.status === "committed_unverified") {
+    stage = "verification_pending";
+  } else if (res.status === "intent_persisted" || res.status === "executing") {
+    stage = "processing";
+  } else {
+    stage = "unresolved";
+  }
+  const copy = getRecoveryStatusCopy(stage, locale);
+  if (stage === "human_assistance" && res.escalation_reason) {
+    return { title: copy.title, label: `${copy.label} · ${res.escalation_reason}` };
+  }
+  return copy;
+}
+
 export function StageActionPanel({
   sessionId,
   lastResponse,
@@ -101,6 +134,7 @@ export function StageActionPanel({
   bookingResult,
   availableSlots,
   handoffResult,
+  locale = "en-IN",
   stageError,
   isLockedClinical = false,
   hasUnresolvedOperation = false,
@@ -588,9 +622,6 @@ export function StageActionPanel({
             bookingResult.status === "verified" &&
             bookingResult.appointment_id,
         );
-        const isRecoveryPending =
-          !isVerifiedSuccess &&
-          (bookingResult.recovery_pending || bookingResult.status === "unknown");
         const matchedSlot = availableSlots.find(
           (s) => s.schedule_slot_id === bookingResult.schedule_slot_id,
         );
@@ -599,6 +630,7 @@ export function StageActionPanel({
           matchedSlot?.specialty ||
           "Outpatient Clinic";
         const formattedIst = formatIstDateAndTime(bookingResult.slot_start_ist);
+        const recoveryLabels = formatPatientRecoveryStatus(bookingResult, locale);
 
         return (
           <div
@@ -606,13 +638,7 @@ export function StageActionPanel({
               isVerifiedSuccess ? "receipt-verified" : "receipt-pending"
             }`}
           >
-            <div className="confirm-title">
-              {isVerifiedSuccess
-                ? "Verified Appointment Receipt"
-                : isRecoveryPending
-                ? "Recovery Pending — Outcome Unknown"
-                : `Booking Status: ${bookingResult.status}`}
-            </div>
+            <div className="confirm-title">{recoveryLabels.title}</div>
             <p>{bookingResult.message}</p>
             <dl className="summary-grid">
               {bookingResult.appointment_id && (
@@ -653,14 +679,16 @@ export function StageActionPanel({
               )}
               <div className="summary-row">
                 <dt>Verification Status</dt>
-                <dd>
-                  {isVerifiedSuccess
-                    ? "Verified Post-Commit (status=verified)"
-                    : isRecoveryPending
-                    ? "Recovery Pending (outcome unknown — do not rebook)"
-                    : `${bookingResult.status} (not verified)`}
-                </dd>
+                <dd>{recoveryLabels.label}</dd>
               </div>
+              {bookingResult.handoff_ticket_id && (
+                <div className="summary-row">
+                  <dt>Handoff Ticket</dt>
+                  <dd>
+                    <code>{bookingResult.handoff_ticket_id}</code>
+                  </dd>
+                </div>
+              )}
               <div className="summary-row">
                 <dt>Operation ID</dt>
                 <dd>

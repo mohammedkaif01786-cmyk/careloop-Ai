@@ -68,6 +68,7 @@ export interface SessionStatusResponse {
   last_checkpoint_seq: number;
   expires_at: string;
   clinical_safety?: ClinicalSafetyStatusSummary | null;
+  latest_recovery_operation?: BookingOperationResponse | null;
 }
 
 export interface LedgerEventSummary {
@@ -119,6 +120,12 @@ export interface BookingOperationResponse {
   provider_name?: string | null;
   clinic_name?: string | null;
   recovery_pending: boolean;
+  recovery_status?: string | null;
+  recovery_attempts?: number;
+  next_recovery_at?: string | null;
+  requires_staff_escalation?: boolean;
+  handoff_ticket_id?: string | null;
+  escalation_reason?: string | null;
   message: string;
 }
 

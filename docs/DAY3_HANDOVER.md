@@ -1,24 +1,19 @@
 # CareLoop AI — Day 3 Handover
 
-The polished Round 2 baseline (`round2-mvp-polished-candidate` on branch `round2-mvp-polish`) delivers the complete verified patient portal, responsive Voice Assistant 2.0 (adaptive end-of-speech grace + **Send Now** + extended diagnostics), deterministic fast-path routing, context-aware numerical/`DD-MM-YYYY` normalization, three-language support (**English `en-IN`**, **Hindi `hi-IN`**, **Kannada `kn-IN`** with safe `ur-IN` fallback), clinical `112` safety gate, and PostgreSQL Verified Action Engine.
+The synchronized Day 3 branch **`day3-reliability-v2`** (branched from `round2-mvp-polished-candidate` `9cd4818` + cherry-picked `8890f92`) now completes **Day 3 Execution 1/3**:
+- Additive schema migration `004_autonomous_recovery_worker.sql` applied cleanly to live PostgreSQL.
+- Autonomous Recovery Worker (`backend/app/services/recovery_worker.py` + `backend/scripts/run_recovery_worker.py`) implemented with atomic `FOR UPDATE SKIP LOCKED` claims, `worker_claim_token` + `lease_epoch` fencing, Case A/B/C reconciliation/execution/bounded backoff+jitter, durable escalation (`handoff_tickets.operation_id`), PII-redacted logging, and graceful shutdown.
+- Patient-facing recovery status (`BookingOperationResponse`, `SessionStatusResponse.latest_recovery_operation`, localized EN/HI/KN status display, and bounded visibility-aware polling in `PatientPortalPage.tsx`) integrated without altering the frozen Round 2 MVP branch (`round2-mvp-polish` / `9cd4818`).
 
-**Do not rebuild Day 1 or Day 2 intake/booking components.** Day 3 operationalizes staffing & autonomous recovery around existing tables (`handoff_tickets`, `verified_actions`, `recovery_ledger_events`, `conversation_sessions`), continuing from the additive draft in branch `day3-reliability` (`e4148fa`, containing `supabase/migrations/004_autonomous_recovery_worker.sql` and `backend/scripts/apply_migration.py`).
+See [DAY3_PROGRESS.md](./DAY3_PROGRESS.md), [DAY3_RECOVERY_WORKER.md](./DAY3_RECOVERY_WORKER.md), and [STAFF_DASHBOARD_API_CONTRACT.md](./STAFF_DASHBOARD_API_CONTRACT.md).
 
 ---
 
-## Remaining Day 3 Scope
+## Remaining Scope (Execution 2/3 & 3/3)
 
-1. **Authenticated Staff Dashboard & Supabase Auth JWKS**:
-   - Verify Supabase Auth JWTs via JWKS (`Authorization: Bearer <jwt>`) for staff endpoints (`/api/v1/staff/...`).
-   - Enforce staff role authorization cleanly (never reuse patient `X-Session-Token` for staff actions).
-2. **Accountable Handoff Ownership & Lifecycle**:
-   - List active `handoff_tickets` ordered by priority (`stat`, `urgent`, `normal`) and queue (`Emergency assistance`, `Clinical staff`, `Reception`).
-   - Implement **Staff Acknowledgement** (`ticket_created_staff_acknowledgement_pending` -> `staff_acknowledged` with `acknowledged_by_staff_id`, `acknowledged_at`).
-   - Implement **Staff Resolution** (`staff_acknowledged` -> `ticket_resolved` with resolution summary and Recovery Ledger audit trail).
-   - Implement **SLA & Overdue Escalation** tracking (`sla_due_at`, overdue highlighting/escalation without fake auto-dismissal).
-3. **Autonomous Background Recovery Worker**:
-   - Periodic non-blocking sweep for `verified_actions` stuck in `committed_unverified` / `unknown` / `executing` using atomic `worker_claim_token` / `lease_epoch` claims from `004_autonomous_recovery_worker.sql`.
-   - Bounded retry/reconciliation scheduling with idempotency, Recovery Ledger event logging, and escalation on unrecoverable failures (zero blind rebooking).
-4. **Concurrency & Failure Tests + Pluggable NLU Credits**:
-   - Multi-staff concurrent acknowledgement races (`FOR UPDATE SKIP LOCKED` / atomic state transitions) and worker crash/restart tests against live Supabase PostgreSQL.
-   - Optional post-MVP adapter wiring under `AdministrativeNLUProvider` (e.g., AI Grants India / Agnes AI / Adaption Labs credits) keeping regex PII sanitization, deterministic fallback, and FastAPI DB authority untouched.
+1. **Execution 2/3 — Authenticated Staff Dashboard & Accountable Handoff Workflow**:
+   - Verify Supabase Auth JWTs via `effective_jwks_url` (`Authorization: Bearer <jwt>`) for protected `/api/v1/staff/...` endpoints matching [STAFF_DASHBOARD_API_CONTRACT.md](./STAFF_DASHBOARD_API_CONTRACT.md).
+   - Never reuse patient `X-Session-Token` for staff actions or expose unauthenticated staff endpoints.
+   - Implement Staff Acknowledgement, Assignment, Resolution (`resolution_notes`), SLA & Overdue Escalation tracking, Recovery Dashboard Summary, and Staff Dashboard React UI.
+2. **Execution 3/3 — Repository-Wide Final Regression & Demo Readiness**:
+   - Run full Day 1–3 automated unit + live PostgreSQL regression, final clinical/security audit, optional post-MVP `AdministrativeNLUProvider` credit readiness review, and physical Chrome voice acceptance guide.

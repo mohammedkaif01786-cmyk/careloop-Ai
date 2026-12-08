@@ -35,6 +35,14 @@ class Settings(BaseSettings):
     gemini_api_key: str = Field(default="")
     gemini_model: str = Field(default="gemini-3.5-flash")
 
+    recovery_worker_poll_seconds: float = Field(default=5.0, ge=0.1)
+    recovery_worker_lease_seconds: int = Field(default=30, ge=5)
+    recovery_worker_max_attempts: int = Field(default=3, ge=1)
+    recovery_worker_base_backoff_seconds: float = Field(default=5.0, ge=0.0)
+    recovery_worker_max_backoff_seconds: float = Field(default=60.0, ge=0.0)
+    recovery_worker_batch_size: int = Field(default=10, ge=1, le=50)
+    recovery_worker_embedded_enabled: bool = Field(default=False)
+
     @property
     def cors_origin_list(self) -> List[str]:
         """Return non-empty trimmed CORS origins."""

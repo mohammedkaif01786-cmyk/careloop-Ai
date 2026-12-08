@@ -363,9 +363,12 @@ export function PatientPortalPage() {
       const opId =
         s.pending_action && typeof s.pending_action.operation_id === "string"
           ? s.pending_action.operation_id
-          : fallbackOperationId;
+          : s.latest_recovery_operation?.operation_id ?? fallbackOperationId;
       if (opId) {
         setOperationIdInput(opId);
+      }
+      if (s.latest_recovery_operation) {
+        setBookingResult(s.latest_recovery_operation);
       }
 
       saveStoredSession({
@@ -417,8 +420,10 @@ export function PatientPortalPage() {
           guidance_message: s.clinical_safety?.guidance_message ?? null,
         },
         handoff_status: recoveredHandoff ?? prev?.handoff_status ?? null,
-        booking_verification_status: prev?.booking_verification_status ?? null,
-        recovery_pending: prev?.recovery_pending ?? false,
+        booking_verification_status:
+          s.latest_recovery_operation ?? prev?.booking_verification_status ?? null,
+        recovery_pending:
+          s.latest_recovery_operation?.recovery_pending ?? prev?.recovery_pending ?? false,
         nlu_status: "recovered_from_ledger",
       }));
       return opId;
@@ -494,6 +499,121 @@ export function PatientPortalPage() {
       active = false;
     };
   }, [appendMessage, applyRecoveredState]);
+
+  const recoveryPollSeqRef = useRef(0);
+
+  // Bounded, visibility-aware polling for unresolved/pending booking recovery operations
+  useEffect(() => {
+    if (!sessionId || !sessionToken || !bookingResult?.operation_id) return;
+    if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) return;
+    const rs = bookingResult.recovery_status;
+    const isTerminal =
+      (bookingResult.verified_post_commit && bookingResult.status === "verified") ||
+      Boolean(bookingResult.requires_staff_escalation) ||
+      rs === "escalated" ||
+      rs === "recovered" ||
+      rs === "terminal_failed" ||
+      rs === "ineligible" ||
+      bookingResult.status === "rejected" ||
+      bookingResult.status === "failed";
+    const needsPoll =
+      !isTerminal &&
+      (bookingResult.recovery_pending ||
+        bookingResult.status === "unknown" ||
+        bookingResult.status === "committed_unverified" ||
+        bookingResult.status === "intent_persisted" ||
+        bookingResult.status === "executing" ||
+        rs === "pending" ||
+        rs === "scheduled" ||
+        rs === "in_progress");
+    if (!needsPoll) return;
+
+    const opId = bookingResult.operation_id;
+    const BACKOFF_MS = [5000, 8000, 12000, 15000];
+    const MAX_POLLS = 10;
+    let cancelled = false;
+    let attempts = 0;
+    let timerId: number | null = null;
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (cancelled || attempts >= MAX_POLLS) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) return;
+      const delay = BACKOFF_MS[Math.min(attempts, BACKOFF_MS.length - 1)];
+      timerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        if (typeof document !== "undefined" && document.hidden) return;
+        attempts += 1;
+        const seq = ++recoveryPollSeqRef.current;
+        try {
+          const updated = await careloopApi.getBookingOperationStatus(
+            opId,
+            sessionId,
+            sessionToken,
+          );
+          if (cancelled || seq !== recoveryPollSeqRef.current) return;
+          setBookingResult(updated);
+          if (updated.verified_post_commit && updated.status === "verified") {
+            appendMessage({
+              role: "system",
+              text: `Recovery completed: Appointment ${updated.appointment_id ?? opId} verified in PostgreSQL.`,
+            });
+            return;
+          }
+          if (updated.requires_staff_escalation || updated.recovery_status === "escalated") {
+            appendMessage({
+              role: "system",
+              text: `Operation ${opId.slice(0, 8)}… escalated for human assistance.`,
+            });
+            return;
+          }
+        } catch {
+          // Transient polling errors back off silently without wiping persisted operation state.
+        }
+        scheduleNext();
+      }, delay);
+    };
+
+    const handleVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        scheduleNext();
+      } else {
+        clearTimer();
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility);
+    }
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      clearTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility);
+      }
+    };
+  }, [
+    appendMessage,
+    bookingResult?.operation_id,
+    bookingResult?.recovery_pending,
+    bookingResult?.recovery_status,
+    bookingResult?.requires_staff_escalation,
+    bookingResult?.status,
+    bookingResult?.verified_post_commit,
+    expiresAt,
+    sessionId,
+    sessionToken,
+  ]);
 
   const ensureSession = useCallback(async (): Promise<{ id: string; token: string }> => {
     if (sessionId && sessionToken) {
@@ -1474,6 +1594,7 @@ export function PatientPortalPage() {
             bookingResult={bookingResult}
             availableSlots={availableSlots}
             handoffResult={handoffResult}
+            locale={speechLocale}
             stageError={stageError}
             isLockedClinical={isLockedClinical}
             hasUnresolvedOperation={hasUnresolvedOperation}

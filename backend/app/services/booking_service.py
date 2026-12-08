@@ -192,7 +192,9 @@ def reconcile_booking_operation(
             cur.execute(
                 """
                 SELECT id, operation_id, session_id, action_type, normalized_payload,
-                       status, rejection_reason, idempotency_key, resulting_appointment_id, last_error
+                       status, rejection_reason, idempotency_key, resulting_appointment_id, last_error,
+                       recovery_status, recovery_attempts, next_recovery_at,
+                       requires_staff_escalation, handoff_ticket_id, escalation_reason
                 FROM verified_actions
                 WHERE session_id = %s AND operation_id = %s AND action_type = 'book_appointment'
                 """,
@@ -227,6 +229,11 @@ def reconcile_booking_operation(
             status=current_status,
             verified_post_commit=False,
             recovery_pending=False,
+            recovery_status=action.get("recovery_status"),
+            recovery_attempts=int(action.get("recovery_attempts") or 0),
+            requires_staff_escalation=bool(action.get("requires_staff_escalation")),
+            handoff_ticket_id=action.get("handoff_ticket_id"),
+            escalation_reason=action.get("escalation_reason"),
             message=f"Booking did not succeed ({action['rejection_reason'] or action['last_error'] or current_status}).",
         )
 
@@ -255,6 +262,10 @@ def reconcile_booking_operation(
             normalized_payload=np,
             reconciled=(current_status != ActionStatus.VERIFIED.value),
         )
+        resp_obj.recovery_attempts = int(action.get("recovery_attempts") or 0)
+        resp_obj.recovery_status = (
+            "recovered" if (current_status != ActionStatus.VERIFIED.value or resp_obj.recovery_attempts > 0) else action.get("recovery_status")
+        )
         if current_status != ActionStatus.VERIFIED.value:
             with get_db_connection() as conn:
                 with conn.cursor() as cur:
@@ -264,8 +275,17 @@ def reconcile_booking_operation(
                         SET status = %s,
                             resulting_appointment_id = %s,
                             post_commit_verified_at = now(),
-                            executed_at = coalesce(executed_at, now())
+                            executed_at = coalesce(executed_at, now()),
+                            recovery_eligible = false,
+                            recovery_status = 'recovered',
+                            recovery_completed_at = coalesce(recovery_completed_at, now()),
+                            terminal_recovery_state = 'manual_reconciled_verified',
+                            requires_staff_escalation = false,
+                            locked_by_worker = NULL,
+                            locked_until = NULL,
+                            worker_claim_token = NULL
                         WHERE id = %s
+                          AND status <> 'verified'
                         """,
                         (ActionStatus.VERIFIED.value, str(committed_appt["id"]), str(action["id"])),
                     )
@@ -317,7 +337,15 @@ def reconcile_booking_operation(
                 """
                 UPDATE verified_actions
                 SET status = %s,
-                    last_error = coalesce(last_error, 'reconciled_no_committed_appointment')
+                    last_error = coalesce(last_error, 'reconciled_no_committed_appointment'),
+                    recovery_eligible = false,
+                    recovery_status = CASE
+                        WHEN requires_staff_escalation THEN 'escalated'
+                        ELSE 'terminal_failed'
+                    END,
+                    locked_by_worker = NULL,
+                    locked_until = NULL,
+                    worker_claim_token = NULL
                 WHERE id = %s
                   AND status IN ('intent_persisted', 'executing', 'committed_unverified', 'unknown')
                 """,
@@ -349,6 +377,11 @@ def reconcile_booking_operation(
         status=ActionStatus.FAILED.value,
         verified_post_commit=False,
         recovery_pending=False,
+        recovery_status="escalated" if action.get("requires_staff_escalation") else "terminal_failed",
+        recovery_attempts=int(action.get("recovery_attempts") or 0),
+        requires_staff_escalation=bool(action.get("requires_staff_escalation")),
+        handoff_ticket_id=action.get("handoff_ticket_id"),
+        escalation_reason=action.get("escalation_reason"),
         message="Reconciliation confirmed no appointment was committed for this operation. You may select a slot again.",
     )
 
@@ -547,7 +580,10 @@ def confirm_and_execute_booking(
                     UPDATE verified_actions
                     SET status = %s,
                         idempotency_key = %s,
-                        intent_persisted_at = now()
+                        intent_persisted_at = now(),
+                        recovery_eligible = true,
+                        recovery_status = 'pending',
+                        next_recovery_at = now() + interval '10 seconds'
                     WHERE id = %s AND status = %s
                     RETURNING id
                     """,
@@ -681,7 +717,9 @@ def confirm_and_execute_booking(
                     UPDATE verified_actions
                     SET status = %s,
                         resulting_appointment_id = %s,
-                        executed_at = now()
+                        executed_at = now(),
+                        recovery_eligible = true,
+                        recovery_status = 'pending'
                     WHERE id = %s
                     """,
                     (ActionStatus.COMMITTED_UNVERIFIED.value, str(appt_id), str(action["id"])),
@@ -721,7 +759,10 @@ def confirm_and_execute_booking(
                 cur.execute(
                     """
                     UPDATE verified_actions
-                    SET status = %s, rejection_reason = %s
+                    SET status = %s,
+                        rejection_reason = %s,
+                        recovery_eligible = false,
+                        recovery_status = 'terminal_failed'
                     WHERE id = %s
                     """,
                     (ActionStatus.FAILED.value, str(detail_err), str(action["id"])),
@@ -734,7 +775,10 @@ def confirm_and_execute_booking(
                 cur.execute(
                     """
                     UPDATE verified_actions
-                    SET status = %s, rejection_reason = 'slot_already_booked'
+                    SET status = %s,
+                        rejection_reason = 'slot_already_booked',
+                        recovery_eligible = false,
+                        recovery_status = 'terminal_failed'
                     WHERE id = %s
                     """,
                     (ActionStatus.FAILED.value, str(action["id"])),
@@ -753,7 +797,10 @@ def confirm_and_execute_booking(
                 cur.execute(
                     """
                     UPDATE verified_actions
-                    SET status = %s, rejection_reason = 'patient_overlapping_appointment'
+                    SET status = %s,
+                        rejection_reason = 'patient_overlapping_appointment',
+                        recovery_eligible = false,
+                        recovery_status = 'terminal_failed'
                     WHERE id = %s
                     """,
                     (ActionStatus.FAILED.value, str(action["id"])),
@@ -774,7 +821,10 @@ def confirm_and_execute_booking(
                     cur.execute(
                         """
                         UPDATE verified_actions
-                        SET status = %s, last_error = %s
+                        SET status = %s,
+                            last_error = %s,
+                            recovery_eligible = false,
+                            recovery_status = 'terminal_failed'
                         WHERE id = %s
                         """,
                         (ActionStatus.FAILED.value, str(exc), str(action["id"])),
@@ -796,6 +846,7 @@ def confirm_and_execute_booking(
             status=ActionStatus.UNKNOWN.value,
             verified_post_commit=False,
             recovery_pending=True,
+            recovery_status="scheduled",
             message=(
                 f"Booking outcome could not be confirmed immediately (operation {operation_id}). "
                 "Recovery pending: check booking operation status before retrying."
@@ -808,10 +859,13 @@ def confirm_and_execute_booking(
                     UPDATE verified_actions
                     SET status = %s,
                         last_error = %s,
+                        last_failure_code = %s,
+                        recovery_eligible = true,
+                        recovery_status = 'scheduled',
                         next_recovery_at = now() + interval '10 seconds'
                     WHERE id = %s
                     """,
-                    (ActionStatus.UNKNOWN.value, str(exc), str(action["id"])),
+                    (ActionStatus.UNKNOWN.value, str(exc), type(exc).__name__, str(action["id"])),
                 )
             _save_idempotency_record(
                 unk_conn,
@@ -830,6 +884,7 @@ def confirm_and_execute_booking(
             status=ActionStatus.UNKNOWN.value,
             verified_post_commit=False,
             recovery_pending=True,
+            recovery_status="scheduled",
             message=(
                 f"Connection interrupted while finalizing booking (operation {operation_id}). "
                 "Recovery pending: verify status using operation_id."
@@ -843,10 +898,13 @@ def confirm_and_execute_booking(
                         UPDATE verified_actions
                         SET status = %s,
                             last_error = %s,
+                            last_failure_code = %s,
+                            recovery_eligible = true,
+                            recovery_status = 'scheduled',
                             next_recovery_at = now() + interval '10 seconds'
                         WHERE id = %s
                         """,
-                        (ActionStatus.UNKNOWN.value, type(exc).__name__, str(action["id"])),
+                        (ActionStatus.UNKNOWN.value, type(exc).__name__, type(exc).__name__, str(action["id"])),
                     )
                 _save_idempotency_record(
                     unk_conn,
@@ -869,6 +927,7 @@ def confirm_and_execute_booking(
             status=ActionStatus.UNKNOWN.value,
             verified_post_commit=False,
             recovery_pending=True,
+            recovery_status="scheduled",
             message="Independent post-commit verification did not confirm the appointment. Recovery pending.",
         )
         with get_db_connection() as unk_conn:
@@ -878,6 +937,9 @@ def confirm_and_execute_booking(
                     UPDATE verified_actions
                     SET status = %s,
                         last_error = 'post_commit_readback_mismatch',
+                        last_failure_code = 'post_commit_readback_mismatch',
+                        recovery_eligible = true,
+                        recovery_status = 'scheduled',
                         next_recovery_at = now() + interval '10 seconds'
                     WHERE id = %s
                     """,
@@ -907,7 +969,13 @@ def confirm_and_execute_booking(
                 UPDATE verified_actions
                 SET status = %s,
                     resulting_appointment_id = %s,
-                    post_commit_verified_at = now()
+                    post_commit_verified_at = now(),
+                    recovery_eligible = false,
+                    recovery_status = CASE WHEN recovery_attempts > 0 THEN 'recovered' ELSE 'none' END,
+                    recovery_completed_at = now(),
+                    locked_by_worker = NULL,
+                    locked_until = NULL,
+                    worker_claim_token = NULL
                 WHERE id = %s
                 """,
                 (ActionStatus.VERIFIED.value, str(verified_appt["id"]), str(action["id"])),

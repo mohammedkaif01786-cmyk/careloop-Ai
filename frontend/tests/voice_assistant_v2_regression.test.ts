@@ -5,6 +5,7 @@ import { InFlightTurnGuard } from "../src/utils/idempotency.ts";
 import {
   getLanguageMetadata,
   getMissingNativeVoiceNotice,
+  getRecoveryStatusCopy,
   SUPPORTED_LANGUAGES,
 } from "../src/utils/i18n.ts";
 import {
@@ -731,4 +732,9 @@ test("Multilingual English, Hindi, and Kannada voice normalization, Urdu removal
   assert.equal(chestPainDuringPhone.safeForAutoSubmit, true);
   assert.equal(chestPainDuringPhone.phoneIssueDetected, false);
   assert.equal(chestPainDuringPhone.normalizedText, "chest pain for two days");
+
+  // Localized patient recovery statuses (en-IN, hi-IN, kn-IN)
+  assert.match(getRecoveryStatusCopy("human_assistance", "en-IN").title, /Human Assistance/i);
+  assert.match(getRecoveryStatusCopy("human_assistance", "hi-IN").title, /मानव सहायता/);
+  assert.match(getRecoveryStatusCopy("verified", "kn-IN").title, /ಪರಿಶೀಲಿಸಿದ/);
 });

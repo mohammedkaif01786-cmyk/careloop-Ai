@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.schemas.bookings import BookingOperationResponse
+
 
 class SessionCreateRequest(BaseModel):
     """Request to initialize a new patient intake session."""
@@ -50,6 +52,7 @@ class SessionStatusResponse(BaseModel):
     last_checkpoint_seq: int
     expires_at: datetime
     clinical_safety: Optional[ClinicalSafetyStatusSummary] = None
+    latest_recovery_operation: Optional[BookingOperationResponse] = None
 
 
 class LedgerEventSummary(BaseModel):

@@ -34,12 +34,12 @@ def init_db_pool() -> Optional[ConnectionPool]:
         return None
     if _pool is None:
         conn_kwargs = build_conn_kwargs(settings.database_url, settings.db_sslmode)
-        conn_kwargs.setdefault("connect_timeout", 5)
+        conn_kwargs.setdefault("connect_timeout", 10)
         _pool = ConnectionPool(
             conninfo=settings.database_url,
             min_size=0,
             max_size=10,
-            timeout=5.0,
+            timeout=15.0,
             kwargs=conn_kwargs,
             open=True,
         )

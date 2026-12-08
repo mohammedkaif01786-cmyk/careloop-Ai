@@ -99,4 +99,10 @@ class BookingOperationResponse(BaseModel):
     provider_name: Optional[str] = None
     clinic_name: Optional[str] = None
     recovery_pending: bool = False
+    recovery_status: Optional[str] = None
+    recovery_attempts: int = 0
+    next_recovery_at: Optional[datetime] = None
+    requires_staff_escalation: bool = False
+    handoff_ticket_id: Optional[UUID] = None
+    escalation_reason: Optional[str] = None
     message: str

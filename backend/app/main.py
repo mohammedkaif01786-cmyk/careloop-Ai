@@ -9,14 +9,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.database import close_db_pool, init_db_pool
+from app.services.recovery_worker import ManagedRecoveryWorker, RecoveryWorkerConfig
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Manage startup/shutdown of shared database pool."""
+    """Manage startup/shutdown of shared database pool and optional embedded recovery worker."""
     init_db_pool()
-    yield
-    close_db_pool()
+    settings = get_settings()
+    worker = None
+    if settings.recovery_worker_embedded_enabled and settings.is_db_configured:
+        worker = ManagedRecoveryWorker(RecoveryWorkerConfig.from_settings())
+        worker.start()
+    try:
+        yield
+    finally:
+        if worker is not None:
+            worker.stop()
+        close_db_pool()
 
 
 def create_app() -> FastAPI:
