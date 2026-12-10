@@ -251,3 +251,22 @@ test("unresolved HTTP 202 recovery_pending blocks new mutations until reconciled
 
   assert.equal(hasUnresolvedBookingOperation(null, { operationId: "op-retry" }), true);
 });
+
+test("HTTP 401 session expiry clears pending confirmation without session sync loop while HTTP 403 syncs workflow", () => {
+  const err401 = new ApiClientError("Session expired.", 401, "session_expired");
+  const plan401 = classifyTurnFailure(err401, null, "kn-IN");
+  assert.equal(plan401.clearPendingConfirmation, true);
+  assert.equal(plan401.shouldRecoverSession, false);
+  assert.match(plan401.bannerMessage, /ಅವಧಿ ಮುಗಿದಿದೆ|ಸೆಷನ್/);
+
+  const err403Reg = new ApiClientError(
+    "Patient registration is required before booking.",
+    403,
+    "registration_required",
+  );
+  const plan403 = classifyTurnFailure(err403Reg, null, "kn-IN");
+  assert.equal(plan403.clearPendingConfirmation, true);
+  assert.equal(plan403.shouldRecoverSession, true);
+  assert.match(plan403.bannerMessage, /ನೋಂದಣಿ/);
+  assert.doesNotMatch(plan403.bannerMessage, /ಅವಧಿ ಮುಗಿದಿದೆ/);
+});

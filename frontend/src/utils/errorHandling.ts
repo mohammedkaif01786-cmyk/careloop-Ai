@@ -215,7 +215,7 @@ export function classifyTurnFailure(
     };
   }
 
-  if (status === 401 || status === 403) {
+  if (status === 401) {
     return {
       kind: "validation_or_auth",
       status,
@@ -223,17 +223,56 @@ export function classifyTurnFailure(
       retryable: false,
       shouldRecoverSession: false,
       shouldReconcileOperation: false,
-      clearPendingConfirmation: false,
+      clearPendingConfirmation: true,
       bannerMessage: hi
-        ? "सत्र समाप्त हो गया है या अनुमति आवश्यक है। कृपया नया सत्र शुरू करें या पुनः लॉगिन करें।"
+        ? "आपका सत्र समाप्त हो गया है या अमान्य है। जारी रखने के लिए कृपया नया सत्र शुरू करें।"
         : kn
-        ? "ಸೆಷನ್ ಅವಧಿ ಮುಗಿದಿದೆ ಅಥವಾ ಅನುಮತಿ ಅಗತ್ಯವಿದೆ. ದಯವಿಟ್ಟು ಹೊಸ ಸೆಷನ್ ಪ್ರಾರಂಭಿಸಿ."
-        : `HTTP ${status} (${errorCode}): ${message}`,
+        ? "ನಿಮ್ಮ ಸೆಷನ್ ಅವಧಿ ಮುಗಿದಿದೆ ಅಥವಾ ಅಮಾನ್ಯವಾಗಿದೆ. ಮುಂದುವರಿಯಲು ದಯವಿಟ್ಟು ಹೊಸ ಸೆಷನ್ ಪ್ರಾರಂಭಿಸಿ."
+        : "Your session has expired or is no longer authorized. Please start a new session to continue.",
       transcriptMessage: hi
-        ? "सत्र पुनः सत्यापित करना आवश्यक है।"
+        ? "सत्र समाप्त हो गया — पुराना नियंत्रण साफ़ किया गया है। नया सत्र शुरू करें।"
         : kn
-        ? "ಸೆಷನ್ ಅನ್ನು ಮರುಪರಿಶೀಲಿಸುವ ಅಗತ್ಯವಿದೆ."
-        : `Request notice (HTTP ${status} · ${errorCode}): ${message}`,
+        ? "ಸೆಷನ್ ಅವಧಿ ಮುಗಿದಿದೆ — ಹಳೆಯ ನಿಯಂತ್ರಣಗಳನ್ನು ತೆರವುಗೊಳಿಸಲಾಗಿದೆ. ಹೊಸ ಸೆಷನ್ ಪ್ರಾರಂಭಿಸಿ."
+        : "Session expired — stale controls were cleared. Start a new session to continue.",
+    };
+  }
+
+  if (status === 403) {
+    const needsConsent = errorCode === "consent_required";
+    const needsReg =
+      errorCode === "registration_required" || errorCode === "patient_consent_or_synthetic_invalid";
+    return {
+      kind: "validation_or_auth",
+      status,
+      errorCode,
+      retryable: false,
+      shouldRecoverSession: true,
+      shouldReconcileOperation: false,
+      clearPendingConfirmation: true,
+      bannerMessage: needsConsent
+        ? hi
+          ? "आगे बढ़ने से पहले कृपया सहमति दें।"
+          : kn
+          ? "ಮುಂದುವರಿಯುವ ಮೊದಲು ದಯವಿಟ್ಟು ಸಮ್ಮತಿ ನೀಡಿ."
+          : "Please grant consent before continuing."
+        : needsReg
+        ? hi
+          ? "बुकिंग से पहले रोगी पंजीकरण पूरा करना आवश्यक है। स्थिति सिंक की जा रही है।"
+          : kn
+          ? "ಬುಕಿಂಗ್ ಮಾಡುವ ಮೊದಲು ರೋಗಿ ನೋಂದಣಿ ಪೂರ್ಣಗೊಳಿಸಬೇಕು. ಸ್ಥಿತಿಯನ್ನು ಸಿಂಕ್ ಮಾಡಲಾಗುತ್ತಿದೆ."
+          : "Please complete patient registration before selecting an appointment slot. Syncing current step."
+        : hi
+        ? message
+        : kn
+        ? message
+        : `HTTP ${status} (${errorCode}): ${message}`,
+      transcriptMessage: needsReg
+        ? hi
+          ? "पंजीकरण अभी पूरा नहीं हुआ है — वर्तमान चरण सिंक किया जा रहा है।"
+          : kn
+          ? "ನೋಂದಣಿ ಇನ್ನೂ ಪೂರ್ಣಗೊಂಡಿಲ್ಲ — ಪ್ರಸ್ತುತ ಹಂತವನ್ನು ಸಿಂಕ್ ಮಾಡಲಾಗುತ್ತಿದೆ."
+          : "Registration is required before slot selection — syncing workflow step."
+        : message,
     };
   }
 

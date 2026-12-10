@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.schemas.bookings import BookingOperationResponse
+from app.schemas.bookings import AvailableSlotItem, BookingOperationResponse
 
 
 class SessionCreateRequest(BaseModel):
@@ -72,6 +72,7 @@ class SessionRecoverResponse(BaseModel):
 
     session: SessionStatusResponse
     recent_events: List[LedgerEventSummary] = Field(default_factory=list)
+    available_slots: List[AvailableSlotItem] = Field(default_factory=list)
 
 
 class ConsentActionRequest(BaseModel):

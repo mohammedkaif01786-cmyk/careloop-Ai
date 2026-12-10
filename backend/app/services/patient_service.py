@@ -538,8 +538,15 @@ def confirm_patient_registration(
                     cur.execute(
                         """
                         UPDATE conversation_sessions
-                        SET pending_action = NULL, updated_at = now()
+                        SET fsm_state = CASE
+                                WHEN patient_id IS NULL THEN 'REGISTERING'
+                                ELSE fsm_state
+                            END,
+                            pending_action = NULL,
+                            updated_at = now()
                         WHERE id = %s
+                          AND NOT is_locked_clinical
+                          AND fsm_state <> 'ESCALATED'
                         """,
                         (str(session["id"]),),
                     )

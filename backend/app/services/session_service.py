@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from app.core.database import get_db_connection
 from app.core.security import generate_session_token, hash_token
-from app.schemas.bookings import BookingOperationResponse
+from app.schemas.bookings import AvailableSlotItem, BookingOperationResponse
 from app.schemas.sessions import (
     ClinicalSafetyStatusSummary,
     LedgerEventSummary,
@@ -15,7 +15,7 @@ from app.schemas.sessions import (
     SessionRecoverResponse,
     SessionStatusResponse,
 )
-from app.services.availability_service import format_ist_range
+from app.services.availability_service import format_ist_range, list_available_slots
 from app.services.clinical_safety import EMERGENCY_112_GUIDANCE, is_session_clinically_locked
 from app.services.handoff_service import derive_ticket_delivery_state
 from app.services.recovery_ledger import (
@@ -253,7 +253,35 @@ def recover_authorized_session(session: Dict[str, Any]) -> SessionRecoverRespons
             rows = cur.fetchall()
 
     events = [LedgerEventSummary(**dict(r)) for r in reversed(rows)]
+    status_obj = build_session_status(session)
+
+    slots: list[AvailableSlotItem] = []
+    collected = status_obj.collected_slots or {}
+    if (
+        status_obj.patient_id is not None
+        and not status_obj.is_locked_clinical
+        and status_obj.fsm_state == "SLOT_SELECTION"
+        and isinstance(collected.get("specialty"), str)
+        and collected.get("specialty")
+    ):
+        try:
+            date_filter = (
+                date.fromisoformat(str(collected["preferred_date_ist"]))
+                if collected.get("preferred_date_ist")
+                else None
+            )
+        except ValueError:
+            date_filter = None
+        try:
+            avail = list_available_slots(specialty=str(collected["specialty"]), date_ist=date_filter, limit=10)
+            slots = avail.slots
+            if date_filter is not None and not slots:
+                slots = list_available_slots(specialty=str(collected["specialty"]), date_ist=None, limit=10).slots
+        except Exception:
+            slots = []
+
     return SessionRecoverResponse(
-        session=build_session_status(session),
+        session=status_obj,
         recent_events=events,
+        available_slots=slots,
     )

@@ -1149,7 +1149,7 @@ def process_conversation_turn(
 
             new_slots = dict(fresh["collected_slots"] or {})
             target_fsm = fresh["fsm_state"]
-            if target_fsm in {"GREETING", "IDENTIFYING"} and not fresh.get("patient_id"):
+            if not fresh.get("patient_id") and target_fsm not in {"CONSENT", "ESCALATED", "HANDOFF"}:
                 target_fsm = "REGISTERING"
             elif target_fsm in {"GREETING", "IDENTIFYING"} and fresh.get("patient_id"):
                 target_fsm = "SLOT_SELECTION"
@@ -1206,9 +1206,11 @@ def process_conversation_turn(
                 new_slots["reason"] = " ".join(extracted.reason.strip().split())[:300]
                 progress_made = True
 
-            if req.selected_schedule_slot_id:
+            if req.selected_schedule_slot_id and fresh.get("patient_id"):
                 new_slots["schedule_slot_id"] = str(req.selected_schedule_slot_id)
                 progress_made = True
+            elif not fresh.get("patient_id") and "schedule_slot_id" in new_slots:
+                new_slots.pop("schedule_slot_id", None)
 
             # Normal missing-field collection resets unclear counter; only truly empty unclear turns increment
             if progress_made or validation_errors or proposal.intent not in {"clarify", "unknown"}:
@@ -1303,7 +1305,7 @@ def process_conversation_turn(
         fresh = _refresh_session_row(session_id)
 
     # 8. Deterministic stage progression: Registration Proposal vs Availability vs Booking Proposal
-    if not fresh.get("patient_id") and target_fsm == "REGISTERING":
+    if not fresh.get("patient_id"):
         missing_reg = [f for f in ("full_name", "dob", "phone") if not new_slots.get(f)]
         if not missing_reg:
             reg_prop = propose_patient_registration(

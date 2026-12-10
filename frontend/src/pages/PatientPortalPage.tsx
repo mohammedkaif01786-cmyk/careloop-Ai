@@ -69,7 +69,11 @@ import {
   resolveExpectedField,
 } from "../utils/voiceSpeechNormalizer.ts";
 
-function mapFsmToStage(fsm: string, collected: Record<string, unknown>): WorkflowStage {
+function mapFsmToStage(
+  fsm: string,
+  collected: Record<string, unknown>,
+  patientId?: string | null,
+): WorkflowStage {
   switch (fsm) {
     case "GREETING":
       return "GREETING";
@@ -89,6 +93,7 @@ function mapFsmToStage(fsm: string, collected: Record<string, unknown>): Workflo
     case "HANDOFF":
       return "HANDOFF";
     case "SLOT_SELECTION":
+      if (!patientId) return "REGISTRATION";
       return collected.specialty ? "SLOT_SELECTION" : "DEPARTMENT_SELECTION";
     default:
       return "GREETING";
@@ -131,6 +136,7 @@ export function PatientPortalPage({
   } | null>(null);
 
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const sessionGenerationRef = useRef(0);
   const confirmIdemKeysRef = useRef<Record<string, string>>({});
   const inFlightGuardRef = useRef(new InFlightTurnGuard());
   const pendingConfirmationRef = useRef<PendingConfirmationPayload | null>(null);
@@ -460,6 +466,8 @@ export function PatientPortalPage({
       setExpiresAt(s.expires_at);
       setSessionStatus(s);
       setRecoveryData(rec);
+      setErrorBanner(null);
+      setStageError(null);
       const locked = Boolean(s.is_locked_clinical || s.fsm_state === "ESCALATED");
       setIsLockedClinical(locked);
 
@@ -498,11 +506,27 @@ export function PatientPortalPage({
         });
       }
 
-      const stage = mapFsmToStage(s.fsm_state, s.collected_slots ?? {});
+      const stage = mapFsmToStage(s.fsm_state, s.collected_slots ?? {}, s.patient_id ?? null);
+      const hasBackendPendingConfirm = Boolean(
+        s.pending_action &&
+          (s.fsm_state === "CONFIRMING_REGISTRATION" || s.fsm_state === "CONFIRMING_BOOKING"),
+      );
+      if (!hasBackendPendingConfirm) {
+        setPendingConfirmation(null);
+      }
+      const recoveredSlots = Array.isArray(rec.available_slots) ? rec.available_slots : [];
+      if (stage === "SLOT_SELECTION" && recoveredSlots.length > 0) {
+        setAvailableSlots(recoveredSlots);
+      } else if (stage !== "SLOT_SELECTION" && stage !== "BOOKING_CONFIRMATION") {
+        setAvailableSlots([]);
+      }
+
+      const recUi = getUiCopy(speechLocaleRef.current);
+      const friendlyStage =
+        recUi.journey.stageNames[stage as keyof typeof recUi.journey.stageNames] ?? stage;
       setLastTurnResponse((prev) => ({
         assistant_message:
-          prev?.assistant_message ??
-          `Recovered session in stage ${stage} (checkpoint #${s.last_checkpoint_seq}).`,
+          prev?.assistant_message ?? recUi.notices.manualRecovered(friendlyStage),
         session_state: {
           fsm_state: s.fsm_state,
           workflow_stage: stage,
@@ -512,8 +536,15 @@ export function PatientPortalPage({
         },
         collected_fields: s.collected_slots ?? {},
         missing_fields: [],
-        available_slots: prev?.available_slots ?? [],
-        pending_confirmation: prev?.pending_confirmation ?? null,
+        available_slots:
+          stage === "SLOT_SELECTION"
+            ? recoveredSlots.length > 0
+              ? recoveredSlots
+              : prev?.available_slots ?? []
+            : stage === "BOOKING_CONFIRMATION"
+            ? prev?.available_slots ?? []
+            : [],
+        pending_confirmation: hasBackendPendingConfirm ? prev?.pending_confirmation ?? null : null,
         permitted_next_action: locked ? "call_112_emergency_services" : "continue",
         safety_status: {
           classification: locked ? "possible_emergency" : "administrative_request",
@@ -534,6 +565,32 @@ export function PatientPortalPage({
     [],
   );
 
+  const invalidateExpiredSession = useCallback(
+    (bannerMsg: string) => {
+      sessionGenerationRef.current += 1;
+      setSmartConversationActive(false);
+      stopListening();
+      stopSpeaking();
+      setMachineState("STOPPED");
+      clearStoredSession();
+      setSessionId(null);
+      setSessionToken(null);
+      setExpiresAt(null);
+      setSessionStatus(null);
+      setRecoveryData(null);
+      setLastTurnResponse(null);
+      setPendingConfirmation(null);
+      setAvailableSlots([]);
+      setBookingResult(null);
+      setPendingRetry(null);
+      setOperationIdInput("");
+      confirmIdemKeysRef.current = {};
+      setErrorBanner(bannerMsg);
+      setStageError(bannerMsg);
+    },
+    [stopListening, stopSpeaking],
+  );
+
   // Recover active tab session automatically on page refresh (including clinical safety & operation reconciliation)
   useEffect(() => {
     const stored = loadStoredSession();
@@ -542,12 +599,13 @@ export function PatientPortalPage({
       setOperationIdInput(stored.lastOperationId);
     }
 
+    const genAtStart = sessionGenerationRef.current;
     let active = true;
     setBusy(true);
     careloopApi
       .recoverSession(stored.sessionId, stored.sessionToken)
       .then(async (rec) => {
-        if (!active) return;
+        if (!active || genAtStart !== sessionGenerationRef.current) return;
         const opId = applyRecoveredState(rec, stored.sessionToken, stored.lastOperationId);
         const recUi = getUiCopy(speechLocaleRef.current);
         const friendlyState =
@@ -566,7 +624,7 @@ export function PatientPortalPage({
               rec.session.session_id,
               stored.sessionToken,
             );
-            if (!active) return;
+            if (!active || genAtStart !== sessionGenerationRef.current) return;
             setBookingResult(op);
             appendMessage({
               role: "system",
@@ -578,23 +636,21 @@ export function PatientPortalPage({
         }
       })
       .catch((err: unknown) => {
-        if (!active) return;
+        if (!active || genAtStart !== sessionGenerationRef.current) return;
         if (err instanceof ApiClientError) {
           if (err.emergencyGuidance) {
             setEmergencyAlert(err.emergencyGuidance);
             setIsLockedClinical(true);
           }
+          const classified = classifyTurnFailure(err, null, speechLocaleRef.current);
           if (err.status === 401 || err.status === 404) {
-            clearStoredSession();
+            invalidateExpiredSession(classified.bannerMessage);
+          } else {
+            setErrorBanner(classified.bannerMessage);
           }
-          const expiredMsg =
-            err.status === 401
-              ? `Session expired or unauthorized (HTTP 401): ${err.message}`
-              : err.message;
-          setErrorBanner(expiredMsg);
           appendMessage({
             role: "system",
-            text: expiredMsg,
+            text: classified.transcriptMessage,
             httpStatus: err.status || undefined,
           });
         }
@@ -606,7 +662,7 @@ export function PatientPortalPage({
     return () => {
       active = false;
     };
-  }, [appendMessage, applyRecoveredState]);
+  }, [appendMessage, applyRecoveredState, invalidateExpiredSession]);
 
   const recoveryPollSeqRef = useRef(0);
 
@@ -786,8 +842,11 @@ export function PatientPortalPage({
       const resolvedOpId =
         options?.operationId ?? pendingConfirmationRef.current?.operation_id ?? null;
 
+      const genAtStart = sessionGenerationRef.current;
+
       try {
         const creds = await ensureSession();
+        if (genAtStart !== sessionGenerationRef.current) return;
         const idemKey = resolveScopedTurnIdempotencyKey({
           cache: confirmIdemKeysRef.current,
           sessionId: creds.id,
@@ -814,6 +873,7 @@ export function PatientPortalPage({
             creds.token,
             idemKey,
           );
+          if (genAtStart !== sessionGenerationRef.current) return;
           latencyTrackerRef.current.markBackendResponded();
           setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
 
@@ -884,7 +944,11 @@ export function PatientPortalPage({
           // Non-blocking status refresh avoids adding serial latency before TTS or mic resume.
           void careloopApi
             .getSessionStatus(creds.id, creds.token)
-            .then((updatedStatus) => setSessionStatus(updatedStatus))
+            .then((updatedStatus) => {
+              if (genAtStart === sessionGenerationRef.current) {
+                setSessionStatus(updatedStatus);
+              }
+            })
             .catch(() => {
               // Non-fatal if lightweight sync fails right after turn success.
             });
@@ -915,12 +979,12 @@ export function PatientPortalPage({
             },
           });
         } catch (err) {
-          if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
-            setSmartConversationActive(false);
-            stopListening();
-            setMachineState("STOPPED");
-          }
+          if (genAtStart !== sessionGenerationRef.current) return;
           const classified = handleError(err, resolvedOpId);
+          if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
+            invalidateExpiredSession(classified.bannerMessage);
+            return;
+          }
           if (classified.clearPendingConfirmation) {
             setPendingConfirmation(null);
           }
@@ -937,9 +1001,23 @@ export function PatientPortalPage({
           if (classified.shouldRecoverSession) {
             try {
               const rec = await careloopApi.recoverSession(creds.id, creds.token);
-              applyRecoveredState(rec, creds.token);
-            } catch {
-              // Recovery failure already surfaced if session expired.
+              if (genAtStart === sessionGenerationRef.current) {
+                applyRecoveredState(rec, creds.token);
+                // Keep helpful context banner if recovery cleared invalid controls
+                if (err instanceof ApiClientError && err.status === 403) {
+                  setErrorBanner(classified.bannerMessage);
+                  setStageError(classified.bannerMessage);
+                }
+              }
+            } catch (recErr) {
+              if (
+                recErr instanceof ApiClientError &&
+                (recErr.status === 401 || recErr.status === 404) &&
+                genAtStart === sessionGenerationRef.current
+              ) {
+                const recClassified = classifyTurnFailure(recErr, null, speechLocaleRef.current);
+                invalidateExpiredSession(recClassified.bannerMessage);
+              }
             }
           }
           if (classified.shouldReconcileOperation && resolvedOpId) {
@@ -949,7 +1027,9 @@ export function PatientPortalPage({
                 creds.id,
                 creds.token,
               );
-              setBookingResult(op);
+              if (genAtStart === sessionGenerationRef.current) {
+                setBookingResult(op);
+              }
             } catch {
               // Ignore reconciliation error when operation was registration or not yet persisted.
             }
@@ -977,8 +1057,8 @@ export function PatientPortalPage({
       ensureSession,
       expiresAt,
       handleError,
+      invalidateExpiredSession,
       speakAssistantReply,
-      stopListening,
     ],
   );
 
@@ -1443,10 +1523,12 @@ export function PatientPortalPage({
 
   const handleRefreshStatus = async () => {
     if (!sessionId || !sessionToken || busy) return;
+    const genAtStart = sessionGenerationRef.current;
     setBusy(true);
     setErrorBanner(null);
     try {
       const s = await careloopApi.getSessionStatus(sessionId, sessionToken);
+      if (genAtStart !== sessionGenerationRef.current) return;
       setSessionStatus(s);
       if (s.clinical_safety?.is_locked_clinical || s.clinical_safety?.emergency_guidance_code) {
         setEmergencyAlert({
@@ -1458,7 +1540,11 @@ export function PatientPortalPage({
         setIsLockedClinical(true);
       }
     } catch (err) {
-      handleError(err);
+      if (genAtStart !== sessionGenerationRef.current) return;
+      const classified = handleError(err);
+      if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
+        invalidateExpiredSession(classified.bannerMessage);
+      }
     } finally {
       setBusy(false);
     }
@@ -1466,23 +1552,31 @@ export function PatientPortalPage({
 
   const handleRecoverSession = async () => {
     if (!sessionId || !sessionToken || busy) return;
+    const genAtStart = sessionGenerationRef.current;
     setBusy(true);
     setErrorBanner(null);
     try {
       const rec = await careloopApi.recoverSession(sessionId, sessionToken);
+      if (genAtStart !== sessionGenerationRef.current) return;
       applyRecoveredState(rec, sessionToken);
     } catch (err) {
-      handleError(err);
+      if (genAtStart !== sessionGenerationRef.current) return;
+      const classified = handleError(err);
+      if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
+        invalidateExpiredSession(classified.bannerMessage);
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const handleResumeManual = async (manualSessionId: string, manualToken: string) => {
+    const genAtStart = sessionGenerationRef.current;
     setBusy(true);
     setErrorBanner(null);
     try {
       const rec = await careloopApi.recoverSession(manualSessionId, manualToken);
+      if (genAtStart !== sessionGenerationRef.current) return;
       applyRecoveredState(rec, manualToken);
       const curUi = getUiCopy(speechLocaleRef.current);
       const friendlyState =
@@ -1494,7 +1588,11 @@ export function PatientPortalPage({
         text: curUi.notices.manualRecovered(friendlyState),
       });
     } catch (err) {
-      handleError(err);
+      if (genAtStart !== sessionGenerationRef.current) return;
+      const classified = handleError(err);
+      if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
+        invalidateExpiredSession(classified.bannerMessage);
+      }
     } finally {
       setBusy(false);
     }
@@ -1502,10 +1600,12 @@ export function PatientPortalPage({
 
   const handleCheckOperation = async (operationId: string) => {
     if (!sessionId || !sessionToken || !operationId || busy) return;
+    const genAtStart = sessionGenerationRef.current;
     setBusy(true);
     setErrorBanner(null);
     try {
       const op = await careloopApi.getBookingOperationStatus(operationId, sessionId, sessionToken);
+      if (genAtStart !== sessionGenerationRef.current) return;
       setBookingResult(op);
       if (op.operation_id) {
         saveStoredSession({
@@ -1528,7 +1628,11 @@ export function PatientPortalPage({
         ),
       });
     } catch (err) {
-      handleError(err);
+      if (genAtStart !== sessionGenerationRef.current) return;
+      const classified = handleError(err);
+      if (err instanceof ApiClientError && (err.status === 401 || err.status === 404)) {
+        invalidateExpiredSession(classified.bannerMessage);
+      }
     } finally {
       setBusy(false);
     }
@@ -1539,6 +1643,7 @@ export function PatientPortalPage({
       setErrorBanner(getUiCopy(speechLocaleRef.current).notices.clearBlocked);
       return;
     }
+    sessionGenerationRef.current += 1;
     setSmartConversationActive(false);
     setVoiceMode("manual");
     stopListening();

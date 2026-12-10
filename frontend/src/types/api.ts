@@ -84,6 +84,7 @@ export interface LedgerEventSummary {
 export interface SessionRecoverResponse {
   session: SessionStatusResponse;
   recent_events: LedgerEventSummary[];
+  available_slots?: AvailableSlotItem[];
 }
 
 export interface AvailableSlotItem {
