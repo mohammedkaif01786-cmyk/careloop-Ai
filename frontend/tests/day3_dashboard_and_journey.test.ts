@@ -11,6 +11,7 @@ import {
 import type { StaffProfile } from "../src/types/staff.ts";
 import type { BookingOperationResponse, HandoffTicketResult } from "../src/types/api.ts";
 import { encodePcm16WavBytes, SmallestAudioTtsPlayer } from "../src/utils/voiceController.ts";
+import { getUiCopy } from "../src/utils/i18n.ts";
 
 test("RequestJourneyTimeline builds evidence-backed stages and keeps handoff resolution separate from booking verification", () => {
   const handoffResolved: HandoffTicketResult = {
@@ -162,4 +163,46 @@ test("encodePcm16WavBytes outputs valid RIFF WAVE header and 16-bit sample byte 
   assert.equal(wav.byteLength, 44 + 8);
   assert.equal(String.fromCharCode(wav[0], wav[1], wav[2], wav[3]), "RIFF");
   assert.equal(String.fromCharCode(wav[8], wav[9], wav[10], wav[11]), "WAVE");
+});
+
+test("Day 3.6 followups tab respects view_followups RBAC permission", () => {
+  const withoutFollowups: StaffProfile = {
+    user_id: "u-no-fu",
+    email: "limited@example.com",
+    full_name: "Limited",
+    role: "receptionist",
+    is_active: true,
+    clinic_id: "c1",
+    scope_mode: "single_clinic",
+    allowed_queues: null,
+    permissions: ["view_appointments", "view_handoffs"],
+  };
+  const withFollowups: StaffProfile = {
+    ...withoutFollowups,
+    user_id: "u-with-fu",
+    permissions: ["view_appointments", "view_followups", "manage_followups"],
+  };
+  assert.equal(
+    getVisibleStaffTabs(withoutFollowups).some((t) => t.id === "followups"),
+    false,
+  );
+  assert.equal(
+    getVisibleStaffTabs(withFollowups).some((t) => t.id === "followups"),
+    true,
+  );
+});
+
+test("Day 3.6 lifecycle UI copy covers EN/HI/KN completely without empty placeholders", () => {
+  for (const loc of ["en-IN", "hi-IN", "kn-IN"] as const) {
+    const ui = getUiCopy(loc);
+    assert.ok(ui.lifecycle.currentlyBookingFor.length > 0);
+    assert.ok(ui.lifecycle.switchPatientBtn.length > 0);
+    assert.ok(ui.lifecycle.bookAnotherSelfBtn.length > 0);
+    assert.ok(ui.lifecycle.familyMemberModeBtn.length > 0);
+    assert.ok(ui.lifecycle.returningPatientModeBtn.length > 0);
+    assert.ok(ui.lifecycle.bookFollowupBtn.length > 0);
+    assert.ok(ui.lifecycle.grantRemindersBtn.length > 0);
+    assert.ok(ui.lifecycle.relationships.mother.length > 0);
+    assert.ok(ui.lifecycle.authStatuses.authorized_representative.length > 0);
+  }
 });

@@ -8,11 +8,26 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query
 
+from app.core.database import get_db_connection
 from app.core.security import enforce_request_size_limit
 from app.core.staff_auth import (
     StaffPrincipal,
+    enforce_clinic_scope,
     require_staff_member,
     require_staff_permission,
+)
+from app.schemas.lifecycle import (
+    ConsultationCompleteRequest,
+    DemoReminderTriggerRequest,
+    FollowupAmendRequest,
+    FollowupAnalyticsSummary,
+    FollowupCreateRequest,
+    FollowupItem,
+    FollowupListResponse,
+    IssuePatientAccessCredentialRequest,
+    IssuePatientAccessCredentialResponse,
+    ReminderWorkerRunResponse,
+    RevokeCredentialRequest,
 )
 from app.schemas.staff import (
     HandoffClaimAckRequest,
@@ -39,6 +54,18 @@ from app.schemas.staff import (
     StaffStatusUpdateRequest,
     StaffWorkloadResponse,
 )
+from app.services.followup_service import (
+    amend_followup_instruction,
+    create_followup_instruction,
+    get_followup_analytics,
+    list_staff_followups,
+    mark_appointment_consultation_completed,
+)
+from app.services.patient_context_service import (
+    issue_patient_access_credential_in_tx,
+    revoke_patient_access_credential,
+)
+from app.services.reminder_worker import trigger_synthetic_due_reminder_demo
 from app.services.sla_service import get_sla_policy_snapshot, get_sla_summary_counts
 from app.services.staff_analytics_service import (
     get_staff_analytics,
@@ -398,4 +425,138 @@ def staff_audit_endpoint(
         action=action,
         limit=limit,
         offset=offset,
+    )
+
+
+# --- Patient Access Credentials & Follow-Up Command Centre (Day 3.6) ---
+
+
+@router.post(
+    "/patients/{patient_id}/access-credentials",
+    response_model=IssuePatientAccessCredentialResponse,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def issue_patient_credential_endpoint(
+    patient_id: UUID,
+    payload: IssuePatientAccessCredentialRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("issue_synthetic_access_code")),
+) -> IssuePatientAccessCredentialResponse:
+    """Issue a high-entropy revocable synthetic access credential for a patient."""
+    with get_db_connection() as conn:
+        if staff.clinic_id is not None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT clinic_id FROM appointments WHERE patient_id = %s LIMIT 1",
+                    (str(patient_id),),
+                )
+                row = cur.fetchone()
+                if row and row.get("clinic_id"):
+                    enforce_clinic_scope(staff, row["clinic_id"])
+        res = issue_patient_access_credential_in_tx(
+            conn,
+            patient_id=patient_id,
+            issued_by_staff_id=staff.user_id,
+            scope=payload.scope,
+            expires_days=payload.expires_days,
+        )
+        conn.commit()
+    return res
+
+
+@router.post(
+    "/access-credentials/{credential_id}/revoke",
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def revoke_patient_credential_endpoint(
+    credential_id: UUID,
+    payload: RevokeCredentialRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("revoke_access_credentials")),
+) -> Dict[str, object]:
+    """Revoke an active synthetic returning-patient access credential immediately."""
+    return revoke_patient_access_credential(
+        credential_id=credential_id,
+        staff_id=staff.user_id,
+        reason=payload.reason,
+    )
+
+
+@router.post(
+    "/appointments/{appointment_id}/complete-consultation",
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def complete_consultation_endpoint(
+    appointment_id: UUID,
+    payload: ConsultationCompleteRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("record_consultation_completion")),
+) -> Dict[str, object]:
+    """Record explicitly that a synthetic appointment consultation took place."""
+    return mark_appointment_consultation_completed(
+        appointment_id=appointment_id,
+        actor=staff,
+        note=payload.note,
+    )
+
+
+@router.get("/followups", response_model=FollowupListResponse)
+def list_followups_endpoint(
+    bucket: Optional[str] = Query(
+        default=None,
+        pattern="^(upcoming|due_today|overdue|awaiting_clarification|rebooked|completed|opted_out|intervention_needed)$",
+    ),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_followups")),
+) -> FollowupListResponse:
+    """List clinician-recommended follow-ups scoped to authorized clinic and lifecycle bucket."""
+    return list_staff_followups(actor=staff, bucket=bucket)
+
+
+@router.get("/followups/analytics", response_model=FollowupAnalyticsSummary)
+def followup_analytics_endpoint(
+    staff: StaffPrincipal = Depends(require_staff_permission("view_followups")),
+) -> FollowupAnalyticsSummary:
+    """Return strictly database-derived follow-up & reminder analytics with explicit denominators."""
+    return get_followup_analytics(actor=staff)
+
+
+@router.post(
+    "/followups",
+    response_model=FollowupItem,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def create_followup_endpoint(
+    payload: FollowupCreateRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("record_followup_provenance")),
+) -> FollowupItem:
+    """Record a clinician-recommended administrative follow-up for a completed synthetic consultation."""
+    return create_followup_instruction(req=payload, actor=staff)
+
+
+@router.patch(
+    "/followups/{followup_id}",
+    response_model=FollowupItem,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def amend_followup_endpoint(
+    followup_id: UUID,
+    payload: FollowupAmendRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("amend_followup")),
+) -> FollowupItem:
+    """Amend follow-up date/status with full audit trail and reschedule pending reminders."""
+    return amend_followup_instruction(followup_id=followup_id, req=payload, actor=staff)
+
+
+@router.post(
+    "/followups/demo-trigger-reminders",
+    response_model=ReminderWorkerRunResponse,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def trigger_demo_reminders_endpoint(
+    payload: DemoReminderTriggerRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("trigger_demo_reminders")),
+) -> ReminderWorkerRunResponse:
+    """Staff/dev-only controlled trigger for demonstrating synthetic due-reminder worker execution."""
+    return trigger_synthetic_due_reminder_demo(
+        followup_id=payload.followup_id,
+        reminder_type=payload.reminder_type,
+        staff_id=staff.user_id,
+        run_worker_now=payload.run_worker_now,
     )

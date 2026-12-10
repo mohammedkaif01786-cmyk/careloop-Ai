@@ -98,12 +98,14 @@ cd C:\Users\moham\CareLoop-AI\backend
 .\.venv\Scripts\python.exe scripts\run_recovery_worker.py
 ```
 
-### 2b. Apply Day 3 Migrations (Idempotent)
+### 2b. Apply Day 3 & Day 3.6 Migrations (Idempotent)
 ```powershell
 cd C:\Users\moham\CareLoop-AI\backend
 .\.venv\Scripts\python.exe scripts\apply_migration.py ..\supabase\migrations\004_autonomous_recovery_worker.sql
 .\.venv\Scripts\python.exe scripts\apply_migration.py ..\supabase\migrations\005_staff_operations_and_sla.sql
 .\.venv\Scripts\python.exe scripts\apply_migration.py ..\supabase\migrations\006_harden_data_api_grants.sql
+.\.venv\Scripts\python.exe scripts\apply_migration.py ..\supabase\migrations\007_patient_lifecycle_and_context.sql
+.\.venv\Scripts\python.exe scripts\apply_migration.py ..\supabase\migrations\008_followup_management_and_notifications.sql
 ```
 
 ### 2c. Start React Frontend

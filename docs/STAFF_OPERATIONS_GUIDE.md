@@ -66,3 +66,11 @@ cd C:\Users\moham\CareLoop-AI\backend
 - **Automatic Overdue Sweep (`sla_service.evaluate_sla_overdue_sweep`)**: Triggered on recovery worker sweeps (`sla_sweep_enabled=true`), flags `ack_overdue` (`level 0 -> 1`) and `resolution_overdue` (`level < 2`) idempotently via `FOR UPDATE SKIP LOCKED`, upgrades `normal -> urgent`, and logs audit events without browser activity or duplicate alerts. *(Demonstration policies only; emergency `112` guidance remains immediate and independent.)*
 - **Deterministic Operational Prioritization**: Transparent additive score (`Clinical lock +200`, `Priority +10..100`, `Ack overdue +80`, `Resolution overdue +60`, `Recovery unresolved +25`, `Unclaimed +15`, `Age`) returning `highlight_reasons`. Never performs AI triage/diagnosis.
 - **Null-Safe Metrics**: `recovery_success_rate` (`recovered / (recovered + escalated + terminal_failed)`) and duration averages return `null` when denominators equal `0`.
+
+---
+
+## 6. Day 3.6 Follow-Up Command Centre & Synthetic Access Passes
+
+- **Follow-Ups & Reminders Tab (`GET /staff/followups`, `/staff/followups/analytics`)**:
+  - **Receptionist**: Allowed to record consultation completion (`record_consultation_completion`), issue synthetic returning passes (`issue_synthetic_access_code`), record clinician-provenance follow-ups (`record_followup_provenance`), and assist rebooking (`assist_followup_rebooking`).
+  - **Supervisor-Only (`403` for Receptionist)**: Amend follow-up dates/statuses (`amend_followup`), revoke access passes (`revoke_access_credentials`), manage interventions (`manage_followup_intervention`), and trigger synthetic demo reminders (`trigger_demo_reminders`).

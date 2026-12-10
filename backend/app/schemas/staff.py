@@ -51,6 +51,7 @@ class StaffStatusUpdateRequest(BaseModel):
 class StaffAppointmentItem(BaseModel):
     appointment_id: UUID
     operation_id: UUID
+    patient_id: Optional[UUID] = None
     patient_mrn: str
     patient_name: str
     specialty: str
@@ -63,6 +64,9 @@ class StaffAppointmentItem(BaseModel):
     slot_end_utc: datetime
     slot_start_ist: str
     status: str
+    attendance_status: str = "scheduled"
+    consultation_completed_at: Optional[datetime] = None
+    followup_id: Optional[UUID] = None
     reason: str
     recovered_by_worker: bool = False
     created_at: datetime

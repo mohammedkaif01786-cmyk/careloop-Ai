@@ -47,3 +47,8 @@ Use **Google Chrome** or **Microsoft Edge** on Windows with an active microphone
 ## 5. Staff Portal Live Sign-In Acceptance (`VERIFIED` in Headless Chrome; Hardware Pending)
 
 - Genuine Supabase GoTrue Sign-In, Refresh, All 8 Tabs, Responsive Viewports (`360px`/`768px`/`1280px`/`1440px`), and Sign Out cleanup verified in headless Chrome Playwright QA. Interactive human exploratory walkthrough with physical mic/audio remains **`PENDING`**.
+
+## 6. Day 3.6 Continuous Lifecycle & Family Voice Prompts (`PENDING` Physical Hardware)
+
+- Voice-assisted **"Book another appointment for myself"**, **"Book for my mother"** (`hi-IN` / `kn-IN`), returning-patient verification prompts, and spoken follow-up readiness updates must be tested on physical laptop microphone/speakers alongside clicking protected buttons (explicit confirmation always remains click-gated).
+- Status: **`PENDING`** physical audio hardware acceptance.

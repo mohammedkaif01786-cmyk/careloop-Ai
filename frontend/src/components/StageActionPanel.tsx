@@ -33,6 +33,8 @@ interface StageActionPanelProps {
   availableSlots: AvailableSlotItem[];
   handoffResult: HandoffTicketResult | null;
   locale?: SpeechLocale;
+  activeFollowupId?: string | null;
+  activeContextId?: string | null;
   stageError?: string | null;
   isLockedClinical?: boolean;
   hasUnresolvedOperation?: boolean;
@@ -68,6 +70,8 @@ export function StageActionPanel({
   availableSlots,
   handoffResult,
   locale = "en-IN",
+  activeFollowupId = null,
+  activeContextId = null,
   stageError,
   isLockedClinical = false,
   hasUnresolvedOperation = false,
@@ -98,7 +102,7 @@ export function StageActionPanel({
     setDob("");
     setPhone("");
     setEmail("");
-  }, [sessionId]);
+  }, [sessionId, activeContextId]);
 
   const formatFriendlyField = (key: string): string =>
     ui.actions.fieldLabels[key] ?? formatSummaryLabel(key);
@@ -199,7 +203,12 @@ export function StageActionPanel({
           {Object.keys(collected).length > 0 && (
             <div className="collected-box">
               {Object.entries(collected)
-                .filter(([k]) => k !== "consent_version")
+                .filter(
+                  ([k]) =>
+                    k !== "consent_version" &&
+                    k !== "dob_format_established" &&
+                    k !== "unclear_clarification_count",
+                )
                 .map(([k, v]) => (
                   <span key={k} className="kv-chip">
                     {formatFriendlyField(k)}:{" "}
@@ -569,6 +578,7 @@ export function StageActionPanel({
                             message: ui.actions.selectSlotTurnMessage(displayIst),
                             input_channel: "text",
                             selected_schedule_slot_id: slot.schedule_slot_id,
+                            followup_id: activeFollowupId ?? undefined,
                           })
                         }
                       >

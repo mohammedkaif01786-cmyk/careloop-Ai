@@ -1,13 +1,23 @@
 import type {
+  ActivePatientContextSummary,
   BookingOperationResponse,
+  ConversationAppointmentSummaryResponse,
   ConversationTurnRequest,
   ConversationTurnResponse,
   EmergencyGuidanceAlert,
+  FollowupItem,
+  FollowupRebookStartResponse,
   HealthStatus,
+  NotificationInboxResponse,
+  NotificationPreferenceResponse,
+  PatientNotificationItem,
   SessionCreateRequest,
   SessionCreateResponse,
   SessionRecoverResponse,
   SessionStatusResponse,
+  SwitchPatientContextRequest,
+  SwitchPatientContextResponse,
+  VerifyReturningPatientResponse,
   VoiceCapabilitiesResponse,
   VoiceSttResponse,
 } from "../types/api";
@@ -287,5 +297,167 @@ export const careloopApi = {
       throw new ApiClientError(parsed.message, res.status, parsed.code, undefined, detail);
     }
     return body as VoiceSttResponse;
+  },
+
+  async getActiveContext(
+    sessionId: string,
+    sessionToken: string,
+  ): Promise<ActivePatientContextSummary> {
+    const { data } = await requestJson<ActivePatientContextSummary>(
+      `/sessions/${sessionId}/contexts/active`,
+      { method: "GET", headers: { "X-Session-Token": sessionToken } },
+    );
+    return data;
+  },
+
+  async switchPatientContext(
+    sessionId: string,
+    payload: SwitchPatientContextRequest,
+    sessionToken: string,
+  ): Promise<SwitchPatientContextResponse> {
+    const { data } = await requestJson<SwitchPatientContextResponse>(
+      `/sessions/${sessionId}/contexts/switch`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": sessionToken,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async verifyReturningPatient(
+    sessionId: string,
+    payload: {
+      access_code: string;
+      relationship?: string;
+      representative_consent_given?: boolean;
+      minor_guardian_confirmed?: boolean;
+    },
+    sessionToken: string,
+  ): Promise<VerifyReturningPatientResponse> {
+    const { data } = await requestJson<VerifyReturningPatientResponse>(
+      `/sessions/${sessionId}/returning/verify`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": sessionToken,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async getSessionAppointments(
+    sessionId: string,
+    sessionToken: string,
+  ): Promise<ConversationAppointmentSummaryResponse> {
+    const { data } = await requestJson<ConversationAppointmentSummaryResponse>(
+      `/sessions/${sessionId}/appointments`,
+      { method: "GET", headers: { "X-Session-Token": sessionToken } },
+    );
+    return data;
+  },
+
+  async endConversation(sessionId: string, sessionToken: string): Promise<{ closed: boolean }> {
+    const { data } = await requestJson<{ closed: boolean }>(`/sessions/${sessionId}/end`, {
+      method: "POST",
+      headers: { "X-Session-Token": sessionToken },
+    });
+    return data;
+  },
+
+  async getNotificationInbox(
+    sessionId: string,
+    sessionToken: string,
+  ): Promise<NotificationInboxResponse> {
+    const { data } = await requestJson<NotificationInboxResponse>(
+      `/sessions/${sessionId}/notifications`,
+      { method: "GET", headers: { "X-Session-Token": sessionToken } },
+    );
+    return data;
+  },
+
+  async markNotificationRead(
+    sessionId: string,
+    notificationId: string,
+    sessionToken: string,
+  ): Promise<PatientNotificationItem> {
+    const { data } = await requestJson<PatientNotificationItem>(
+      `/sessions/${sessionId}/notifications/${notificationId}/read`,
+      { method: "POST", headers: { "X-Session-Token": sessionToken } },
+    );
+    return data;
+  },
+
+  async updateNotificationPreferences(
+    sessionId: string,
+    payload: {
+      consent_action: "grant" | "decline" | "revoke";
+      preferred_channel?: string;
+      browser_push_opt_in?: boolean;
+    },
+    sessionToken: string,
+  ): Promise<NotificationPreferenceResponse> {
+    const { data } = await requestJson<NotificationPreferenceResponse>(
+      `/sessions/${sessionId}/notifications/preferences`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": sessionToken,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async snoozeReminders(
+    sessionId: string,
+    snoozeHours: number,
+    sessionToken: string,
+  ): Promise<NotificationPreferenceResponse> {
+    const { data } = await requestJson<NotificationPreferenceResponse>(
+      `/sessions/${sessionId}/notifications/snooze`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Session-Token": sessionToken,
+        },
+        body: JSON.stringify({ snooze_hours: snoozeHours }),
+      },
+    );
+    return data;
+  },
+
+  async startFollowupRebooking(
+    sessionId: string,
+    followupId: string,
+    sessionToken: string,
+  ): Promise<FollowupRebookStartResponse> {
+    const { data } = await requestJson<FollowupRebookStartResponse>(
+      `/sessions/${sessionId}/followups/${followupId}/rebook`,
+      { method: "POST", headers: { "X-Session-Token": sessionToken } },
+    );
+    return data;
+  },
+
+  async reportConditionalFollowupReady(
+    sessionId: string,
+    followupId: string,
+    sessionToken: string,
+  ): Promise<FollowupItem> {
+    const { data } = await requestJson<FollowupItem>(
+      `/sessions/${sessionId}/followups/${followupId}/ready`,
+      { method: "POST", headers: { "X-Session-Token": sessionToken } },
+    );
+    return data;
   },
 };

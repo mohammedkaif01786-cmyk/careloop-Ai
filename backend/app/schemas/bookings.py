@@ -38,6 +38,7 @@ class BookingProposeRequest(BaseModel):
     session_id: UUID
     schedule_slot_id: UUID
     reason: str = Field(..., min_length=3, max_length=300)
+    followup_id: Optional[UUID] = None
 
 
 class BookingSummary(BaseModel):
@@ -93,6 +94,8 @@ class BookingOperationResponse(BaseModel):
     ]
     verified_post_commit: bool = False
     appointment_id: Optional[UUID] = None
+    patient_id: Optional[UUID] = None
+    followup_id: Optional[UUID] = None
     schedule_slot_id: Optional[UUID] = None
     slot_start_utc: Optional[datetime] = None
     slot_start_ist: Optional[str] = None

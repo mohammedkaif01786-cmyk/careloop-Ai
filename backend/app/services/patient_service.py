@@ -275,6 +275,26 @@ def propose_patient_registration(
 
     with get_db_connection() as conn:
         with conn.cursor() as cur:
+            cur.execute(
+                "SELECT active_context_id FROM conversation_sessions WHERE id = %s",
+                (str(session["id"]),),
+            )
+            ctx_lookup = cur.fetchone()
+            active_ctx_id = ctx_lookup["active_context_id"] if ctx_lookup else session.get("active_context_id")
+            if active_ctx_id:
+                cur.execute(
+                    "SELECT authorization_status FROM session_patient_contexts WHERE id = %s",
+                    (str(active_ctx_id),),
+                )
+                ctx_state = cur.fetchone()
+                if ctx_state and ctx_state["authorization_status"] in {"declined", "revoked"}:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={
+                            "error": "representative_consent_required",
+                            "message": "Family representative consent is required before registering on their behalf.",
+                        },
+                    )
             # Supersede any prior unconfirmed registration proposals for this session
             cur.execute(
                 """
@@ -290,9 +310,9 @@ def propose_patient_registration(
                 """
                 INSERT INTO verified_actions (
                     operation_id, session_id, action_type, proposed_payload,
-                    normalized_payload, status, confirmation_token_hash
+                    normalized_payload, status, confirmation_token_hash, patient_context_id
                 )
-                VALUES (%s, %s, 'register_patient', %s::jsonb, %s::jsonb, 'awaiting_confirmation', %s)
+                VALUES (%s, %s, 'register_patient', %s::jsonb, %s::jsonb, 'awaiting_confirmation', %s, %s)
                 """,
                 (
                     str(operation_id),
@@ -300,6 +320,7 @@ def propose_patient_registration(
                     json.dumps(req.model_dump(mode="json")),
                     json.dumps(normalized_payload),
                     conf_hash,
+                    str(active_ctx_id) if active_ctx_id else None,
                 ),
             )
             pending_summary = {
@@ -396,7 +417,8 @@ def confirm_patient_registration(
             # 2. Re-verify session consent & clinical lock inside transaction
             cur.execute(
                 """
-                SELECT id, patient_id, consent_status, consent_granted_at, is_locked_clinical, fsm_state
+                SELECT id, patient_id, caller_patient_id, active_context_id, consent_status,
+                       consent_granted_at, is_locked_clinical, fsm_state
                 FROM conversation_sessions
                 WHERE id = %s
                 FOR UPDATE
@@ -415,11 +437,11 @@ def confirm_patient_registration(
                     detail={"error": "consent_required", "message": "Active patient consent is required."},
                 )
 
-            # 3. Validate confirmation token for this session
+            # 3. Validate confirmation token for this session & patient context
             conf_hash = hash_token(req.confirmation_token)
             cur.execute(
                 """
-                SELECT id, operation_id, normalized_payload, status, confirmation_token_hash
+                SELECT id, operation_id, normalized_payload, status, confirmation_token_hash, patient_context_id
                 FROM verified_actions
                 WHERE session_id = %s
                   AND action_type = 'register_patient'
@@ -433,6 +455,18 @@ def confirm_patient_registration(
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail={"error": "invalid_confirmation_token", "message": "Invalid registration confirmation token."},
+                )
+            if (
+                action.get("patient_context_id")
+                and fresh_sess.get("active_context_id")
+                and str(action["patient_context_id"]) != str(fresh_sess["active_context_id"])
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "error": "stale_patient_context_token",
+                        "message": "This confirmation belongs to a different patient context. Please confirm for the active patient.",
+                    },
                 )
 
             if action["status"] != "awaiting_confirmation":
@@ -612,23 +646,66 @@ def confirm_patient_registration(
                 """
                 UPDATE conversation_sessions
                 SET patient_id = %s,
+                    caller_patient_id = coalesce(caller_patient_id, %s),
                     fsm_state = 'SLOT_SELECTION',
                     pending_action = NULL,
                     updated_at = now()
                 WHERE id = %s
                 """,
-                (str(patient_id), str(session["id"])),
+                (str(patient_id), str(patient_id), str(session["id"])),
             )
+            active_ctx_id = fresh_sess.get("active_context_id")
+            if active_ctx_id:
+                cur.execute(
+                    """
+                    UPDATE session_patient_contexts
+                    SET patient_id = %s,
+                        authorization_status = CASE
+                            WHEN relationship = 'self' THEN 'authorized_self'
+                            WHEN authorization_status = 'pending' THEN 'authorized_representative'
+                            ELSE authorization_status
+                        END,
+                        updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (str(patient_id), str(active_ctx_id)),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO session_patient_contexts (
+                        session_id, patient_id, relationship, patient_mode, authorization_status, is_active
+                    )
+                    VALUES (%s, %s, 'self', 'new', 'authorized_self', true)
+                    RETURNING id
+                    """,
+                    (str(session["id"]), str(patient_id)),
+                )
+                created_ctx_id = cur.fetchone()["id"]
+                cur.execute(
+                    "UPDATE conversation_sessions SET active_context_id = %s WHERE id = %s",
+                    (str(created_ctx_id), str(session["id"])),
+                )
+
             cur.execute(
                 """
                 UPDATE verified_actions
                 SET status = 'verified',
+                    target_patient_id = %s,
                     idempotency_key = %s,
                     executed_at = now(),
                     post_commit_verified_at = now()
                 WHERE id = %s
                 """,
-                (scoped_idem_key, str(action["id"])),
+                (str(patient_id), scoped_idem_key, str(action["id"])),
+            )
+
+            from app.services.patient_context_service import issue_patient_access_credential_in_tx
+
+            issued_cred = issue_patient_access_credential_in_tx(
+                conn,
+                patient_id=patient_id,
+                scope="returning_and_representative",
             )
 
             resp_obj = PatientRegisterConfirmResponse(
@@ -638,6 +715,7 @@ def confirm_patient_registration(
                 mrn=mrn,
                 consent_given=True,
                 is_synthetic=True,
+                synthetic_access_code=issued_cred.access_code,
                 message=f"Synthetic patient profile verified and registered (MRN {mrn}).",
             )
             cur.execute(

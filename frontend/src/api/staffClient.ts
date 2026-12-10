@@ -1,5 +1,10 @@
 import { API_BASE_URL, ApiClientError } from "./client";
+import type { FollowupItem } from "../types/api";
 import type {
+  FollowupAnalyticsSummary,
+  FollowupListResponse,
+  IssuePatientAccessCredentialResponse,
+  ReminderWorkerRunResponse,
   StaffAnalyticsResponse,
   StaffAppointmentItem,
   StaffAppointmentListResponse,
@@ -294,5 +299,98 @@ export const staffApi = {
       `/staff/audit${buildQuery(params)}`,
       { method: "GET", token },
     );
+  },
+
+  completeConsultation(
+    token: string,
+    appointmentId: string,
+    note?: string,
+  ): Promise<Record<string, unknown>> {
+    return staffRequest<Record<string, unknown>>(
+      `/staff/appointments/${appointmentId}/complete-consultation`,
+      {
+        method: "POST",
+        token,
+        body: JSON.stringify({ attendance_status: "consultation_completed", note }),
+      },
+    );
+  },
+
+  issuePatientAccessCredential(
+    token: string,
+    patientId: string,
+    payload: { scope?: "self_only" | "returning_and_representative" | "guardian"; expires_days?: number } = {},
+  ): Promise<IssuePatientAccessCredentialResponse> {
+    return staffRequest<IssuePatientAccessCredentialResponse>(
+      `/staff/patients/${patientId}/access-credentials`,
+      {
+        method: "POST",
+        token,
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  listFollowups(token: string, bucket?: string): Promise<FollowupListResponse> {
+    return staffRequest<FollowupListResponse>(
+      `/staff/followups${buildQuery({ bucket })}`,
+      { method: "GET", token },
+    );
+  },
+
+  getFollowupAnalytics(token: string): Promise<FollowupAnalyticsSummary> {
+    return staffRequest<FollowupAnalyticsSummary>("/staff/followups/analytics", {
+      method: "GET",
+      token,
+    });
+  },
+
+  createFollowup(
+    token: string,
+    payload: {
+      source_appointment_id: string;
+      clinician_instruction_provenance: string;
+      instruction_type: "specific_date" | "after_days" | "after_weeks" | "after_months" | "conditional";
+      specific_date_ist?: string;
+      interval_value?: number;
+      condition_code?: string;
+      condition_label?: string;
+      enable_reminders?: boolean;
+      allow_alternative_provider?: boolean;
+    },
+  ): Promise<FollowupItem> {
+    return staffRequest<FollowupItem>("/staff/followups", {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  amendFollowup(
+    token: string,
+    followupId: string,
+    payload: {
+      recommended_date_ist?: string;
+      status?: string;
+      allow_alternative_provider?: boolean;
+      amendment_reason: string;
+    },
+  ): Promise<FollowupItem> {
+    return staffRequest<FollowupItem>(`/staff/followups/${followupId}`, {
+      method: "PATCH",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  triggerDemoReminders(
+    token: string,
+    payload: { followup_id: string; reminder_type?: "3_days_before" | "1_day_before" | "due_date"; run_worker_now?: boolean },
+  ): Promise<ReminderWorkerRunResponse> {
+    return staffRequest<ReminderWorkerRunResponse>("/staff/followups/demo-trigger-reminders", {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    });
   },
 };

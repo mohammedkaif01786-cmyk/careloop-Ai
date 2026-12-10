@@ -205,7 +205,8 @@ def claim_eligible_operations(config: RecoveryWorkerConfig) -> List[Dict[str, An
                 SELECT id, operation_id, session_id, action_type, normalized_payload,
                        status, confirmation_token_hash, idempotency_key, resulting_appointment_id,
                        intent_persisted_at, recovery_attempts, next_recovery_at, locked_by_worker,
-                       locked_until, recovery_eligible, recovery_status, lease_epoch, created_at
+                       locked_until, recovery_eligible, recovery_status, lease_epoch, created_at,
+                       patient_context_id, target_patient_id, followup_id
                 FROM verified_actions
                 WHERE action_type = 'book_appointment'
                   AND (
@@ -343,13 +344,25 @@ def mark_operation_verified_fenced(
                 UPDATE conversation_sessions
                 SET fsm_state = CASE
                         WHEN is_locked_clinical OR fsm_state = 'ESCALATED' THEN 'ESCALATED'
-                        ELSE 'BOOKED'
+                        WHEN patient_id IS NOT DISTINCT FROM %s THEN 'BOOKED'
+                        ELSE fsm_state
                     END,
-                    pending_action = NULL,
+                    pending_action = CASE
+                        WHEN patient_id IS NOT DISTINCT FROM %s THEN NULL
+                        ELSE pending_action
+                    END,
                     updated_at = now()
                 WHERE id = %s
                 """,
-                (str(session_id),),
+                (str(appt_row["patient_id"]), str(appt_row["patient_id"]), str(session_id)),
+            )
+            from app.services.booking_service import _finalize_followup_link_and_suppress_reminders_in_tx
+
+            _finalize_followup_link_and_suppress_reminders_in_tx(
+                cur,
+                followup_id=action_row.get("followup_id") or np.get("followup_id"),
+                appointment_id=appt_row["id"],
+                operation_id=operation_id,
             )
             if action_row.get("idempotency_key"):
                 cur.execute(
@@ -545,7 +558,13 @@ def _escalate_operation_fenced(
                 ),
             )
 
-            if not is_session_clinically_locked(sess) and sess["fsm_state"] not in {"ESCALATED", "BOOKED"}:
+            np = action_row.get("normalized_payload") or {}
+            target_pid = action_row.get("target_patient_id") or np.get("patient_id")
+            if (
+                not is_session_clinically_locked(sess)
+                and sess["fsm_state"] not in {"ESCALATED", "BOOKED"}
+                and (not target_pid or str(sess.get("patient_id")) == str(target_pid))
+            ):
                 cur.execute(
                     """
                     UPDATE conversation_sessions
@@ -699,7 +718,43 @@ def _execute_case_b_atomic_booking(
                         target_action_status=ActionStatus.FAILED.value,
                         hooks=hooks,
                     )
-                if sess_row["consent_status"] != "granted" or str(sess_row.get("patient_id")) != str(np["patient_id"]):
+                if sess_row["consent_status"] != "granted":
+                    tx_conn.rollback()
+                    return _escalate_operation_fenced(
+                        action_row=action_row,
+                        worker_id=config.worker_id,
+                        escalation_reason="consent_or_patient_mismatch",
+                        failure_code="consent_or_patient_mismatch",
+                        target_action_status=ActionStatus.FAILED.value,
+                        hooks=hooks,
+                    )
+                patient_authorized = str(sess_row.get("patient_id")) == str(np["patient_id"])
+                if not patient_authorized:
+                    # Allow authorized multi-patient context inside same session ONLY if not revoked/declined
+                    cur.execute(
+                        """
+                        SELECT authorization_status
+                        FROM session_patient_contexts
+                        WHERE session_id = %s AND patient_id = %s
+                          AND authorization_status IN (
+                              'authorized_self', 'authorized_representative',
+                              'authorized_guardian', 'authorized_returning'
+                          )
+                        ORDER BY updated_at DESC
+                        LIMIT 1
+                        """,
+                        (str(session_id), str(np["patient_id"])),
+                    )
+                    patient_authorized = cur.fetchone() is not None
+                if action_row.get("patient_context_id"):
+                    cur.execute(
+                        "SELECT authorization_status FROM session_patient_contexts WHERE id = %s",
+                        (str(action_row["patient_context_id"]),),
+                    )
+                    op_ctx = cur.fetchone()
+                    if op_ctx and op_ctx["authorization_status"] in {"revoked", "declined"}:
+                        patient_authorized = False
+                if not patient_authorized:
                     tx_conn.rollback()
                     return _escalate_operation_fenced(
                         action_row=action_row,
@@ -802,9 +857,9 @@ def _execute_case_b_atomic_booking(
                     INSERT INTO appointments (
                         operation_id, patient_id, provider_id, clinic_id,
                         schedule_slot_id, specialty, slot_start, slot_end,
-                        reason, status, source_session_id
+                        reason, status, source_session_id, source_context_id, followup_id
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'confirmed', %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'confirmed', %s, %s, %s)
                     RETURNING id
                     """,
                     (
@@ -818,6 +873,8 @@ def _execute_case_b_atomic_booking(
                         np["slot_end_utc"],
                         np["reason"],
                         str(session_id),
+                        np.get("patient_context_id") or (str(action_row["patient_context_id"]) if action_row.get("patient_context_id") else None),
+                        np.get("followup_id") or (str(action_row["followup_id"]) if action_row.get("followup_id") else None),
                     ),
                 )
                 appt_id = cur.fetchone()["id"]

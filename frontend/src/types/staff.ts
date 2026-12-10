@@ -1,3 +1,5 @@
+import type { FollowupItem } from "./api";
+
 export type StaffRole = "receptionist" | "supervisor" | "nurse" | "clinician" | "admin";
 
 export interface StaffProfile {
@@ -24,6 +26,7 @@ export interface StaffAuthSession {
 export interface StaffAppointmentItem {
   appointment_id: string;
   operation_id: string;
+  patient_id?: string | null;
   patient_mrn: string;
   patient_name: string;
   specialty: string;
@@ -36,9 +39,54 @@ export interface StaffAppointmentItem {
   slot_end_utc: string;
   slot_start_ist: string;
   status: string;
+  attendance_status?: string;
+  consultation_completed_at?: string | null;
+  followup_id?: string | null;
   reason: string;
   recovered_by_worker: boolean;
   created_at: string;
+}
+
+export interface FollowupListResponse {
+  items: FollowupItem[];
+  total: number;
+}
+
+export interface FollowupAnalyticsSummary {
+  followups_recommended: number;
+  followups_eligible_for_reminders: number;
+  due_today_count: number;
+  overdue_count: number;
+  awaiting_clarification_count: number;
+  notifications_created_in_app: number;
+  notifications_delivered_by_channel: Record<string, number>;
+  followups_rebooked_verified: number;
+  followup_consultations_completed: number;
+  administrative_intervention_required: number;
+  reminder_opt_out_count: number;
+  failed_reminder_jobs: number;
+  rebooking_rate_denominator: number;
+  rebooking_completion_ratio?: number | null;
+}
+
+export interface IssuePatientAccessCredentialResponse {
+  credential_id: string;
+  patient_id: string;
+  code_prefix: string;
+  access_code: string;
+  scope: string;
+  expires_at: string;
+  prototype_notice: string;
+}
+
+export interface ReminderWorkerRunResponse {
+  claimed: number;
+  sent_in_app: number;
+  suppressed: number;
+  retried: number;
+  escalated: number;
+  errors: number;
+  duration_ms: number;
 }
 
 export interface StaffAppointmentListResponse {

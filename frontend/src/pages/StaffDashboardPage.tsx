@@ -9,6 +9,8 @@ import {
 import { StaffAnalyticsPanel } from "../components/staff/StaffAnalyticsPanel";
 import { StaffHandoffWorkspace } from "../components/staff/StaffHandoffWorkspace";
 import type {
+  FollowupAnalyticsSummary,
+  IssuePatientAccessCredentialResponse,
   StaffAnalyticsResponse,
   StaffAppointmentItem,
   StaffAuditListResponse,
@@ -21,6 +23,7 @@ import type {
   StaffSlaSummaryResponse,
   StaffWorkloadResponse,
 } from "../types/staff";
+import type { FollowupItem } from "../types/api";
 import { formatIstTimestamp } from "../utils/requestJourneyModel.ts";
 import {
   formatSlaDeadlineCountdown,
@@ -77,6 +80,28 @@ export function StaffDashboardPage() {
   const [analyticsTo, setAnalyticsTo] = useState("");
   const [analyticsIncludeTest, setAnalyticsIncludeTest] = useState(false);
   const [auditList, setAuditList] = useState<StaffAuditListResponse | null>(null);
+
+  const [followupList, setFollowupList] = useState<FollowupItem[]>([]);
+  const [followupAnalytics, setFollowupAnalytics] = useState<FollowupAnalyticsSummary | null>(null);
+  const [followupBucket, setFollowupBucket] = useState("");
+  const [issuedCredential, setIssuedCredential] =
+    useState<IssuePatientAccessCredentialResponse | null>(null);
+  const [completeNote, setCompleteNote] = useState("");
+  const [followupProvenance, setFollowupProvenance] = useState("");
+  const [followupType, setFollowupType] = useState<
+    "specific_date" | "after_days" | "after_weeks" | "after_months" | "conditional"
+  >("after_days");
+  const [followupInterval, setFollowupInterval] = useState("7");
+  const [followupSpecificDate, setFollowupSpecificDate] = useState("");
+  const [followupConditionLabel, setFollowupConditionLabel] = useState("");
+  const [followupEnableReminders, setFollowupEnableReminders] = useState(true);
+  const [followupAllowAltProvider, setFollowupAllowAltProvider] = useState(false);
+
+  const [amendFollowupTarget, setAmendFollowupTarget] = useState<FollowupItem | null>(null);
+  const [amendDateIst, setAmendDateIst] = useState("");
+  const [amendStatus, setAmendStatus] = useState("");
+  const [amendAllowAlt, setAmendAllowAlt] = useState(false);
+  const [amendReason, setAmendReason] = useState("");
 
   const loadSeqRef = useRef(0);
   const staff = authSession?.staff ?? null;
@@ -175,6 +200,14 @@ export function StaffDashboardPage() {
         const res = await staffApi.getAudit(token, { limit: 60 });
         if (reqId !== loadSeqRef.current) return;
         setAuditList(res);
+      } else if (activeTab === "followups" && hasStaffPermission(freshMe, "view_followups")) {
+        const [fRes, fAnalytics] = await Promise.all([
+          staffApi.listFollowups(token, followupBucket || undefined),
+          staffApi.getFollowupAnalytics(token),
+        ]);
+        if (reqId !== loadSeqRef.current) return;
+        setFollowupList(fRes.items);
+        setFollowupAnalytics(fAnalytics);
       }
       setLastRefreshedAt(new Date().toISOString());
     } catch (err) {
@@ -194,6 +227,7 @@ export function StaffDashboardPage() {
     analyticsTo,
     apptSearch,
     apptSpecialty,
+    followupBucket,
     handleAuthFailure,
     handoffFilters,
     recoveryStatusFilter,
@@ -539,16 +573,487 @@ export function StaffDashboardPage() {
                   <button
                     type="button"
                     className="btn-link"
-                    onClick={() => setSelectedAppt(null)}
+                    onClick={() => {
+                      setSelectedAppt(null);
+                      setIssuedCredential(null);
+                    }}
                   >
                     Close
                   </button>
                 </div>
                 <p className="muted-caption">
                   Clinic: {selectedAppt.clinic_name} · Operation: <code>{selectedAppt.operation_id}</code> ·
-                  Time: {formatIstTimestamp(selectedAppt.slot_start_ist)} · Reason: {selectedAppt.reason}
+                  Time: {formatIstTimestamp(selectedAppt.slot_start_ist)} · Attendance:{" "}
+                  <strong>{selectedAppt.attendance_status ?? selectedAppt.status}</strong> · Reason:{" "}
+                  {selectedAppt.reason}
                 </p>
+
+                <div className="lifecycle-action-row" style={{ marginTop: "0.75rem" }}>
+                  {hasStaffPermission(staff, "record_consultation_completion") &&
+                    selectedAppt.attendance_status !== "consultation_completed" && (
+                      <div className="inline-form-stack">
+                        <input
+                          type="text"
+                          value={completeNote}
+                          onChange={(e) => setCompleteNote(e.target.value)}
+                          placeholder="Consultation completion note (optional)"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={actionBusy}
+                          onClick={async () => {
+                            if (!token || actionBusy) return;
+                            setActionBusy(true);
+                            setErrorBanner(null);
+                            try {
+                              await staffApi.completeConsultation(
+                                token,
+                                selectedAppt.appointment_id,
+                                completeNote.trim() || undefined,
+                              );
+                              setCompleteNote("");
+                              setSelectedAppt((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      attendance_status: "consultation_completed",
+                                      status: "completed",
+                                    }
+                                  : null,
+                              );
+                              setNoticeBanner("Consultation marked completed.");
+                              await refreshActiveTab();
+                            } catch (err) {
+                              if (!handleAuthFailure(err)) {
+                                setErrorBanner(
+                                  err instanceof Error ? err.message : "Failed to complete consultation.",
+                                );
+                              }
+                            } finally {
+                              setActionBusy(false);
+                            }
+                          }}
+                        >
+                          Mark Consultation Completed
+                        </button>
+                      </div>
+                    )}
+
+                  {hasStaffPermission(staff, "issue_synthetic_access_code") && selectedAppt.patient_id && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={actionBusy}
+                      onClick={async () => {
+                        if (!token || !selectedAppt.patient_id || actionBusy) return;
+                        setActionBusy(true);
+                        setErrorBanner(null);
+                        try {
+                          const cred = await staffApi.issuePatientAccessCredential(
+                            token,
+                            selectedAppt.patient_id,
+                            { scope: "returning_and_representative", expires_days: 90 },
+                          );
+                          setIssuedCredential(cred);
+                          setNoticeBanner("One-time synthetic returning-patient access pass issued.");
+                        } catch (err) {
+                          if (!handleAuthFailure(err)) {
+                            setErrorBanner(
+                              err instanceof Error ? err.message : "Failed to issue access pass.",
+                            );
+                          }
+                        } finally {
+                          setActionBusy(false);
+                        }
+                      }}
+                    >
+                      Issue Returning Pass
+                    </button>
+                  )}
+                </div>
+
+                {issuedCredential && (
+                  <div className="access-code-box" style={{ marginTop: "0.75rem" }}>
+                    <strong>One-Time Synthetic Access Pass ({issuedCredential.scope})</strong>
+                    <div className="access-code-display">{issuedCredential.access_code}</div>
+                    <p className="muted-caption">{issuedCredential.prototype_notice}</p>
+                  </div>
+                )}
+
+                {hasStaffPermission(staff, "record_followup_provenance") &&
+                  (selectedAppt.attendance_status === "consultation_completed" ||
+                    selectedAppt.status === "completed") && (
+                    <form
+                      className="inline-form-stack"
+                      style={{ marginTop: "0.85rem", borderTop: "1px solid var(--border)", paddingTop: "0.75rem" }}
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!token || actionBusy || !followupProvenance.trim()) return;
+                        setActionBusy(true);
+                        setErrorBanner(null);
+                        try {
+                          const created = await staffApi.createFollowup(token, {
+                            source_appointment_id: selectedAppt.appointment_id,
+                            clinician_instruction_provenance: followupProvenance.trim(),
+                            instruction_type: followupType,
+                            interval_value:
+                              followupType === "after_days" ||
+                              followupType === "after_weeks" ||
+                              followupType === "after_months"
+                                ? Number(followupInterval || "7")
+                                : undefined,
+                            specific_date_ist:
+                              followupType === "specific_date" ? followupSpecificDate.trim() : undefined,
+                            condition_label:
+                              followupType === "conditional" ? followupConditionLabel.trim() : undefined,
+                            condition_code:
+                              followupType === "conditional" ? "custom_clinician_condition" : undefined,
+                            enable_reminders: followupEnableReminders,
+                            allow_alternative_provider: followupAllowAltProvider,
+                          });
+                          setFollowupProvenance("");
+                          setNoticeBanner(
+                            `Follow-up recorded (${created.status}${
+                              created.recommended_date_display ? ` · ${created.recommended_date_display}` : ""
+                            }).`,
+                          );
+                          await refreshActiveTab();
+                        } catch (err) {
+                          if (!handleAuthFailure(err)) {
+                            setErrorBanner(
+                              err instanceof Error ? err.message : "Failed to record follow-up.",
+                            );
+                          }
+                        } finally {
+                          setActionBusy(false);
+                        }
+                      }}
+                    >
+                      <strong>Record Clinician-Ordered Follow-Up</strong>
+                      <input
+                        type="text"
+                        required
+                        value={followupProvenance}
+                        onChange={(e) => setFollowupProvenance(e.target.value)}
+                        placeholder="Clinician instruction provenance (e.g. Dr. Nair OPD note: recheck BP in 7 days)"
+                      />
+                      <div className="filter-bar">
+                        <select
+                          value={followupType}
+                          onChange={(e) =>
+                            setFollowupType(e.target.value as typeof followupType)
+                          }
+                        >
+                          <option value="after_days">After N Days</option>
+                          <option value="after_weeks">After N Weeks</option>
+                          <option value="after_months">After N Months</option>
+                          <option value="specific_date">Specific Date (IST)</option>
+                          <option value="conditional">Conditional (After Lab/Test)</option>
+                        </select>
+                        {(followupType === "after_days" ||
+                          followupType === "after_weeks" ||
+                          followupType === "after_months") && (
+                          <input
+                            type="number"
+                            min={1}
+                            max={365}
+                            value={followupInterval}
+                            onChange={(e) => setFollowupInterval(e.target.value)}
+                            aria-label="Follow-up interval value"
+                          />
+                        )}
+                        {followupType === "specific_date" && (
+                          <input
+                            type="date"
+                            required
+                            value={followupSpecificDate}
+                            onChange={(e) => setFollowupSpecificDate(e.target.value)}
+                            aria-label="Follow-up specific date"
+                          />
+                        )}
+                        {followupType === "conditional" && (
+                          <input
+                            type="text"
+                            required
+                            value={followupConditionLabel}
+                            onChange={(e) => setFollowupConditionLabel(e.target.value)}
+                            placeholder="Condition (e.g. After blood test results are ready)"
+                          />
+                        )}
+                      </div>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={followupEnableReminders}
+                          onChange={(e) => setFollowupEnableReminders(e.target.checked)}
+                        />
+                        <span>Schedule automatic reminders (requires patient reminder consent)</span>
+                      </label>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={followupAllowAltProvider}
+                          onChange={(e) => setFollowupAllowAltProvider(e.target.checked)}
+                        />
+                        <span>Allow alternative same-department doctor if preferred clinician is unavailable</span>
+                      </label>
+                      <button type="submit" className="btn btn-primary btn-sm" disabled={actionBusy}>
+                        Save Follow-Up Instruction
+                      </button>
+                    </form>
+                  )}
               </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "followups" && (
+          <div className="staff-section-stack">
+            {followupAnalytics && (
+              <div className="staff-kpi-grid">
+                <div className="kpi-card">
+                  <span>Recommended</span>
+                  <strong>{followupAnalytics.followups_recommended}</strong>
+                </div>
+                <div className="kpi-card">
+                  <span>Due Today</span>
+                  <strong>{followupAnalytics.due_today_count}</strong>
+                </div>
+                <div className="kpi-card">
+                  <span>Overdue</span>
+                  <strong className={followupAnalytics.overdue_count > 0 ? "text-danger" : ""}>
+                    {followupAnalytics.overdue_count}
+                  </strong>
+                </div>
+                <div className="kpi-card">
+                  <span>Awaiting Clarification</span>
+                  <strong>{followupAnalytics.awaiting_clarification_count}</strong>
+                </div>
+                <div className="kpi-card">
+                  <span>In-App Sent</span>
+                  <strong>{followupAnalytics.notifications_created_in_app}</strong>
+                </div>
+                <div className="kpi-card">
+                  <span>Rebooked (Verified)</span>
+                  <strong>{followupAnalytics.followups_rebooked_verified}</strong>
+                </div>
+                <div className="kpi-card">
+                  <span>Opt-Outs</span>
+                  <strong>{followupAnalytics.reminder_opt_out_count}</strong>
+                </div>
+                <div className="kpi-card">
+                  <span>Needs Intervention</span>
+                  <strong
+                    className={
+                      followupAnalytics.administrative_intervention_required > 0 ? "text-danger" : ""
+                    }
+                  >
+                    {followupAnalytics.administrative_intervention_required}
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            <div className="filter-bar">
+              <select
+                value={followupBucket}
+                aria-label="Filter follow-up bucket"
+                onChange={(e) => setFollowupBucket(e.target.value)}
+              >
+                <option value="">All Follow-Ups</option>
+                <option value="due_today">Due Today</option>
+                <option value="upcoming">Upcoming Scheduled</option>
+                <option value="awaiting_clarification">Awaiting Clarification</option>
+                <option value="overdue">Overdue</option>
+                <option value="intervention_needed">Intervention Needed</option>
+                <option value="rebooked">Rebooked</option>
+                <option value="completed">Completed</option>
+                <option value="opted_out">Opted Out of Reminders</option>
+              </select>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void refreshActiveTab()}
+              >
+                Filter Follow-Ups
+              </button>
+            </div>
+
+            {followupList.length === 0 ? (
+              <div className="empty-box">No follow-up records found for this filter.</div>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Patient</th>
+                      <th>Department / Doctor</th>
+                      <th>Recommended Date</th>
+                      <th>Status</th>
+                      <th>Reminders</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {followupList.map((f) => (
+                      <tr key={f.id}>
+                        <td>
+                          <strong>{f.patient_name}</strong>
+                          <div className="muted-caption">{f.patient_mrn ?? "—"}</div>
+                        </td>
+                        <td>
+                          {f.specialty} · {f.provider_name}
+                          <div className="muted-caption">{f.clinician_instruction_provenance}</div>
+                        </td>
+                        <td>{f.recommended_date_display ?? f.condition_label ?? "Conditional"}</td>
+                        <td>
+                          <span className="pill-badge">{f.status}</span>
+                          {f.requires_staff_intervention && (
+                            <div className="text-danger">{f.intervention_reason ?? "Intervention needed"}</div>
+                          )}
+                        </td>
+                        <td>
+                          Consent: {f.reminder_consent_status}
+                          <div className="muted-caption">
+                            Pending: {f.pending_reminder_jobs} · Sent: {f.sent_notifications}
+                          </div>
+                        </td>
+                        <td>
+                          <div className="lifecycle-action-row">
+                            {hasStaffPermission(staff, "trigger_demo_reminders") &&
+                              !f.linked_appointment_id &&
+                              f.status !== "withdrawn" &&
+                              f.status !== "cancelled" && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={actionBusy}
+                                  onClick={async () => {
+                                    if (!token || actionBusy) return;
+                                    setActionBusy(true);
+                                    setErrorBanner(null);
+                                    try {
+                                      const run = await staffApi.triggerDemoReminders(token, {
+                                        followup_id: f.id,
+                                        reminder_type: "due_date",
+                                        run_worker_now: true,
+                                      });
+                                      setNoticeBanner(
+                                        `Reminder worker executed: claimed=${run.claimed}, sent_in_app=${run.sent_in_app}, suppressed=${run.suppressed}, retried=${run.retried}, escalated=${run.escalated}.`,
+                                      );
+                                      await refreshActiveTab();
+                                    } catch (err) {
+                                      if (!handleAuthFailure(err)) {
+                                        setErrorBanner(
+                                          err instanceof Error ? err.message : "Failed to trigger reminders.",
+                                        );
+                                      }
+                                    } finally {
+                                      setActionBusy(false);
+                                    }
+                                  }}
+                                >
+                                  Trigger Due Reminder
+                                </button>
+                              )}
+                            {hasStaffPermission(staff, "amend_followup") && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => {
+                                  setAmendFollowupTarget(f);
+                                  setAmendDateIst(f.recommended_date_ist ?? "");
+                                  setAmendStatus(f.status);
+                                  setAmendAllowAlt(f.allow_alternative_provider);
+                                  setAmendReason("");
+                                }}
+                              >
+                                Amend
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {amendFollowupTarget && hasStaffPermission(staff, "amend_followup") && (
+              <form
+                className="stage-box"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!token || actionBusy || !amendReason.trim()) return;
+                  setActionBusy(true);
+                  setErrorBanner(null);
+                  try {
+                    await staffApi.amendFollowup(token, amendFollowupTarget.id, {
+                      recommended_date_ist: amendDateIst.trim() || undefined,
+                      status: amendStatus || undefined,
+                      allow_alternative_provider: amendAllowAlt,
+                      amendment_reason: amendReason.trim(),
+                    });
+                    setAmendFollowupTarget(null);
+                    setAmendReason("");
+                    setNoticeBanner("Follow-up amended and reminders synchronized.");
+                    await refreshActiveTab();
+                  } catch (err) {
+                    if (!handleAuthFailure(err)) {
+                      setErrorBanner(err instanceof Error ? err.message : "Amendment failed.");
+                    }
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+              >
+                <div className="panel-header-row">
+                  <strong>Amend Follow-Up for {amendFollowupTarget.patient_name}</strong>
+                  <button
+                    type="button"
+                    className="btn-link"
+                    onClick={() => setAmendFollowupTarget(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="inline-form-stack">
+                  <input
+                    type="date"
+                    value={amendDateIst}
+                    onChange={(e) => setAmendDateIst(e.target.value)}
+                    aria-label="Amended follow-up date"
+                  />
+                  <select value={amendStatus} onChange={(e) => setAmendStatus(e.target.value)}>
+                    <option value="scheduled">scheduled</option>
+                    <option value="due">due</option>
+                    <option value="awaiting_clarification">awaiting_clarification</option>
+                    <option value="overdue">overdue</option>
+                    <option value="withdrawn">withdrawn</option>
+                    <option value="cancelled">cancelled</option>
+                  </select>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={amendAllowAlt}
+                      onChange={(e) => setAmendAllowAlt(e.target.checked)}
+                    />
+                    <span>Allow alternative provider</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={amendReason}
+                    onChange={(e) => setAmendReason(e.target.value)}
+                    placeholder="Audit reason for amendment (required)"
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={actionBusy}>
+                    Save Amendment
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         )}

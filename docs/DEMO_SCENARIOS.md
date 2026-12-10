@@ -43,3 +43,22 @@
 1. Confirm header shows `API: ok · DB: Connected` and Voice Controls display `TTS Engine: Smallest.ai + Browser Fallback`.
 2. Grant synthetic consent, toggle language across `English`, `हिन्दी`, and `ಕನ್ನಡ`, and verify `Play / Replay` speaks via `/api/v1/voice/tts` (`chinmayi`) with **Interrupt & Speak** aborting playback cleanly before opening mic input.
 3. Send a complex non-trivial administrative request (`"Need to schedule a routine cardiac follow-up next week morning"`) to exercise `nlu_router.py` (`gpt-5-nano` -> deterministic state checks -> PostgreSQL slot availability).
+
+---
+
+## Day 3.6 Lifecycle Demo Scenarios (Multi-Patient, Returning & Follow-Up Rebooking)
+
+### Scenario G — Continuous Multi-Appointment + Returning Patient Access Code
+1. Complete registration & Cardiology booking in English (`http://127.0.0.1:5173/`). Note the one-time **`CL-XXXX-XXXX-XXXX-XXXX`** access pass in `PatientLifecyclePanel`.
+2. Click **Book Another for Myself** -> choose `Primary Care` -> pick slot -> explicitly **Confirm Appointment** without re-registering. Confirm `Verified Appointments in This Conversation (2)`.
+3. Start a new session (`Clear / New Session`), grant consent, open **Switch Patient / Returning**, select **Returning Patient (Access Code)**, enter the `CL-...` pass, and verify prior patient identity restores cleanly to Department Selection.
+
+### Scenario H — Multi-Patient Family Switching (`hi-IN` / `kn-IN`)
+1. Switch language to **हिन्दी (`hi-IN`)**, open **मरीज़ बदलें / पुनः प्रवेश**, choose **परिवार के सदस्य के लिए बुक करें** -> select **माता जी**, check representative permission, and click **परिवार के सदस्य का नया पंजीकरण शुरू करें**.
+2. Verify registration inputs reset completely empty (zero caller PII leakage) and switch to Kannada (`kn-IN`) seamlessly.
+
+### Scenario I — Consultation Completion, Reminder Inbox & One-Click Follow-Up Rebooking
+1. On `/staff`, sign in as **Supervisor**, open a verified appointment -> click **Mark Consultation Completed**, then submit **Record Clinician-Ordered Follow-Up** (`After N Days = 7`, provenance `"Dr. Nair OPD note"`).
+2. On Patient Portal, click **Enable In-App Reminders** in the Follow-Up & Reminder Inbox.
+3. In `/staff` -> **Follow-Ups & Reminders** tab, click **Trigger Due Reminder** (demonstration trigger for synthetic due reminder worker execution), refresh Patient Portal inbox, and verify localized EN/HI/KN reminder arrives without medical diagnoses.
+4. Click **Book Recommended Follow-Up** in Patient Portal -> select preferred slot -> click **Confirm Appointment** -> confirm follow-up status transitions to **Follow-Up Booked** and pending reminders suppress automatically.

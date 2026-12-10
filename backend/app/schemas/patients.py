@@ -57,4 +57,5 @@ class PatientRegisterConfirmResponse(BaseModel):
     mrn: Optional[str] = None
     consent_given: bool = False
     is_synthetic: bool = True
+    synthetic_access_code: Optional[str] = None
     message: str

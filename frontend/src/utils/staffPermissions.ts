@@ -3,6 +3,7 @@ import type { StaffProfile } from "../types/staff";
 export type StaffDashboardTabId =
   | "overview"
   | "appointments"
+  | "followups"
   | "recoveries"
   | "handoffs"
   | "sla"
@@ -19,6 +20,7 @@ export interface StaffTabDefinition {
 export const STAFF_DASHBOARD_TABS: readonly StaffTabDefinition[] = [
   { id: "overview", label: "Overview" },
   { id: "appointments", label: "Appointments", requiredPermission: "view_appointments" },
+  { id: "followups", label: "Follow-Ups & Reminders", requiredPermission: "view_followups" },
   { id: "recoveries", label: "Recovery Monitor", requiredPermission: "view_recoveries" },
   { id: "handoffs", label: "Handoff Queue", requiredPermission: "view_handoffs" },
   { id: "sla", label: "SLA Tracker" },

@@ -50,6 +50,7 @@ def propose_booking(
             session=session,
             schedule_slot_id=req.schedule_slot_id,
             reason=req.reason,
+            followup_id=req.followup_id,
         )
 
     np = staged["normalized_payload"]
@@ -101,6 +102,8 @@ def _build_verified_response(
         status=ActionStatus.VERIFIED.value,
         verified_post_commit=True,
         appointment_id=appt_row["id"],
+        patient_id=appt_row.get("patient_id") or (UUID(normalized_payload["patient_id"]) if normalized_payload.get("patient_id") else None),
+        followup_id=appt_row.get("followup_id") or (UUID(normalized_payload["followup_id"]) if normalized_payload.get("followup_id") else None),
         schedule_slot_id=appt_row["schedule_slot_id"],
         slot_start_utc=slot_start_utc,
         slot_start_ist=slot_start_ist,
@@ -114,6 +117,44 @@ def _build_verified_response(
     )
 
 
+def _finalize_followup_link_and_suppress_reminders_in_tx(
+    cur: Any,
+    *,
+    followup_id: Any,
+    appointment_id: Any,
+    operation_id: Any,
+) -> None:
+    """Link verified booking to follow-up and atomically suppress future rebooking reminders."""
+    if not followup_id:
+        return
+    cur.execute(
+        """
+        UPDATE patient_followups
+        SET status = CASE
+                WHEN status IN ('completed', 'withdrawn', 'cancelled') THEN status
+                ELSE 'appointment_booked'
+            END,
+            linked_appointment_id = coalesce(linked_appointment_id, %s),
+            linked_operation_id = coalesce(linked_operation_id, %s),
+            requires_staff_intervention = false,
+            updated_at = now()
+        WHERE id = %s
+        """,
+        (str(appointment_id), str(operation_id), str(followup_id)),
+    )
+    cur.execute(
+        """
+        UPDATE followup_reminder_jobs
+        SET status = 'suppressed',
+            suppression_reason = 'verified_booking_linked',
+            updated_at = now()
+        WHERE followup_id = %s
+          AND status IN ('scheduled', 'in_progress')
+        """,
+        (str(followup_id),),
+    )
+
+
 def _independent_post_commit_readback(
     operation_id: UUID,
     normalized_payload: Dict[str, Any],
@@ -124,7 +165,7 @@ def _independent_post_commit_readback(
             cur.execute(
                 """
                 SELECT a.id, a.operation_id, a.patient_id, a.provider_id, a.clinic_id,
-                       a.schedule_slot_id, a.slot_start, a.slot_end, a.status,
+                       a.schedule_slot_id, a.followup_id, a.slot_start, a.slot_end, a.status,
                        p.full_name AS provider_name, c.name AS clinic_name
                 FROM appointments a
                 JOIN providers p ON p.id = a.provider_id
@@ -194,7 +235,8 @@ def reconcile_booking_operation(
                 SELECT id, operation_id, session_id, action_type, normalized_payload,
                        status, rejection_reason, idempotency_key, resulting_appointment_id, last_error,
                        recovery_status, recovery_attempts, next_recovery_at,
-                       requires_staff_escalation, handoff_ticket_id, escalation_reason
+                       requires_staff_escalation, handoff_ticket_id, escalation_reason,
+                       patient_context_id, target_patient_id, followup_id
                 FROM verified_actions
                 WHERE session_id = %s AND operation_id = %s AND action_type = 'book_appointment'
                 """,
@@ -294,13 +336,27 @@ def reconcile_booking_operation(
                         UPDATE conversation_sessions
                         SET fsm_state = CASE
                                 WHEN is_locked_clinical OR fsm_state = 'ESCALATED' THEN 'ESCALATED'
-                                ELSE 'BOOKED'
+                                WHEN patient_id IS NOT DISTINCT FROM %s THEN 'BOOKED'
+                                ELSE fsm_state
                             END,
-                            pending_action = NULL,
+                            pending_action = CASE
+                                WHEN patient_id IS NOT DISTINCT FROM %s THEN NULL
+                                ELSE pending_action
+                            END,
                             updated_at = now()
                         WHERE id = %s
                         """,
-                        (str(session["id"]),),
+                        (
+                            str(committed_appt["patient_id"]),
+                            str(committed_appt["patient_id"]),
+                            str(session["id"]),
+                        ),
+                    )
+                    _finalize_followup_link_and_suppress_reminders_in_tx(
+                        cur,
+                        followup_id=action.get("followup_id") or np.get("followup_id"),
+                        appointment_id=committed_appt["id"],
+                        operation_id=operation_id,
                     )
                     if action.get("idempotency_key"):
                         cur.execute(
@@ -440,7 +496,8 @@ def confirm_and_execute_booking(
             conf_hash = hash_token(req.confirmation_token)
             cur.execute(
                 """
-                SELECT id, operation_id, normalized_payload, status, confirmation_token_hash
+                SELECT id, operation_id, normalized_payload, status, confirmation_token_hash,
+                       patient_context_id, target_patient_id, followup_id
                 FROM verified_actions
                 WHERE session_id = %s
                   AND action_type = 'book_appointment'
@@ -554,7 +611,7 @@ def confirm_and_execute_booking(
                 # Lock session row consistently before persisting booking intent
                 cur.execute(
                     """
-                    SELECT consent_status, is_locked_clinical, fsm_state
+                    SELECT consent_status, is_locked_clinical, fsm_state, patient_id, active_context_id
                     FROM conversation_sessions
                     WHERE id = %s
                     FOR UPDATE
@@ -573,6 +630,29 @@ def confirm_and_execute_booking(
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail={"error": "consent_required", "message": "Active patient consent is required."},
+                    )
+                expected_pid = action.get("target_patient_id") or np.get("patient_id")
+                if expected_pid and str(sess_check.get("patient_id")) != str(expected_pid):
+                    intent_conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "error": "stale_patient_context_token",
+                            "message": "Booking confirmation does not match the currently active patient. Please select a slot for the active patient.",
+                        },
+                    )
+                if (
+                    action.get("patient_context_id")
+                    and sess_check.get("active_context_id")
+                    and str(action["patient_context_id"]) != str(sess_check["active_context_id"])
+                ):
+                    intent_conn.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "error": "stale_patient_context_token",
+                            "message": "Booking confirmation belongs to a prior patient context.",
+                        },
                     )
 
                 cur.execute(
@@ -692,9 +772,9 @@ def confirm_and_execute_booking(
                     INSERT INTO appointments (
                         operation_id, patient_id, provider_id, clinic_id,
                         schedule_slot_id, specialty, slot_start, slot_end,
-                        reason, status, source_session_id
+                        reason, status, source_session_id, source_context_id, followup_id
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'confirmed', %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'confirmed', %s, %s, %s)
                     RETURNING id
                     """,
                     (
@@ -708,6 +788,8 @@ def confirm_and_execute_booking(
                         np["slot_end_utc"],
                         np["reason"],
                         str(session["id"]),
+                        np.get("patient_context_id") or (str(action["patient_context_id"]) if action.get("patient_context_id") else None),
+                        np.get("followup_id") or (str(action["followup_id"]) if action.get("followup_id") else None),
                     ),
                 )
                 appt_id = cur.fetchone()["id"]
@@ -727,12 +809,18 @@ def confirm_and_execute_booking(
                 cur.execute(
                     """
                     UPDATE conversation_sessions
-                    SET fsm_state = 'BOOKED',
-                        pending_action = NULL,
+                    SET fsm_state = CASE
+                            WHEN patient_id IS NOT DISTINCT FROM %s THEN 'BOOKED'
+                            ELSE fsm_state
+                        END,
+                        pending_action = CASE
+                            WHEN patient_id IS NOT DISTINCT FROM %s THEN NULL
+                            ELSE pending_action
+                        END,
                         updated_at = now()
                     WHERE id = %s
                     """,
-                    (str(session["id"]),),
+                    (np["patient_id"], np["patient_id"], str(session["id"])),
                 )
                 record_audit_event(
                     tx_conn,
@@ -979,6 +1067,12 @@ def confirm_and_execute_booking(
                 WHERE id = %s
                 """,
                 (ActionStatus.VERIFIED.value, str(verified_appt["id"]), str(action["id"])),
+            )
+            _finalize_followup_link_and_suppress_reminders_in_tx(
+                cur,
+                followup_id=action.get("followup_id") or np.get("followup_id"),
+                appointment_id=verified_appt["id"],
+                operation_id=operation_id,
             )
         _save_idempotency_record(
             fin_conn,

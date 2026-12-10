@@ -15,6 +15,7 @@ if str(BACKEND_ROOT) not in sys.path:
 
 from app.core.database import close_db_pool, init_db_pool
 from app.services.recovery_worker import RecoveryWorkerConfig, run_recovery_sweep
+from app.services.reminder_worker import run_reminder_sweep
 
 
 def main() -> None:
@@ -37,10 +38,18 @@ def main() -> None:
     try:
         if args.once:
             res = run_recovery_sweep(config=config)
-            print(f"sweep_once claimed={res.claimed} recovered={res.recovered_verified} retry={res.scheduled_retry} escalated={res.escalated} duration_ms={res.duration_ms}")
+            rem = run_reminder_sweep(worker_id=config.worker_id, batch_size=config.batch_size)
+            print(
+                f"sweep_once claimed={res.claimed} recovered={res.recovered_verified} retry={res.scheduled_retry} "
+                f"escalated={res.escalated} rem_claimed={rem.claimed} rem_sent={rem.sent_in_app} duration_ms={res.duration_ms}"
+            )
             return
         while not stop_event.is_set():
             run_recovery_sweep(config=config)
+            try:
+                run_reminder_sweep(worker_id=config.worker_id, batch_size=config.batch_size)
+            except Exception as exc:
+                logging.getLogger("careloop.reminder_worker").warning("Reminder sweep error: %s", type(exc).__name__)
             stop_event.wait(timeout=config.poll_seconds)
     finally:
         close_db_pool()

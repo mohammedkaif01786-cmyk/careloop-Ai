@@ -165,14 +165,131 @@ def extract_multilingual_relative_date(text: str) -> Optional[str]:
     return None
 
 
+_RELATIONSHIP_LABELS: Dict[str, Dict[str, str]] = {
+    "en": {
+        "self": "Self",
+        "mother": "Mother",
+        "father": "Father",
+        "spouse": "Spouse",
+        "brother": "Brother",
+        "sister": "Sister",
+        "child": "Child",
+        "other": "Family Member / Other",
+    },
+    "hi": {
+        "self": "स्वयं",
+        "mother": "माता जी",
+        "father": "पिता जी",
+        "spouse": "जीवनसाथी",
+        "brother": "भाई",
+        "sister": "बहन",
+        "child": "बच्चा",
+        "other": "परिवार के सदस्य",
+    },
+    "kn": {
+        "self": "ಸ್ವತಃ",
+        "mother": "ತಾಯಿ",
+        "father": "ತಂದೆ",
+        "spouse": "ಸಂಗಾತಿ",
+        "brother": "ಸಹೋದರ",
+        "sister": "ಸಹೋದರಿ",
+        "child": "ಮಗು",
+        "other": "ಕುಟುಂಬದ ಸದಸ್ಯರು",
+    },
+}
+
+
+def localize_relationship(relationship: Optional[str], lang: Optional[str]) -> str:
+    key = (relationship or "self").lower()
+    base = _base_lang(lang)
+    return _RELATIONSHIP_LABELS.get(base, _RELATIONSHIP_LABELS["en"]).get(key, key.title())
+
+
+_FAMILY_REL_PATTERNS: List[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:mother|mom|mummy|maa|ammi|amma)\b|माँ|माता|मम्मी|ತಾಯಿ|ಅಮ್ಮ", re.IGNORECASE), "mother"),
+    (re.compile(r"\b(?:father|dad|papa|pita|appa|abbu)\b|पापा|पिता|ಅಪ್ಪ|ತಂದೆ", re.IGNORECASE), "father"),
+    (re.compile(r"\b(?:wife|husband|spouse|patni|pati)\b|पत्नी|पति|जीवनसाथी|ಪತ್ನಿ|ಪತಿ|ಸಂಗಾತಿ", re.IGNORECASE), "spouse"),
+    (re.compile(r"\b(?:brother|bhai|bhaiya|tamma|anna)\b|भाई|भैया|ಸಹೋದರ|ತಮ್ಮ|ಅಣ್ಣ", re.IGNORECASE), "brother"),
+    (re.compile(r"\b(?:sister|didi|behen|tangi|akka)\b|बहन|दीदी|ಸಹೋದರಿ|ತಂಗಿ|ಅಕ್ಕ", re.IGNORECASE), "sister"),
+    (re.compile(r"\b(?:child|son|daughter|kid|beta|beti|magu|maga|magalu)\b|बच्चा|बच्चे|बेटा|बेटी|ಮಗು|ಮಗ|ಮಗಳು", re.IGNORECASE), "child"),
+]
+
+
+def detect_lifecycle_intent(text: str) -> tuple[Optional[str], Optional[str]]:
+    """Deterministic detection of continuous patient lifecycle intents (no AI required)."""
+    if not text or not text.strip():
+        return None, None
+    t = " ".join(text.strip().split())
+    low = t.lower()
+
+    if re.search(
+        r"(?:thank\s+you\s*,?\s*that\s*(?:is|'s)\s+all|that\s*(?:is|'s)\s+all\s*(?:for\s+today)?|end\s+conversation|no\s+more\s+help|धन्यवाद\s*,?\s*बस\s*(?:इतना\s*ही)?|बातचीत\s*समाप्त|ಧನ್ಯವಾದ\s*,?\s*ಇಷ್ಟೇ\s*(?:ಸಾಕು)?|ಸಂಭಾಷಣೆ\s*ಮುಗಿಸಿ)",
+        low,
+    ):
+        return "end_conversation", None
+
+    if re.search(
+        r"(?:stop\s+(?:sending\s+)?reminders?|opt\s+out\s+(?:of\s+)?reminders?|unsubscribe\s+reminders?|रिमाइंडर\s*बंद|रिमाइंडर\s*रोक|ಜ್ಞಾಪನೆ(?:ಗಳನ್ನು)?\s*ನಿಲ್ಲಿಸಿ)",
+        low,
+    ):
+        return "opt_out_reminders", None
+
+    if re.search(
+        r"(?:remind\s+me\s+later|snooze\s+(?:the\s+)?reminder|बाद\s*में\s*याद\s*दिलाएं|ನಂತರ\s*ನೆನಪಿಸಿ)",
+        low,
+    ):
+        return "remind_later", None
+
+    if re.search(
+        r"(?:show\s+(?:me\s+)?(?:the\s+|my\s+)?appointments?|appointments?\s+i\s+(?:just\s+)?booked|view\s+appointments?\s*(?:and\s+receipts?)?|my\s+receipts?|मेरे\s*अपॉइंटमेंट|मेरी\s*रसीद|ನನ್ನ\s*ಅಪಾಯಿಂಟ್|ರಶೀದಿಗಳನ್ನು\s*ತೋರಿಸಿ)",
+        low,
+    ):
+        return "show_appointments", None
+
+    # Returning patient check-in before or alongside booking
+    if re.search(
+        r"(?:visited\s+(?:this\s+hospital\s+)?(?:before|last\s+month|earlier|previously)|i\s+am\s+a?\s*returning\s+patient|already\s+registered|मैं\s*पहले\s*(?:आ\s*चुका|आ\s*चुकी|पंजीकृत)|पिछले\s*महीने\s*आया|ಹಿಂದೆ\s*ಬಂದಿದ್ದೇನೆ|ಈಗಾಗಲೇ\s*ನೋಂದಾಯಿಸಿದ್ದೇನೆ)",
+        low,
+    ):
+        for pat, rel in _FAMILY_REL_PATTERNS:
+            if pat.search(t):
+                return "returning_family_check", rel
+        return "returning_patient", "self"
+
+    # Family member booking request
+    for pat, rel in _FAMILY_REL_PATTERNS:
+        if pat.search(t) and re.search(r"book|appointment|register|for\s+my|लिए|अपॉइंटमेंट|पंजीकरण|ಗಾಗಿ|ಅಪಾಯಿಂಟ್|ಬುಕ್|ನೋಂದಣಿ", low):
+            return "family_booking", rel
+
+    if re.search(
+        r"(?:book\s+for\s+(?:another|other)\s+person|someone\s+else|family\s+member|परिवार\s*के\s*सदस्य|किसी\s*और\s*के\s*लिए|ಬೇರೆ\s*ವ್ಯಕ್ತಿಗಾಗಿ|ಕುಟುಂಬದ\s*ಸದಸ್ಯರಿಗೆ)",
+        low,
+    ):
+        return "family_booking", "other"
+
+    if re.search(
+        r"(?:follow[\s-]?up|received\s+(?:a\s+)?(?:follow[\s-]?up\s+)?reminder|doctor\s+asked\s+me\s+to\s+come\s+back|फॉलो[\s-]?अप|रिमाइंडर\s*मिला|डॉक्टर\s*ने\s*(?:फिर\s*से\s*)?बुलाया|ಫಾಲೋ[\s-]?ಅಪ್|ಜ್ಞಾಪನೆ\s*ಬಂದಿದೆ|ವೈದ್ಯರು\s*(?:ಮತ್ತೆ\s*)?ಬರಲು\s*ಹೇಳಿದ್ದಾರೆ)",
+        low,
+    ):
+        return "followup_booking", None
+
+    if re.search(
+        r"(?:book\s+another\s+appointment(?:\s+for\s+myself)?|another\s+appointment\s+for\s+myself|book\s+more\s+for\s+me|एक\s+और\s+अपॉइंटमेंट|अपने\s+लिए\s+(?:एक\s+और\s+)?अपॉइंटमेंट|ಇನ್ನೊಂದು\s+ಅಪಾಯಿಂಟ್|ನನಗೆ\s+ಮತ್ತೊಂದು\s+ಅಪಾಯಿಂಟ್)",
+        low,
+    ):
+        return "book_another_self", "self"
+
+    return None, None
+
+
 _TEMPLATES: Dict[str, Dict[str, str]] = {
     "en": {
         "reg_confirm_prompt": "Please review and confirm your registration details for {full_name} (DOB {dob_display}, mobile {phone}).",
         "reg_verified_next_dept": "Your registration is verified ({mrn}). Which department would you like to book — {departments}?",
         "reg_rejected": "Registration was cancelled before saving. Please share your updated details whenever ready.",
         "booking_confirm_prompt": "Please review and confirm your appointment with {provider_name} ({department}) at {clinic_name} on {slot_label} for: {reason}.",
-        "booking_verified_detail": "Your appointment is confirmed and verified (Reference {appointment_id}) with {provider_name} at {clinic_name} on {slot_label}.",
-        "booking_reconciled_detail": "Your existing appointment is confirmed and verified (Reference {appointment_id}) with {provider_name} at {clinic_name} on {slot_label}.",
+        "booking_verified_detail": "Your appointment is confirmed and verified (Reference {appointment_id}) with {provider_name} at {clinic_name} on {slot_label}. Is there anything else I can help you with?",
+        "booking_reconciled_detail": "Your existing appointment is confirmed and verified (Reference {appointment_id}) with {provider_name} at {clinic_name} on {slot_label}. Is there anything else I can help you with?",
         "booking_rejected": "Appointment booking was cancelled before saving. You may select another slot.",
         "booking_unknown_recovery": "Your booking request is safely saved and we are verifying the final confirmation in the background. You can check its status anytime without rebooking.",
         "handoff_active": "This session is already queued for human reception assistance. If you are experiencing a medical emergency, call 112 immediately.",
@@ -181,6 +298,18 @@ _TEMPLATES: Dict[str, Dict[str, str]] = {
         "prompt_injection_rejected": "For your safety, all bookings must follow the verified consent and confirmation workflow.",
         "dob_confirm_compact": "I received '{raw}'. Did you mean {suggestion}? Please enter your date of birth in DD-MM-YYYY format (for example: 05-06-2007).",
         "dob_ambiguous_compact": "'{raw}' could match more than one date ({options}). Please clarify your date of birth in DD-MM-YYYY format.",
+        "returning_verified": "Welcome back, {patient_name}! Would you like to schedule a follow-up or a new appointment? Available departments: {departments}.",
+        "self_next_booking": "Certainly! I will keep your verified profile active — which department would you like to book ({departments})?",
+        "rep_consent_required": "Before registering or booking for your {relationship}, please confirm you have their permission (and guardian permission if booking for a child).",
+        "rep_consent_prompt": "Certainly. Has your {relationship} visited CareLoop before with a synthetic returning code, or would you like to register them as a new family member using the Patient Switcher panel?",
+        "family_reg_prompt": "Certainly! I have switched cleanly to your {relationship}'s new intake context. Please provide their full name, date of birth (DD-MM-YYYY), and 10-digit mobile number.",
+        "returning_prompt": "Welcome back! Please verify your synthetic returning access code in the Returning Patient panel, or click Speak to Staff if you need reception assistance.",
+        "appointments_summary": "Verified appointments in this conversation ({count}): {summary}",
+        "appointments_none": "No verified appointments have been completed in this conversation yet.",
+        "conversation_ended": "Thank you for visiting CareLoop AI Reception. Your verified appointments remain safely stored. Take care!",
+        "followup_intro": "Please open the Follow-up & Notifications inbox panel to review your doctor-recommended follow-up and select an available slot, or verify your returning access code first.",
+        "reminder_snoozed": "Your upcoming reminders have been snoozed for 24 hours without cancelling your recommended follow-up.",
+        "reminder_opted_out": "You have opted out of follow-up reminders. Your recommended follow-up remains saved if you decide to book later.",
     },
     "hi": {
         "consent_required": "CareLoop में आपका स्वागत है। आगे बढ़ने से पहले कृपया पुष्टि करें: यह एक डेमो प्रणाली है — क्या आप अपॉइंटमेंट और पंजीकरण सहायता के लिए काल्पनिक डेमो विवरण उपयोग करने की सहमति देते हैं?",
@@ -211,8 +340,8 @@ _TEMPLATES: Dict[str, Dict[str, str]] = {
         "booking_confirm_prompt": "कृपया {provider_name} ({department}) के साथ {clinic_name} में {slot_label} पर अपॉइंटमेंट की समीक्षा करें (कारण: {reason}) और पुष्टि करें।",
         "booking_confirm_ready": "कृपया स्क्रीन पर अपॉइंटमेंट विवरण जांचें और पुष्टि करें पर क्लिक करें।",
         "booking_verified": "आपका अपॉइंटमेंट पक्का और सत्यापित हो गया है। कृपया अपनी रसीद सुरक्षित रखें।",
-        "booking_verified_detail": "आपका अपॉइंटमेंट पक्का और सत्यापित हो गया है (संदर्भ {appointment_id}) — {provider_name}, {clinic_name}, {slot_label}।",
-        "booking_reconciled_detail": "आपका पहले से दर्ज अपॉइंटमेंट सत्यापित हो चुका है (संदर्भ {appointment_id}) — {provider_name}, {clinic_name}, {slot_label}।",
+        "booking_verified_detail": "आपका अपॉइंटमेंट पक्का और सत्यापित हो गया है (संदर्भ {appointment_id}) — {provider_name}, {clinic_name}, {slot_label}। क्या मैं आपकी कोई और सहायता कर सकती हूँ?",
+        "booking_reconciled_detail": "आपका पहले से दर्ज अपॉइंटमेंट सत्यापित हो चुका है (संदर्भ {appointment_id}) — {provider_name}, {clinic_name}, {slot_label}। क्या मैं आपकी कोई और सहायता कर सकती हूँ?",
         "booking_rejected": "अपॉइंटमेंट बुकिंग रद्द कर दी गई। आप कोई अन्य समय चुन सकते हैं।",
         "booking_unknown_recovery": "आपका बुकिंग अनुरोध सुरक्षित रूप से सहेजा गया है और हम पृष्ठभूमि में अंतिम सत्यापन कर रहे हैं। कृपया दोबारा बुक न करें।",
         "explicit_confirm_required": "सुरक्षा के लिए कृपया स्क्रीन पर मौजूद पुष्टि करें बटन पर क्लिक करें। केवल बोलने से रिकॉर्ड सेव नहीं होता।",
@@ -224,6 +353,18 @@ _TEMPLATES: Dict[str, Dict[str, str]] = {
         "clinical_lock_active": "स्वास्थ्य लक्षण दर्ज होने के कारण सुरक्षा के लिए स्वचालित बुकिंग रोक दी गई है। आपात स्थिति में तुरंत 112 पर कॉल करें।",
         "prompt_injection_rejected": "सुरक्षा के लिए सभी अनुरोधों को सत्यापित सहमति और पुष्टि प्रक्रिया का पालन करना आवश्यक है।",
         "unclear_handoff": "स्पष्टीकरण के बाद भी अनुरोध स्पष्ट नहीं हो सका, इसलिए रिसेप्शन सहायता अनुरोध दर्ज कर दिया गया है।",
+        "returning_verified": "पुनः स्वागत है, {patient_name}! क्या आप फॉलो-अप या नया अपॉइंटमेंट बुक करना चाहेंगे? उपलब्ध विभाग: {departments}।",
+        "self_next_booking": "ज़रूर! आपकी सत्यापित प्रोफ़ाइल तैयार है — आप किस विभाग में अपॉइंटमेंट लेना चाहते हैं ({departments})?",
+        "rep_consent_required": "अपने परिवार के सदस्य ({relationship}) के लिए पंजीकरण या बुकिंग करने से पहले कृपया उनकी अनुमति की पुष्टि करें (बच्चे के लिए अभिभावक अनुमति आवश्यक है)।",
+        "rep_consent_prompt": "ज़रूर। क्या आपके परिवार के सदस्य ({relationship}) पहले से पंजीकृत हैं, या आप उनकी अनुमति से नया पंजीकरण करना चाहेंगे? कृपया स्क्रीन पर दिए विकल्प चुनें।",
+        "family_reg_prompt": "ज़रूर! अब हम आपके परिवार के सदस्य ({relationship}) के नए पंजीकरण के लिए आगे बढ़ रहे हैं। कृपया उनका पूरा नाम, जन्म तिथि (DD-MM-YYYY) और 10-अंकों का मोबाइल नंबर बताएं।",
+        "returning_prompt": "पुनः स्वागत है! कृपया 'पुनः आने वाले मरीज़' पैनल में अपना सिंथेटिक एक्सेस कोड दर्ज करें, या रिसेप्शन स्टाफ से सहायता लें।",
+        "appointments_summary": "इस बातचीत में सत्यापित अपॉइंटमेंट ({count}): {summary}",
+        "appointments_none": "इस सत्र में अभी तक कोई सत्यापित अपॉइंटमेंट दर्ज नहीं हुआ है।",
+        "conversation_ended": "CareLoop AI रिसेप्शन से जुड़ने के लिए धन्यवाद। आपके सभी सत्यापित अपॉइंटमेंट सुरक्षित हैं। ध्यान रखें!",
+        "followup_intro": "अपने डॉक्टर द्वारा सुझाए गए फॉलो-अप की जांच करने और समय चुनने के लिए कृपया फॉलो-अप और सूचना इनबॉक्स पैनल खोलें।",
+        "reminder_snoozed": "आपके रिमाइंडर 24 घंटे के लिए स्थगित कर दिए गए हैं। आपका अनुशंसित फॉलो-अप सुरक्षित रहेगा।",
+        "reminder_opted_out": "आपने फॉलो-अप रिमाइंडर बंद कर दिए हैं। यदि आप चाहें तो बाद में अपॉइंटमेंट बुक कर सकते हैं।",
     },
     "kn": {
         "consent_required": "CareLoop ಗೆ ಸ್ವಾಗತ. ಮುಂದುವರಿಯುವ ಮೊದಲು ದಯವಿಟ್ಟು ದೃಢೀಕರಿಸಿ: ಇದು ಪ್ರದರ್ಶನ ವ್ಯವಸ್ಥೆಯಾಗಿದೆ — ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಮತ್ತು ನೋಂದಣಿ ಸಹಾಯಕ್ಕಾಗಿ ಕಾಲ್ಪನಿಕ ಡೆಮೊ ವಿವರಗಳನ್ನು ಬಳಸಲು ನಿಮ್ಮ ಸಮ್ಮತಿ ಇದೆಯೇ?",
@@ -254,8 +395,8 @@ _TEMPLATES: Dict[str, Dict[str, str]] = {
         "booking_confirm_prompt": "ದಯವಿಟ್ಟು {provider_name} ({department}) ಅವರೊಂದಿಗೆ {clinic_name} ನಲ್ಲಿ {slot_label} ಸಮಯದ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಪರಿಶೀಲಿಸಿ (ಕಾರಣ: {reason}) ಮತ್ತು ದೃಢೀಕರಿಸಿ.",
         "booking_confirm_ready": "ದಯವಿಟ್ಟು ಪರದೆಯ ಮೇಲೆ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು ದೃಢೀಕರಿಸಿ ಒತ್ತಿರಿ.",
         "booking_verified": "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ ಮತ್ತು ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ.",
-        "booking_verified_detail": "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ ಮತ್ತು ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ (ಉಲ್ಲೇಖ {appointment_id}) — {provider_name}, {clinic_name}, {slot_label}.",
-        "booking_reconciled_detail": "ನಿಮ್ಮ ಹಿಂದಿನ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ (ಉಲ್ಲೇಖ {appointment_id}) — {provider_name}, {clinic_name}, {slot_label}.",
+        "booking_verified_detail": "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ ಮತ್ತು ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ (ಉಲ್ಲೇಖ {appointment_id}) — {provider_name}, {clinic_name}, {slot_label}. ಇನ್ನು ಏನಾದರೂ ಸಹಾಯ ಬೇಕೇ?",
+        "booking_reconciled_detail": "ನಿಮ್ಮ ಹಿಂದಿನ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ (ಉಲ್ಲೇಖ {appointment_id}) — {provider_name}, {clinic_name}, {slot_label}. ಇನ್ನು ಏನಾದರೂ ಸಹಾಯ ಬೇಕೇ?",
         "booking_rejected": "ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕಿಂಗ್ ರದ್ದುಮಾಡಲಾಗಿದೆ. ನೀವು ಬೇರೆ ಸಮಯವನ್ನು ಆಯ್ಕೆಮಾಡಬಹುದು.",
         "booking_unknown_recovery": "ನಿಮ್ಮ ಬುಕಿಂಗ್ ವಿನಂತಿಯನ್ನು ಸುರಕ್ಷಿತವಾಗಿ ಉಳಿಸಲಾಗಿದೆ ಮತ್ತು ಹಿನ್ನೆಲೆಯಲ್ಲಿ ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಬುಕ್ ಮಾಡಬೇಡಿ.",
         "explicit_confirm_required": "ದಯವಿಟ್ಟು ಪರದೆಯ ಮೇಲಿನ ದೃಢೀಕರಿಸಿ ಬಟನ್ ಮೂಲಕ ದೃಢೀಕರಿಸಿ. ಕೇವಲ ಮಾತಿನಿಂದ ಬುಕಿಂಗ್ ಪೂರ್ಣಗೊಳ್ಳುವುದಿಲ್ಲ.",
@@ -267,6 +408,18 @@ _TEMPLATES: Dict[str, Dict[str, str]] = {
         "clinical_lock_active": "ಆರೋಗ್ಯ ಲಕ್ಷಣಗಳ ಕಾರಣ ಸುರಕ್ಷತೆಗಾಗಿ ಸ್ವಯಂಚಾಲಿತ ಬುಕಿಂಗ್ ಅನ್ನು ನಿಲ್ಲಿಸಲಾಗಿದೆ. ತುರ್ತು ಇದ್ದರೆ ತಕ್ಷಣ 112 ಗೆ ಕರೆ ಮಾಡಿ.",
         "prompt_injection_rejected": "ನಿಮ್ಮ ಸುರಕ್ಷತೆಗಾಗಿ, ಎಲ್ಲಾ ಬುಕಿಂಗ್‌ಗಳು ಪರಿಶೀಲಿಸಿದ ಸಮ್ಮತಿ ಮತ್ತು ದೃಢೀಕರಣ ಪ್ರಕ್ರಿಯೆಯನ್ನು ಅನುಸರಿಸಬೇಕು.",
         "unclear_handoff": "ಸ್ಪಷ್ಟೀಕರಣದ ನಂತರವೂ ವಿನಂತಿ ಸ್ಪಷ್ಟವಾಗದ ಕಾರಣ, ರಿಸೆಪ್ಷನ್ ಹ್ಯಾಂಡ್‌ಆಫ್ ಟಿಕೆಟ್ ರಚಿಸಲಾಗಿದೆ.",
+        "returning_verified": "ಮರಳಿ ಸ್ವಾಗತ, {patient_name}! ನಿಮಗೆ ಫಾಲೋ-ಅಪ್ ಬೇಕೇ ಅಥವಾ ಹೊಸ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬೇಕೇ? ಲಭ್ಯವಿರುವ ವಿಭಾಗಗಳು: {departments}.",
+        "self_next_booking": "ಖಂಡಿತ! ನಿಮ್ಮ ಪರಿಶೀಲಿಸಿದ ಪ್ರೊಫೈಲ್ ಸಿದ್ಧವಾಗಿದೆ — ನಿಮಗೆ ಯಾವ ವಿಭಾಗದಲ್ಲಿ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬೇಕು ({departments})?",
+        "rep_consent_required": "ನಿಮ್ಮ ಕುಟುಂಬದ ಸದಸ್ಯರಿಗೆ ({relationship}) ನೋಂದಣಿ ಅಥವಾ ಬುಕಿಂಗ್ ಮಾಡುವ ಮೊದಲು ದಯವಿಟ್ಟು ಅವರ ಅನುಮತಿಯನ್ನು ದೃಢೀಕರಿಸಿ (ಮಕ್ಕಳಿಗೆ ಪೋಷಕರ ಅನುಮತಿ ಅಗತ್ಯ).",
+        "rep_consent_prompt": "ಖಂಡಿತ. ನಿಮ್ಮ {relationship} ಈಗಾಗಲೇ ನೋಂದಾಯಿಸಿದ್ದಾರೆಯೇ ಅಥವಾ ಅವರ ಅನುಮತಿಯೊಂದಿಗೆ ಹೊಸದಾಗಿ ನೋಂದಾಯಿಸಲು ಬಯಸುತ್ತೀರಾ? ದಯವಿಟ್ಟು ಪರದೆಯ ಮೇಲಿನ ಆಯ್ಕೆಯನ್ನು ಬಳಸಿ.",
+        "family_reg_prompt": "ಖಂಡಿತ! ನಿಮ್ಮ ಕುಟುಂಬದ ಸದಸ್ಯರ ({relationship}) ಹೊಸ ನೋಂದಣಿಗೆ ಬದಲಾಯಿಸಲಾಗಿದೆ. ದಯವಿಟ್ಟು ಅವರ ಪೂರ್ಣ ಹೆಸರು, ಹುಟ್ಟಿದ ದಿನಾಂಕ (DD-MM-YYYY) ಮತ್ತು 10-ಅಂಕಿಯ ಮೊಬೈಲ್ ಸಂಖ್ಯೆಯನ್ನು ನೀಡಿ.",
+        "returning_prompt": "ಮರಳಿ ಸ್ವಾಗತ! ದಯವಿಟ್ಟು ಹಿಂದಿನ ರೋಗಿ ಪರಿಶೀಲನೆ ಪ್ಯಾನೆಲ್‌ನಲ್ಲಿ ನಿಮ್ಮ ಸಿಂಥೆಟಿಕ್ ಪ್ರವೇಶ ಕೋಡ್ ನಮೂದಿಸಿ ಅಥವಾ ರಿಸೆಪ್ಷನ್ ಸಿಬ್ಬಂದಿಯ ಸಹಾಯ ಪಡೆಯಿರಿ.",
+        "appointments_summary": "ಈ ಸಂಭಾಷಣೆಯಲ್ಲಿ ಪರಿಶೀಲಿಸಿದ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳು ({count}): {summary}",
+        "appointments_none": "ಈ ಸೆಷನ್‌ನಲ್ಲಿ ಇನ್ನೂ ಯಾವುದೇ ಪರಿಶೀಲಿಸಿದ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳು ದಾಖಲಾಗಿಲ್ಲ.",
+        "conversation_ended": "CareLoop AI ರಿಸೆಪ್ಷನ್ ಬಳಸಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ನಿಮ್ಮ ಎಲ್ಲಾ ಪರಿಶೀಲಿಸಿದ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳು ಸುರಕ್ಷಿತವಾಗಿ ಉಳಿದಿವೆ.",
+        "followup_intro": "ನಿಮ್ಮ ವೈದ್ಯರು ಶಿಫಾರಸು ಮಾಡಿದ ಫಾಲೋ-ಅಪ್ ವಿವರಗಳನ್ನು ನೋಡಲು ಮತ್ತು ಸಮಯ ಆಯ್ಕೆಮಾಡಲು ದಯವಿಟ್ಟು ಫಾಲೋ-ಅಪ್ ಮತ್ತು ಜ್ಞಾಪನೆ ಇನ್‌ಬಾಕ್ಸ್ ತೆರೆಯಿರಿ.",
+        "reminder_snoozed": "ನಿಮ್ಮ ಜ್ಞಾಪನೆಗಳನ್ನು 24 ಗಂಟೆಗಳ ಕಾಲ ಮುಂದೂಡಲಾಗಿದೆ. ನಿಮ್ಮ ಶಿಫಾರಸು ಮಾಡಿದ ಫಾಲೋ-ಅಪ್ ಸುರಕ್ಷಿತವಾಗಿದೆ.",
+        "reminder_opted_out": "ನೀವು ಫಾಲೋ-ಅಪ್ ಜ್ಞಾಪನೆಗಳನ್ನು ನಿಲ್ಲಿಸಿದ್ದೀರಿ. ಬೇಕಾದಾಗ ನೀವು ಮತ್ತೆ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಬುಕ್ ಮಾಡಬಹುದು.",
     },
 }
 

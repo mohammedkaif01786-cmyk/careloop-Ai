@@ -122,11 +122,14 @@ def list_staff_appointments(
 
             cur.execute(
                 f"""
-                SELECT a.id AS appointment_id, a.operation_id, p.mrn AS patient_mrn,
+                SELECT a.id AS appointment_id, a.operation_id, a.patient_id, p.mrn AS patient_mrn,
                        p.full_name AS patient_name, a.specialty, a.provider_id,
                        pr.full_name AS provider_name, a.clinic_id, c.name AS clinic_name,
                        a.schedule_slot_id, a.slot_start AS slot_start_utc,
-                       a.slot_end AS slot_end_utc, a.status, a.reason, a.created_at,
+                       a.slot_end AS slot_end_utc, a.status,
+                       coalesce(a.attendance_status, 'scheduled') AS attendance_status,
+                       a.consultation_completed_at, a.followup_id,
+                       a.reason, a.created_at,
                        coalesce(va.recovery_status = 'recovered', false) AS recovered_by_worker
                 FROM appointments a
                 JOIN patients p ON p.id = a.patient_id
@@ -151,6 +154,7 @@ def list_staff_appointments(
             StaffAppointmentItem(
                 appointment_id=r["appointment_id"],
                 operation_id=r["operation_id"],
+                patient_id=r["patient_id"],
                 patient_mrn=r["patient_mrn"],
                 patient_name=r["patient_name"],
                 specialty=r["specialty"],
@@ -163,6 +167,9 @@ def list_staff_appointments(
                 slot_end_utc=r["slot_end_utc"],
                 slot_start_ist=s_ist,
                 status=r["status"],
+                attendance_status=r.get("attendance_status") or "scheduled",
+                consultation_completed_at=r.get("consultation_completed_at"),
+                followup_id=r.get("followup_id"),
                 reason=r["reason"],
                 recovered_by_worker=bool(r["recovered_by_worker"]),
                 created_at=r["created_at"],
@@ -181,11 +188,14 @@ def get_staff_appointment_detail(
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT a.id AS appointment_id, a.operation_id, p.mrn AS patient_mrn,
+                SELECT a.id AS appointment_id, a.operation_id, a.patient_id, p.mrn AS patient_mrn,
                        p.full_name AS patient_name, a.specialty, a.provider_id,
                        pr.full_name AS provider_name, a.clinic_id, c.name AS clinic_name,
                        a.schedule_slot_id, a.slot_start AS slot_start_utc,
-                       a.slot_end AS slot_end_utc, a.status, a.reason, a.created_at,
+                       a.slot_end AS slot_end_utc, a.status,
+                       coalesce(a.attendance_status, 'scheduled') AS attendance_status,
+                       a.consultation_completed_at, a.followup_id,
+                       a.reason, a.created_at,
                        coalesce(va.recovery_status = 'recovered', false) AS recovered_by_worker
                 FROM appointments a
                 JOIN patients p ON p.id = a.patient_id

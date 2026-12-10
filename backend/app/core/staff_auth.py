@@ -25,6 +25,11 @@ RECEPTIONIST_PERMISSIONS: FrozenSet[str] = frozenset(
         "resolve_owned_handoff",
         "escalate_owned_handoff",
         "view_own_workload",
+        "view_followups",
+        "record_consultation_completion",
+        "record_followup_provenance",
+        "issue_synthetic_access_code",
+        "assist_followup_rebooking",
     }
 )
 
@@ -38,6 +43,10 @@ SUPERVISOR_PERMISSIONS: FrozenSet[str] = RECEPTIONIST_PERMISSIONS | frozenset(
         "escalate_any_handoff",
         "view_audit_history",
         "manage_staff_status",
+        "amend_followup",
+        "manage_followup_intervention",
+        "trigger_demo_reminders",
+        "revoke_access_credentials",
     }
 )
 

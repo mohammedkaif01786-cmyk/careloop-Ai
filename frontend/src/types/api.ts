@@ -102,6 +102,199 @@ export interface AvailableSlotItem {
   display_label_ist: string;
 }
 
+export type FamilyRelationship =
+  | "self"
+  | "mother"
+  | "father"
+  | "spouse"
+  | "brother"
+  | "sister"
+  | "child"
+  | "other";
+
+export interface ActivePatientContextSummary {
+  context_id: string;
+  session_id: string;
+  patient_id?: string | null;
+  caller_patient_id?: string | null;
+  relationship: FamilyRelationship;
+  patient_mode: "new" | "returning" | "authorized_family";
+  authorization_status:
+    | "pending"
+    | "authorized_self"
+    | "authorized_representative"
+    | "authorized_guardian"
+    | "authorized_returning"
+    | "revoked"
+    | "declined";
+  representative_consent_given: boolean;
+  minor_guardian_confirmed: boolean;
+  display_name?: string | null;
+  mrn?: string | null;
+  active_request_label?: string | null;
+  active_followup_id?: string | null;
+}
+
+export interface ConversationAppointmentSummaryItem {
+  appointment_id: string;
+  operation_id: string;
+  patient_id: string;
+  patient_name: string;
+  relationship: FamilyRelationship;
+  provider_id: string;
+  provider_name: string;
+  specialty: string;
+  clinic_id: string;
+  clinic_name: string;
+  slot_start_utc: string;
+  slot_end_utc: string;
+  slot_start_ist: string;
+  slot_label_ist: string;
+  status: string;
+  attendance_status: string;
+  followup_id?: string | null;
+  verified_post_commit: boolean;
+}
+
+export interface ConversationAppointmentSummaryResponse {
+  session_id: string;
+  active_patient_id?: string | null;
+  caller_patient_id?: string | null;
+  total_verified: number;
+  appointments: ConversationAppointmentSummaryItem[];
+}
+
+export interface SwitchPatientContextRequest {
+  mode: "self_new_booking" | "new_family_member" | "returning_patient";
+  relationship: FamilyRelationship;
+  representative_consent_given?: boolean | null;
+  minor_guardian_confirmed?: boolean | null;
+  access_code?: string | null;
+  preferred_language?: string;
+}
+
+export interface SwitchPatientContextResponse {
+  active_context: ActivePatientContextSummary;
+  fsm_state: string;
+  workflow_stage: WorkflowStage;
+  collected_fields: Record<string, unknown>;
+  pending_confirmation_cleared: boolean;
+  message: string;
+}
+
+export interface NotificationPreferenceResponse {
+  patient_id: string;
+  reminder_consent_status: string;
+  consent_recorded_at?: string | null;
+  consent_revoked_at?: string | null;
+  preferred_channel: string;
+  browser_push_opt_in: boolean;
+  sms_opt_in: boolean;
+  whatsapp_opt_in: boolean;
+  email_opt_in: boolean;
+  snoozed_until?: string | null;
+  channel_availability_note?: string;
+}
+
+export interface FollowupItem {
+  id: string;
+  patient_id: string;
+  patient_name: string;
+  patient_mrn?: string | null;
+  source_appointment_id: string;
+  source_consultation_completed_at: string;
+  provider_id: string;
+  provider_name: string;
+  clinic_id: string;
+  clinic_name: string;
+  specialty: string;
+  recorded_by_staff_id: string;
+  clinician_instruction_provenance: string;
+  instruction_type: "specific_date" | "after_days" | "after_weeks" | "after_months" | "conditional";
+  interval_value?: number | null;
+  condition_code?: string | null;
+  condition_label?: string | null;
+  patient_reported_ready: boolean;
+  patient_reported_ready_at?: string | null;
+  recommended_date_ist?: string | null;
+  recommended_date_display?: string | null;
+  window_start_ist?: string | null;
+  window_end_ist?: string | null;
+  status:
+    | "awaiting_clarification"
+    | "scheduled"
+    | "due"
+    | "booking_in_progress"
+    | "appointment_booked"
+    | "completed"
+    | "overdue"
+    | "withdrawn"
+    | "cancelled";
+  linked_appointment_id?: string | null;
+  linked_operation_id?: string | null;
+  requires_staff_intervention: boolean;
+  intervention_reason?: string | null;
+  preferred_doctor_unavailable: boolean;
+  allow_alternative_provider: boolean;
+  reminder_consent_status: string;
+  pending_reminder_jobs: number;
+  sent_notifications: number;
+  amended_count: number;
+  amendment_reason?: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PatientNotificationItem {
+  id: string;
+  followup_id: string;
+  patient_id: string;
+  channel: string;
+  delivery_status: string;
+  title_en: string;
+  title_hi: string;
+  title_kn: string;
+  body_en: string;
+  body_hi: string;
+  body_kn: string;
+  recommended_date_ist?: string | null;
+  recommended_date_display?: string | null;
+  followup_status?: string | null;
+  specialty?: string | null;
+  provider_name?: string | null;
+  is_read: boolean;
+  read_at?: string | null;
+  created_at: string;
+}
+
+export interface NotificationInboxResponse {
+  patient_id: string;
+  unread_count: number;
+  notifications: PatientNotificationItem[];
+  preferences: NotificationPreferenceResponse;
+  followups: FollowupItem[];
+}
+
+export interface VerifyReturningPatientResponse {
+  verified: boolean;
+  active_context: ActivePatientContextSummary;
+  fsm_state: string;
+  workflow_stage: WorkflowStage;
+  appointments: ConversationAppointmentSummaryItem[];
+  followups: FollowupItem[];
+  message: string;
+}
+
+export interface FollowupRebookStartResponse {
+  followup: FollowupItem;
+  same_doctor_available: boolean;
+  slots: AvailableSlotItem[];
+  alternative_slots: AvailableSlotItem[];
+  availability_notice: string;
+  requires_staff_assistance: boolean;
+}
+
 export interface BookingOperationResponse {
   operation_id: string;
   status:
@@ -190,6 +383,7 @@ export interface ConversationTurnRequest {
   confirmation_token?: string | null;
   confirm_decision?: "confirm" | "reject" | null;
   registration_data?: StructuredRegistrationInput | null;
+  followup_id?: string | null;
 }
 
 export interface ConversationTurnResponse {
@@ -206,6 +400,9 @@ export interface ConversationTurnResponse {
   recovery_pending: boolean;
   nlu_status: string;
   response_language?: string;
+  active_context?: ActivePatientContextSummary | null;
+  session_appointments?: ConversationAppointmentSummaryItem[];
+  synthetic_access_code?: string | null;
 }
 
 export interface EmergencyGuidanceAlert {

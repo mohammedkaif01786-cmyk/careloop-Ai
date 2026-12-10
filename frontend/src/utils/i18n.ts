@@ -486,6 +486,58 @@ export interface PatientPortalUiCopy {
     recognizedPrefix: (raw: string) => string;
     phoneFormHint: string;
   };
+  lifecycle: {
+    currentlyBookingFor: string;
+    relationshipLabel: string;
+    authorizationLabel: string;
+    separateProfileNote: string;
+    unregisteredLabel: string;
+    switchPatientBtn: string;
+    closeSwitcherBtn: string;
+    newPatientModeBtn: string;
+    returningPatientModeBtn: string;
+    familyMemberModeBtn: string;
+    bookAnotherSelfBtn: string;
+    accessCodeLabel: string;
+    accessCodePlaceholder: string;
+    verifyReturningBtn: string;
+    returningPrivacyNote: string;
+    selectRelationshipLabel: string;
+    repConsentLabel: string;
+    guardianConsentLabel: string;
+    startFamilyNewBtn: string;
+    startFamilyReturningBtn: string;
+    postBookingTitle: string;
+    postBookingSubtitle: string;
+    bookFollowupBtn: string;
+    viewAppointmentsBtn: string;
+    speakStaffBtn: string;
+    endConversationBtn: string;
+    endConversationMsg: string;
+    verifiedAppointmentsTitle: string;
+    verifiedAppointmentsEmpty: string;
+    inboxTitle: string;
+    unreadLabel: (count: number) => string;
+    reminderConsentTitle: string;
+    reminderConsentStatusLabel: string;
+    grantRemindersBtn: string;
+    declineRemindersBtn: string;
+    revokeRemindersBtn: string;
+    snooze24hBtn: string;
+    inAppChannelNote: string;
+    recommendedDateLabel: string;
+    followupStatusLabel: string;
+    bookFollowupActionBtn: string;
+    notifyReadyBtn: string;
+    markReadBtn: string;
+    noNotificationsYet: string;
+    syntheticPassBannerTitle: string;
+    syntheticPassBannerNote: string;
+    relationships: Record<string, string>;
+    authStatuses: Record<string, string>;
+    followupStatuses: Record<string, string>;
+    reminderConsents: Record<string, string>;
+  };
 }
 
 const EN_UI: PatientPortalUiCopy = {
@@ -805,6 +857,90 @@ const EN_UI: PatientPortalUiCopy = {
     uncertainPhone: "Converted spoken number words for review — please check the mobile digits below.",
     recognizedPrefix: (raw) => `Heard "${raw}" — formatted for review.`,
     phoneFormHint: " You can also enter your 10-digit number in the Mobile Number field above.",
+  },
+  lifecycle: {
+    currentlyBookingFor: "Currently assisting",
+    relationshipLabel: "Relationship",
+    authorizationLabel: "Authorization",
+    separateProfileNote: "Separate patient profile active",
+    unregisteredLabel: "New Intake (Not Yet Registered)",
+    switchPatientBtn: "Switch Patient / Returning",
+    closeSwitcherBtn: "Hide Switcher",
+    newPatientModeBtn: "I am a New Patient",
+    returningPatientModeBtn: "Returning Patient (Access Code)",
+    familyMemberModeBtn: "Book for Family Member",
+    bookAnotherSelfBtn: "Book Another for Myself",
+    accessCodeLabel: "Synthetic Returning Access Code",
+    accessCodePlaceholder: "e.g. CL-XXXX-XXXX-XXXX-XXXX",
+    verifyReturningBtn: "Verify Returning Access",
+    returningPrivacyNote: "For privacy, returning records require your synthetic access code — phone or name lookup alone is disabled.",
+    selectRelationshipLabel: "Relationship to Caller",
+    repConsentLabel: "I confirm I have this family member's permission to register or manage their appointment.",
+    guardianConsentLabel: "I confirm parent or guardian authorization for this child's synthetic appointment.",
+    startFamilyNewBtn: "Register Family Member (New Profile)",
+    startFamilyReturningBtn: "Verify Family Member Access Code",
+    postBookingTitle: "Is there anything else I can help you with?",
+    postBookingSubtitle: "Choose how you would like to continue your visit smoothly:",
+    bookFollowupBtn: "Book Recommended Follow-Up",
+    viewAppointmentsBtn: "View Verified Appointments",
+    speakStaffBtn: "Speak to Hospital Staff",
+    endConversationBtn: "End Conversation",
+    endConversationMsg: "Thank you, that is all",
+    verifiedAppointmentsTitle: "Verified Appointments in This Conversation",
+    verifiedAppointmentsEmpty: "No verified appointments recorded yet in this conversation.",
+    inboxTitle: "Follow-Up & Reminder Inbox",
+    unreadLabel: (count) => `${count} unread`,
+    reminderConsentTitle: "Follow-Up Reminder Consent",
+    reminderConsentStatusLabel: "Status",
+    grantRemindersBtn: "Enable In-App Reminders",
+    declineRemindersBtn: "No Reminders",
+    revokeRemindersBtn: "Opt Out of Reminders",
+    snooze24hBtn: "Remind Me Later (24h)",
+    inAppChannelNote: "Genuine persistent in-app reminders active here. External SMS/WhatsApp dispatch is not active in prototype mode.",
+    recommendedDateLabel: "Recommended Date",
+    followupStatusLabel: "Follow-Up Status",
+    bookFollowupActionBtn: "Book Recommended Follow-Up",
+    notifyReadyBtn: "Notify Reception I Am Ready",
+    markReadBtn: "Mark Read",
+    noNotificationsYet: "No in-app notifications yet.",
+    syntheticPassBannerTitle: "Save Your Synthetic Returning Access Code",
+    syntheticPassBannerNote: "Keep this synthetic demo code to verify returning check-in or authorized family bookings later:",
+    relationships: {
+      self: "Self",
+      mother: "Mother",
+      father: "Father",
+      spouse: "Spouse",
+      brother: "Brother",
+      sister: "Sister",
+      child: "Child",
+      other: "Family Member",
+    },
+    authStatuses: {
+      pending: "Verification Pending",
+      authorized_self: "Authorized Patient",
+      authorized_representative: "Authorized Family Representative",
+      authorized_guardian: "Authorized Parent / Guardian",
+      authorized_returning: "Verified Returning Patient",
+      revoked: "Authorization Revoked",
+      declined: "Permission Declined",
+    },
+    followupStatuses: {
+      awaiting_clarification: "Awaiting Clarification / Readiness",
+      scheduled: "Scheduled",
+      due: "Due Now",
+      booking_in_progress: "Booking In Progress",
+      appointment_booked: "Follow-Up Booked",
+      completed: "Consultation Completed",
+      overdue: "Overdue — Review Recommended",
+      withdrawn: "Withdrawn",
+      cancelled: "Cancelled",
+    },
+    reminderConsents: {
+      not_requested: "Not Set",
+      granted: "Enabled (In-App)",
+      declined: "Declined",
+      revoked: "Opted Out",
+    },
   },
 };
 
@@ -1126,6 +1262,90 @@ const HI_UI: PatientPortalUiCopy = {
     recognizedPrefix: (raw) => `"${raw}" को जांच के लिए व्यवस्थित किया गया।`,
     phoneFormHint: " आप ऊपर मोबाइल नंबर बॉक्स में भी सीधे 10 अंक लिख सकते हैं।",
   },
+  lifecycle: {
+    currentlyBookingFor: "वर्तमान मरीज़",
+    relationshipLabel: "संबंध",
+    authorizationLabel: "अनुमति स्थिति",
+    separateProfileNote: "अलग रोगी प्रोफ़ाइल सक्रिय",
+    unregisteredLabel: "नया पंजीकरण (प्रतीक्षित)",
+    switchPatientBtn: "मरीज़ बदलें / पुनः प्रवेश",
+    closeSwitcherBtn: "पैनल बंद करें",
+    newPatientModeBtn: "मैं नया मरीज़ हूँ",
+    returningPatientModeBtn: "पुनः आने वाला मरीज़ (कोड)",
+    familyMemberModeBtn: "परिवार के सदस्य के लिए बुक करें",
+    bookAnotherSelfBtn: "अपने लिए एक और अपॉइंटमेंट",
+    accessCodeLabel: "सिंथेटिक रिटर्निंग एक्सेस कोड",
+    accessCodePlaceholder: "जैसे: CL-XXXX-XXXX-XXXX-XXXX",
+    verifyReturningBtn: "एक्सेस कोड सत्यापित करें",
+    returningPrivacyNote: "गोपनीयता के लिए केवल नाम या मोबाइल से पुराने रिकॉर्ड नहीं दिखाए जाते; कृपया अपना सिंथेटिक एक्सेस कोड दर्ज करें।",
+    selectRelationshipLabel: "आपसे संबंध",
+    repConsentLabel: "मैं पुष्टि करता/करती हूँ कि मेरे पास इस परिवार के सदस्य की ओर से पंजीकरण और बुकिंग की अनुमति है।",
+    guardianConsentLabel: "मैं इस बच्चे के अपॉइंटमेंट के लिए माता-पिता या अभिभावक अनुमति की पुष्टि करता/करती हूँ।",
+    startFamilyNewBtn: "परिवार के सदस्य का नया पंजीकरण शुरू करें",
+    startFamilyReturningBtn: "परिवार के सदस्य का कोड सत्यापित करें",
+    postBookingTitle: "क्या मैं आपकी कोई और सहायता कर सकती हूँ?",
+    postBookingSubtitle: "आगे बढ़ने के लिए नीचे दिया कोई विकल्प चुनें:",
+    bookFollowupBtn: "फॉलो-अप अपॉइंटमेंट बुक करें",
+    viewAppointmentsBtn: "सत्यापित अपॉइंटमेंट देखें",
+    speakStaffBtn: "अस्पताल स्टाफ से बात करें",
+    endConversationBtn: "बातचीत समाप्त करें",
+    endConversationMsg: "धन्यवाद, बस इतना ही",
+    verifiedAppointmentsTitle: "इस सत्र के सत्यापित अपॉइंटमेंट",
+    verifiedAppointmentsEmpty: "अभी तक कोई सत्यापित अपॉइंटमेंट दर्ज नहीं हुआ है।",
+    inboxTitle: "फॉलो-अप और रिमाइंडर इनबॉक्स",
+    unreadLabel: (count) => `${count} अपठित`,
+    reminderConsentTitle: "रिमाइंडर सहमति और प्राथमिकताएं",
+    reminderConsentStatusLabel: "स्थिति",
+    grantRemindersBtn: "इन-ऐप रिमाइंडर चालू करें",
+    declineRemindersBtn: "रिमाइंडर नहीं चाहिए",
+    revokeRemindersBtn: "रिमाइंडर बंद करें",
+    snooze24hBtn: "बाद में याद दिलाएं (24 घंटे)",
+    inAppChannelNote: "यहाँ वास्तविक इन-ऐप रिमाइंडर सक्रिय हैं। प्रोटोटाइप मोड में बाहरी SMS/WhatsApp नहीं भेजे जाते।",
+    recommendedDateLabel: "अनुशंसित तिथि",
+    followupStatusLabel: "फॉलो-अप स्थिति",
+    bookFollowupActionBtn: "सुझाया गया फॉलो-अप बुक करें",
+    notifyReadyBtn: "मैं तैयार हूँ — रिसेप्शन को बताएं",
+    markReadBtn: "पढ़ा हुआ चिह्नित करें",
+    noNotificationsYet: "अभी कोई इन-ऐप सूचना नहीं है।",
+    syntheticPassBannerTitle: "अपना सिंथेटिक रिटर्निंग एक्सेस कोड सुरक्षित रखें",
+    syntheticPassBannerNote: "भविष्य में पुनः प्रवेश या परिवार बुकिंग सत्यापित करने के लिए इस कोड को सहेजें:",
+    relationships: {
+      self: "स्वयं",
+      mother: "माता जी",
+      father: "पिता जी",
+      spouse: "जीवनसाथी",
+      brother: "भाई",
+      sister: "बहन",
+      child: "बच्चा",
+      other: "परिवार के सदस्य",
+    },
+    authStatuses: {
+      pending: "सत्यापन लंबित",
+      authorized_self: "अधिकृत मरीज़",
+      authorized_representative: "अधिकृत पारिवारिक प्रतिनिधि",
+      authorized_guardian: "अधिकृत अभिभावक",
+      authorized_returning: "सत्यापित पुनः आने वाले मरीज़",
+      revoked: "अनुमति रद्द",
+      declined: "अनुमति अस्वीकार",
+    },
+    followupStatuses: {
+      awaiting_clarification: "स्पष्टीकरण / तैयारी प्रतीक्षित",
+      scheduled: "निर्धारित",
+      due: "अभी देय",
+      booking_in_progress: "बुकिंग प्रगति पर",
+      appointment_booked: "फॉलो-अप बुक हो गया",
+      completed: "परामर्श पूर्ण",
+      overdue: "समय समाप्त — कृपया जांचें",
+      withdrawn: "वापस लिया गया",
+      cancelled: "रद्द",
+    },
+    reminderConsents: {
+      not_requested: "सेट नहीं",
+      granted: "सक्रिय (इन-ऐप)",
+      declined: "अस्वीकार",
+      revoked: "बंद",
+    },
+  },
 };
 
 const KN_UI: PatientPortalUiCopy = {
@@ -1445,6 +1665,90 @@ const KN_UI: PatientPortalUiCopy = {
     uncertainPhone: "ಧ್ವನಿಯ ಅಂಕೆಗಳನ್ನು ಪರಿವರ್ತಿಸಲಾಗಿದೆ — ಕಳುಹಿಸುವ ಮೊದಲು ದಯವಿಟ್ಟು ಕೆಳಗೆ ಮೊಬೈಲ್ ಸಂಖ್ಯೆಯನ್ನು ಪರಿಶೀಲಿಸಿ.",
     recognizedPrefix: (raw) => `"${raw}" ಅನ್ನು ಪರಿಶೀಲನೆಗಾಗಿ ಸರಿಪಡಿಸಲಾಗಿದೆ.`,
     phoneFormHint: " ನೀವು ಮೇಲಿನ ಮೊಬೈಲ್ ಸಂಖ್ಯೆ ಬಾಕ್ಸ್‌ನಲ್ಲಿಯೂ ನೇರವಾಗಿ 10 ಅಂಕೆಗಳನ್ನು ನಮೂದಿಸಬಹುದು.",
+  },
+  lifecycle: {
+    currentlyBookingFor: "ಪ್ರಸ್ತುತ ಸೇವೆ ಪಡೆಯುತ್ತಿರುವವರು",
+    relationshipLabel: "ಸಂಬಂಧ",
+    authorizationLabel: "ಅನುಮತಿ ಸ್ಥಿತಿ",
+    separateProfileNote: "ಪ್ರತ್ಯೇಕ ರೋಗಿ ಪ್ರೊಫೈಲ್ ಸಕ್ರಿಯ",
+    unregisteredLabel: "ಹೊಸ ನೋಂದಣಿ (ಬಾಕಿ)",
+    switchPatientBtn: "ರೋಗಿಯನ್ನು ಬದಲಿಸಿ / ಮರಳಿದ ರೋಗಿ",
+    closeSwitcherBtn: "ಪ್ಯಾನೆಲ್ ಮುಚ್ಚಿ",
+    newPatientModeBtn: "ನಾನು ಹೊಸ ರೋಗಿ",
+    returningPatientModeBtn: "ಹಿಂದೆ ಬಂದಿರುವ ರೋಗಿ (ಕೋಡ್)",
+    familyMemberModeBtn: "ಕುಟುಂಬದ ಸದಸ್ಯರಿಗೆ ಬುಕ್ ಮಾಡಿ",
+    bookAnotherSelfBtn: "ನನಗಾಗಿ ಮತ್ತೊಂದು ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್",
+    accessCodeLabel: "ಸಿಂಥೆಟಿಕ್ ಪ್ರವೇಶ ಕೋಡ್",
+    accessCodePlaceholder: "ಉದಾ: CL-XXXX-XXXX-XXXX-XXXX",
+    verifyReturningBtn: "ಪ್ರವೇಶ ಕೋಡ್ ಪರಿಶೀಲಿಸಿ",
+    returningPrivacyNote: "ಗೌಪ್ಯತೆಗಾಗಿ ಫೋನ್ ಅಥವಾ ಹೆಸರಿನ ಮೂಲಕ ಹಳೆಯ ದಾಖಲೆಗಳನ್ನು ತೋರಿಸಲಾಗುವುದಿಲ್ಲ; ದಯವಿಟ್ಟು ನಿಮ್ಮ ಸಿಂಥೆಟಿಕ್ ಪ್ರವೇಶ ಕೋಡ್ ನಮೂದಿಸಿ.",
+    selectRelationshipLabel: "ನಿಮ್ಮೊಂದಿಗಿನ ಸಂಬಂಧ",
+    repConsentLabel: "ಈ ಕುಟುಂಬದ ಸದಸ್ಯರ ಪರವಾಗಿ ನೋಂದಾಯಿಸಲು ಮತ್ತು ಬುಕ್ ಮಾಡಲು ನನಗೆ ಅವರ ಅನುಮತಿ ಇದೆ ಎಂದು ದೃಢೀಕರಿಸುತ್ತೇನೆ.",
+    guardianConsentLabel: "ಈ ಮಗುವಿನ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಾಗಿ ಪೋಷಕರ ಅನುಮತಿಯನ್ನು ನಾನು ದೃಢೀಕರಿಸುತ್ತೇನೆ.",
+    startFamilyNewBtn: "ಕುಟುಂಬದ ಸದಸ್ಯರ ಹೊಸ ನೋಂದಣಿ ಪ್ರಾರಂಭಿಸಿ",
+    startFamilyReturningBtn: "ಕುಟುಂಬದ ಸದಸ್ಯರ ಕೋಡ್ ಪರಿಶೀಲಿಸಿ",
+    postBookingTitle: "ನಿಮಗೆ ಇನ್ನು ಏನಾದರೂ ಸಹಾಯ ಬೇಕೇ?",
+    postBookingSubtitle: "ಮುಂದುವರಿಯಲು ಕೆಳಗಿನ ಆಯ್ಕೆಯನ್ನು ಬಳಸಿ:",
+    bookFollowupBtn: "ಶಿಫಾರಸು ಮಾಡಿದ ಫಾಲೋ-ಅಪ್ ಬುಕ್ ಮಾಡಿ",
+    viewAppointmentsBtn: "ಪರಿಶೀಲಿಸಿದ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳನ್ನು ನೋಡಿ",
+    speakStaffBtn: "ಆಸ್ಪತ್ರೆ ಸಿಬ್ಬಂದಿಯೊಂದಿಗೆ ಮಾತನಾಡಿ",
+    endConversationBtn: "ಸಂಭಾಷಣೆ ಮುಗಿಸಿ",
+    endConversationMsg: "ಧನ್ಯವಾದ, ಇಷ್ಟೇ ಸಾಕು",
+    verifiedAppointmentsTitle: "ಈ ಸಂಭಾಷಣೆಯಲ್ಲಿನ ಪರಿಶೀಲಿಸಿದ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳು",
+    verifiedAppointmentsEmpty: "ಈ ಸಂಭಾಷಣೆಯಲ್ಲಿ ಇನ್ನೂ ಯಾವುದೇ ಪರಿಶೀಲಿಸಿದ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಳು ದಾಖಲಾಗಿಲ್ಲ.",
+    inboxTitle: "ಫಾಲೋ-ಅಪ್ ಮತ್ತು ಜ್ಞಾಪನೆ ಇನ್‌ಬಾಕ್ಸ್",
+    unreadLabel: (count) => `${count} ಓದದಿರುವವು`,
+    reminderConsentTitle: "ಜ್ಞಾಪನೆ ಸಮ್ಮತಿ ಮತ್ತು ಆದ್ಯತೆಗಳು",
+    reminderConsentStatusLabel: "ಸ್ಥಿತಿ",
+    grantRemindersBtn: "ಇನ್-ಆಪ್ ಜ್ಞಾಪನೆಗಳನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಿ",
+    declineRemindersBtn: "ಜ್ಞಾಪನೆಗಳು ಬೇಡ",
+    revokeRemindersBtn: "ಜ್ಞಾಪನೆಗಳನ್ನು ನಿಲ್ಲಿಸಿ",
+    snooze24hBtn: "ನಂತರ ನೆನಪಿಸಿ (24 ಗಂಟೆ)",
+    inAppChannelNote: "ಇಲ್ಲಿ ನೈಜ ಇನ್-ಆಪ್ ಜ್ಞಾಪನೆಗಳು ಸಕ್ರಿಯವಾಗಿವೆ. ಪ್ರೋಟೋಟೈಪ್ ಮೋಡ್‌ನಲ್ಲಿ ಬಾಹ್ಯ SMS/WhatsApp ಕಳುಹಿಸಲಾಗುವುದಿಲ್ಲ.",
+    recommendedDateLabel: "ಶಿಫಾರಸು ಮಾಡಿದ ದಿನಾಂಕ",
+    followupStatusLabel: "ಫಾಲೋ-ಅಪ್ ಸ್ಥಿತಿ",
+    bookFollowupActionBtn: "ಶಿಫಾರಸು ಮಾಡಿದ ಫಾಲೋ-ಅಪ್ ಬುಕ್ ಮಾಡಿ",
+    notifyReadyBtn: "ನಾನು ಸಿದ್ಧ — ರಿಸೆಪ್ಷನ್‌ಗೆ ತಿಳಿಸಿ",
+    markReadBtn: "ಓದಿದಂತೆ ಗುರುತಿಸಿ",
+    noNotificationsYet: "ಇನ್ನೂ ಯಾವುದೇ ಇನ್-ಆಪ್ ಜ್ಞಾಪನೆಗಳಿಲ್ಲ.",
+    syntheticPassBannerTitle: "ನಿಮ್ಮ ಸಿಂಥೆಟಿಕ್ ಪ್ರವೇಶ ಕೋಡ್ ಅನ್ನು ಸುರಕ್ಷಿತವಾಗಿಡಿ",
+    syntheticPassBannerNote: "ಮುಂದೆ ಮರಳಿ ಪರಿಶೀಲನೆ ಅಥವಾ ಕುಟುಂಬ ಬುಕಿಂಗ್‌ಗಾಗಿ ಈ ಕೋಡ್ ಅನ್ನು ಉಳಿಸಿ:",
+    relationships: {
+      self: "ಸ್ವತಃ",
+      mother: "ತಾಯಿ",
+      father: "ತಂದೆ",
+      spouse: "ಸಂಗಾತಿ",
+      brother: "ಸಹೋದರ",
+      sister: "ಸಹೋದರಿ",
+      child: "ಮಗು",
+      other: "ಕುಟುಂಬದ ಸದಸ್ಯರು",
+    },
+    authStatuses: {
+      pending: "ಪರಿಶೀಲನೆ ಬಾಕಿ",
+      authorized_self: "ಅಧಿಕೃತ ರೋಗಿ",
+      authorized_representative: "ಅಧಿಕೃತ ಕುಟುಂಬ ಪ್ರತಿನಿಧಿ",
+      authorized_guardian: "ಅಧಿಕೃತ ಪೋಷಕರು",
+      authorized_returning: "ಪರಿಶೀಲಿಸಿದ ಮರಳಿದ ರೋಗಿ",
+      revoked: "ಅನುಮತಿ ರದ್ದುಗೊಂಡಿದೆ",
+      declined: "ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ",
+    },
+    followupStatuses: {
+      awaiting_clarification: "ಸ್ಪಷ್ಟೀಕರಣ / ಸಿದ್ಧತೆ ಬಾಕಿ",
+      scheduled: "ನಿಗದಿತ",
+      due: "ಈಗ ಬಾಕಿ ಇದೆ",
+      booking_in_progress: "ಬುಕಿಂಗ್ ಪ್ರಗತಿಯಲ್ಲಿದೆ",
+      appointment_booked: "ಫಾಲೋ-ಅಪ್ ಬುಕ್ ಆಗಿದೆ",
+      completed: "ಸಮಾಲೋಚನೆ ಪೂರ್ಣ",
+      overdue: "ಅವಧಿ ಮೀರಿದೆ — ಪರಿಶೀಲಿಸಿ",
+      withdrawn: "ಹಿಂಪಡೆಯಲಾಗಿದೆ",
+      cancelled: "ರದ್ದು",
+    },
+    reminderConsents: {
+      not_requested: "ಸೆಟ್ ಆಗಿಲ್ಲ",
+      granted: "ಸಕ್ರಿಯ (ಇನ್-ಆಪ್)",
+      declined: "ನಿರಾಕರಿಸಲಾಗಿದೆ",
+      revoked: "ನಿಲ್ಲಿಸಲಾಗಿದೆ",
+    },
   },
 };
 

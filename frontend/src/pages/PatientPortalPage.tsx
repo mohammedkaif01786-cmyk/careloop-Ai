@@ -2,18 +2,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, careloopApi } from "../api/client";
 import { EmergencyGuidanceBanner } from "../components/EmergencyGuidanceBanner";
 import { JourneyProgress } from "../components/JourneyProgress";
+import { PatientLifecyclePanel } from "../components/PatientLifecyclePanel";
 import { RecoveryAndSessionDrawer } from "../components/RecoveryAndSessionDrawer";
 import { RequestJourneyTimeline } from "../components/RequestJourneyTimeline";
 import { StageActionPanel, type TurnDispatchOptions } from "../components/StageActionPanel";
 import { VoiceControlsBar } from "../components/VoiceControlsBar";
 import type {
+  ActivePatientContextSummary,
   AvailableSlotItem,
   BookingOperationResponse,
   ChatTranscriptEntry,
+  ConversationAppointmentSummaryItem,
   ConversationTurnRequest,
   ConversationTurnResponse,
   EmergencyGuidanceAlert,
+  FamilyRelationship,
   HandoffTicketResult,
+  NotificationInboxResponse,
   PendingConfirmationPayload,
   SessionRecoverResponse,
   SessionStatusResponse,
@@ -120,6 +125,13 @@ export function PatientPortalPage({
   const [bookingResult, setBookingResult] = useState<BookingOperationResponse | null>(null);
   const [handoffResult, setHandoffResult] = useState<HandoffTicketResult | null>(null);
   const [operationIdInput, setOperationIdInput] = useState("");
+  const [activeContext, setActiveContext] = useState<ActivePatientContextSummary | null>(null);
+  const [sessionAppointments, setSessionAppointments] = useState<
+    ConversationAppointmentSummaryItem[]
+  >([]);
+  const [notificationInbox, setNotificationInbox] = useState<NotificationInboxResponse | null>(null);
+  const [syntheticAccessCode, setSyntheticAccessCode] = useState<string | null>(null);
+  const [activeFollowupId, setActiveFollowupId] = useState<string | null>(null);
 
   const [emergencyAlert, setEmergencyAlert] = useState<EmergencyGuidanceAlert | null>(null);
   const [isLockedClinical, setIsLockedClinical] = useState(false);
@@ -458,6 +470,33 @@ export function PatientPortalPage({
     [],
   );
 
+  const syncLifecycleState = useCallback(async (sid: string, tok: string) => {
+    const genAtSync = sessionGenerationRef.current;
+    try {
+      const [ctxRes, apptsRes] = await Promise.all([
+        careloopApi.getActiveContext(sid, tok).catch(() => null),
+        careloopApi.getSessionAppointments(sid, tok).catch(() => null),
+      ]);
+      if (genAtSync !== sessionGenerationRef.current) return;
+      if (ctxRes) {
+        setActiveContext(ctxRes);
+      }
+      if (apptsRes?.appointments) {
+        setSessionAppointments(apptsRes.appointments);
+      }
+      if (ctxRes?.patient_id) {
+        const inboxRes = await careloopApi.getNotificationInbox(sid, tok).catch(() => null);
+        if (genAtSync === sessionGenerationRef.current && inboxRes) {
+          setNotificationInbox(inboxRes);
+        }
+      } else {
+        setNotificationInbox(null);
+      }
+    } catch {
+      // Non-fatal lifecycle sync
+    }
+  }, []);
+
   const applyRecoveredState = useCallback(
     (rec: SessionRecoverResponse, token: string, fallbackOperationId?: string) => {
       const s = rec.session;
@@ -560,9 +599,10 @@ export function PatientPortalPage({
           s.latest_recovery_operation?.recovery_pending ?? prev?.recovery_pending ?? false,
         nlu_status: "recovered_from_ledger",
       }));
+      void syncLifecycleState(s.session_id, token);
       return opId;
     },
-    [],
+    [syncLifecycleState],
   );
 
   const invalidateExpiredSession = useCallback(
@@ -584,6 +624,11 @@ export function PatientPortalPage({
       setBookingResult(null);
       setPendingRetry(null);
       setOperationIdInput("");
+      setActiveContext(null);
+      setSessionAppointments([]);
+      setNotificationInbox(null);
+      setSyntheticAccessCode(null);
+      setActiveFollowupId(null);
       confirmIdemKeysRef.current = {};
       setErrorBanner(bannerMsg);
       setStageError(bannerMsg);
@@ -911,6 +956,33 @@ export function PatientPortalPage({
           }
           if (data.safety_status.is_locked_clinical) {
             setIsLockedClinical(true);
+          }
+
+          if (data.active_context) {
+            setActiveContext(data.active_context);
+          }
+          if (data.session_appointments) {
+            setSessionAppointments(data.session_appointments);
+          }
+          if (data.synthetic_access_code) {
+            setSyntheticAccessCode(data.synthetic_access_code);
+          }
+          if (data.booking_verification_status?.verified_post_commit) {
+            setActiveFollowupId(null);
+          }
+          if (data.session_state.patient_id) {
+            void careloopApi
+              .getNotificationInbox(creds.id, creds.token)
+              .then((inboxRes) => {
+                if (genAtStart === sessionGenerationRef.current) {
+                  setNotificationInbox(inboxRes);
+                }
+              })
+              .catch(() => {
+                // Non-fatal inbox sync
+              });
+          } else {
+            setNotificationInbox(null);
           }
 
           const bookedComplete = Boolean(
@@ -1621,6 +1693,10 @@ export function PatientPortalPage({
         );
       }
       const curUi = getUiCopy(speechLocaleRef.current);
+      if (op.verified_post_commit) {
+        setActiveFollowupId(null);
+        void syncLifecycleState(sessionId, sessionToken);
+      }
       appendMessage({
         role: "system",
         text: curUi.notices.statusUpdated(
@@ -1670,9 +1746,343 @@ export function PatientPortalPage({
     setLastLiveAssistantReply(null);
     setVoiceNotice(null);
     setInputChannelForDraft("text");
+    setActiveContext(null);
+    setSessionAppointments([]);
+    setNotificationInbox(null);
+    setSyntheticAccessCode(null);
+    setActiveFollowupId(null);
     confirmIdemKeysRef.current = {};
     setTranscript([]);
   };
+
+  const applyContextSwitchResult = useCallback(
+    async (
+      sid: string,
+      tok: string,
+      res: {
+        active_context: ActivePatientContextSummary;
+        fsm_state: string;
+        workflow_stage: WorkflowStage;
+        collected_fields: Record<string, unknown>;
+        message: string;
+      },
+    ) => {
+      setActiveContext(res.active_context);
+      setPendingConfirmation(null);
+      setBookingResult(null);
+      setHandoffResult(null);
+      setAvailableSlots([]);
+      setActiveFollowupId(res.active_context.active_followup_id ?? null);
+      setLastTurnResponse((prev) => ({
+        assistant_message: res.message,
+        session_state: {
+          fsm_state: res.fsm_state,
+          workflow_stage: res.workflow_stage,
+          consent_status: prev?.session_state.consent_status ?? sessionStatus?.consent_status ?? "granted",
+          patient_id: res.active_context.patient_id ?? null,
+          last_checkpoint_seq: (prev?.session_state.last_checkpoint_seq ?? 0) + 1,
+        },
+        collected_fields: res.collected_fields ?? {},
+        missing_fields: [],
+        available_slots: [],
+        pending_confirmation: null,
+        permitted_next_action: "continue",
+        safety_status: prev?.safety_status ?? {
+          classification: "administrative_request",
+          is_locked_clinical: isLockedClinical,
+          emergency_guidance_shown: Boolean(emergencyAlert),
+          emergency_guidance_code: emergencyAlert?.code ?? null,
+          guidance_message: emergencyAlert?.message ?? null,
+        },
+        handoff_status: null,
+        booking_verification_status: null,
+        recovery_pending: false,
+        nlu_status: "lifecycle_context_switch",
+        active_context: res.active_context,
+      }));
+      appendMessage({
+        role: "assistant",
+        text: res.message,
+        workflowStage: res.workflow_stage,
+      });
+      await syncLifecycleState(sid, tok);
+    },
+    [appendMessage, emergencyAlert, isLockedClinical, sessionStatus?.consent_status, syncLifecycleState],
+  );
+
+  const handleBookAnotherSelf = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    setErrorBanner(null);
+    setStageError(null);
+    try {
+      const creds = await ensureSession();
+      const res = await careloopApi.switchPatientContext(
+        creds.id,
+        {
+          mode: "self_new_booking",
+          relationship: "self",
+          preferred_language: speechLocaleRef.current,
+        },
+        creds.token,
+      );
+      await applyContextSwitchResult(creds.id, creds.token, res);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  }, [applyContextSwitchResult, busy, ensureSession, handleError]);
+
+  const handleSwitchNewFamily = useCallback(
+    async (params: {
+      relationship: FamilyRelationship;
+      representativeConsent: boolean;
+      minorGuardianConsent: boolean;
+    }) => {
+      if (busy) return;
+      setBusy(true);
+      setErrorBanner(null);
+      setStageError(null);
+      try {
+        const creds = await ensureSession();
+        const res = await careloopApi.switchPatientContext(
+          creds.id,
+          {
+            mode: "new_family_member",
+            relationship: params.relationship,
+            representative_consent_given: params.representativeConsent,
+            minor_guardian_confirmed: params.minorGuardianConsent,
+            preferred_language: speechLocaleRef.current,
+          },
+          creds.token,
+        );
+        await applyContextSwitchResult(creds.id, creds.token, res);
+      } catch (err) {
+        handleError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyContextSwitchResult, busy, ensureSession, handleError],
+  );
+
+  const handleVerifyReturning = useCallback(
+    async (params: {
+      accessCode: string;
+      relationship: FamilyRelationship;
+      representativeConsent?: boolean;
+      minorGuardianConsent?: boolean;
+    }) => {
+      if (busy) return;
+      setBusy(true);
+      setErrorBanner(null);
+      setStageError(null);
+      try {
+        const creds = await ensureSession();
+        const res = await careloopApi.verifyReturningPatient(
+          creds.id,
+          {
+            access_code: params.accessCode,
+            relationship: params.relationship,
+            representative_consent_given: params.representativeConsent,
+            minor_guardian_confirmed: params.minorGuardianConsent,
+          },
+          creds.token,
+        );
+        setActiveContext(res.active_context);
+        setSessionAppointments(res.appointments ?? []);
+        setPendingConfirmation(null);
+        setBookingResult(null);
+        setHandoffResult(null);
+        setAvailableSlots([]);
+        setActiveFollowupId(null);
+        setLastTurnResponse((prev) => ({
+          assistant_message: res.message,
+          session_state: {
+            fsm_state: res.fsm_state,
+            workflow_stage: res.workflow_stage,
+            consent_status: prev?.session_state.consent_status ?? sessionStatus?.consent_status ?? "granted",
+            patient_id: res.active_context.patient_id ?? null,
+            last_checkpoint_seq: (prev?.session_state.last_checkpoint_seq ?? 0) + 1,
+          },
+          collected_fields: {
+            full_name: res.active_context.display_name ?? undefined,
+          },
+          missing_fields: [],
+          available_slots: [],
+          pending_confirmation: null,
+          permitted_next_action: "select_department",
+          safety_status: prev?.safety_status ?? {
+            classification: "administrative_request",
+            is_locked_clinical: isLockedClinical,
+            emergency_guidance_shown: Boolean(emergencyAlert),
+            emergency_guidance_code: emergencyAlert?.code ?? null,
+            guidance_message: emergencyAlert?.message ?? null,
+          },
+          handoff_status: null,
+          booking_verification_status: null,
+          recovery_pending: false,
+          nlu_status: "returning_patient_verified",
+          active_context: res.active_context,
+          session_appointments: res.appointments ?? [],
+        }));
+        appendMessage({
+          role: "assistant",
+          text: res.message,
+          workflowStage: res.workflow_stage,
+        });
+        await syncLifecycleState(creds.id, creds.token);
+      } catch (err) {
+        handleError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [appendMessage, busy, emergencyAlert, ensureSession, handleError, isLockedClinical, sessionStatus?.consent_status, syncLifecycleState],
+  );
+
+  const handleStartFollowupRebooking = useCallback(
+    async (followupId: string) => {
+      if (!sessionId || !sessionToken || busy) return;
+      setBusy(true);
+      setErrorBanner(null);
+      setStageError(null);
+      try {
+        const res = await careloopApi.startFollowupRebooking(sessionId, followupId, sessionToken);
+        const slotsToShow = res.slots.length > 0 ? res.slots : res.alternative_slots;
+        setActiveFollowupId(followupId);
+        setBookingResult(null);
+        setPendingConfirmation(null);
+        setHandoffResult(null);
+        setAvailableSlots(slotsToShow);
+        setLastTurnResponse((prev) => ({
+          assistant_message: res.availability_notice,
+          session_state: {
+            fsm_state: "SLOT_SELECTION",
+            workflow_stage: slotsToShow.length > 0 ? "SLOT_SELECTION" : "HANDOFF",
+            consent_status: prev?.session_state.consent_status ?? sessionStatus?.consent_status ?? "granted",
+            patient_id: res.followup.patient_id,
+            last_checkpoint_seq: (prev?.session_state.last_checkpoint_seq ?? 0) + 1,
+          },
+          collected_fields: {
+            ...(prev?.collected_fields ?? {}),
+            specialty: res.followup.specialty,
+            full_name: res.followup.patient_name,
+          },
+          missing_fields: [],
+          available_slots: slotsToShow,
+          pending_confirmation: null,
+          permitted_next_action: slotsToShow.length > 0 ? "select_slot" : "request_handoff",
+          safety_status: prev?.safety_status ?? {
+            classification: "administrative_request",
+            is_locked_clinical: isLockedClinical,
+            emergency_guidance_shown: false,
+            emergency_guidance_code: null,
+            guidance_message: null,
+          },
+          handoff_status: null,
+          booking_verification_status: null,
+          recovery_pending: false,
+          nlu_status: "followup_rebooking_slots",
+        }));
+        appendMessage({
+          role: "assistant",
+          text: res.availability_notice,
+          workflowStage: slotsToShow.length > 0 ? "SLOT_SELECTION" : "HANDOFF",
+        });
+        await syncLifecycleState(sessionId, sessionToken);
+      } catch (err) {
+        handleError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [appendMessage, busy, handleError, isLockedClinical, sessionId, sessionStatus?.consent_status, sessionToken, syncLifecycleState],
+  );
+
+  const handleReportConditionalReady = useCallback(
+    async (followupId: string) => {
+      if (!sessionId || !sessionToken || busy) return;
+      setBusy(true);
+      setErrorBanner(null);
+      try {
+        await careloopApi.reportConditionalFollowupReady(sessionId, followupId, sessionToken);
+        await syncLifecycleState(sessionId, sessionToken);
+      } catch (err) {
+        handleError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, handleError, sessionId, sessionToken, syncLifecycleState],
+  );
+
+  const handleUpdateReminderPreferences = useCallback(
+    async (action: "grant" | "decline" | "revoke") => {
+      if (!sessionId || !sessionToken || busy) return;
+      setBusy(true);
+      setErrorBanner(null);
+      try {
+        await careloopApi.updateNotificationPreferences(
+          sessionId,
+          { consent_action: action, preferred_channel: "in_app" },
+          sessionToken,
+        );
+        await syncLifecycleState(sessionId, sessionToken);
+      } catch (err) {
+        handleError(err);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, handleError, sessionId, sessionToken, syncLifecycleState],
+  );
+
+  const handleSnoozeReminders = useCallback(async () => {
+    if (!sessionId || !sessionToken || busy) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      await careloopApi.snoozeReminders(sessionId, 24, sessionToken);
+      await syncLifecycleState(sessionId, sessionToken);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, handleError, sessionId, sessionToken, syncLifecycleState]);
+
+  const handleMarkNotificationRead = useCallback(
+    async (notificationId: string) => {
+      if (!sessionId || !sessionToken) return;
+      try {
+        await careloopApi.markNotificationRead(sessionId, notificationId, sessionToken);
+        await syncLifecycleState(sessionId, sessionToken);
+      } catch (err) {
+        handleError(err);
+      }
+    },
+    [handleError, sessionId, sessionToken, syncLifecycleState],
+  );
+
+  const handleCloseConversationLifecycle = useCallback(async () => {
+    if (!sessionId || !sessionToken || busy) return;
+    setBusy(true);
+    setErrorBanner(null);
+    try {
+      await careloopApi.endConversation(sessionId, sessionToken);
+      handleEndConversation();
+      appendMessage({
+        role: "system",
+        text: getUiCopy(speechLocaleRef.current).lifecycle.endConversationMsg,
+      });
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  }, [appendMessage, busy, handleEndConversation, handleError, sessionId, sessionToken]);
 
   const hasUnresolvedOperation = hasUnresolvedOpState;
   const effectiveMachineState = resolveEffectiveVoiceMachineState({
@@ -1797,8 +2207,34 @@ export function PatientPortalPage({
       {/* Main Responsive Two-Column Workspace */}
       <div className="workspace-grid">
         <div className="workspace-primary">
+          <PatientLifecyclePanel
+            sessionId={sessionId}
+            stage={lastTurnResponse?.session_state.workflow_stage ?? null}
+            consentGranted={consentGranted}
+            isLockedClinical={isLockedClinical}
+            hasUnresolvedOperation={hasUnresolvedOperation}
+            busy={busy}
+            locale={speechLocale}
+            activeContext={activeContext}
+            sessionAppointments={sessionAppointments}
+            inbox={notificationInbox}
+            syntheticAccessCode={syntheticAccessCode}
+            onDismissAccessCode={() => setSyntheticAccessCode(null)}
+            onBookAnotherSelf={handleBookAnotherSelf}
+            onSwitchNewFamily={handleSwitchNewFamily}
+            onVerifyReturning={handleVerifyReturning}
+            onStartFollowupRebooking={handleStartFollowupRebooking}
+            onReportConditionalReady={handleReportConditionalReady}
+            onUpdateReminderPreferences={handleUpdateReminderPreferences}
+            onSnoozeReminders={handleSnoozeReminders}
+            onMarkNotificationRead={handleMarkNotificationRead}
+            onQuickMessage={handleQuickAction}
+            onEndConversation={handleCloseConversationLifecycle}
+          />
+
           {/* Guided Action Cards (Consent, Registration, Slots, Confirmation, Receipt) */}
           <StageActionPanel
+            key={`${sessionId ?? "none"}-${activeContext?.context_id ?? "default"}`}
             sessionId={sessionId}
             lastResponse={lastTurnResponse}
             pendingConfirmation={pendingConfirmation}
@@ -1812,6 +2248,8 @@ export function PatientPortalPage({
             availableSlots={availableSlots}
             handoffResult={handoffResult}
             locale={speechLocale}
+            activeFollowupId={activeFollowupId}
+            activeContextId={activeContext?.context_id ?? null}
             stageError={stageError}
             isLockedClinical={isLockedClinical}
             hasUnresolvedOperation={hasUnresolvedOperation}

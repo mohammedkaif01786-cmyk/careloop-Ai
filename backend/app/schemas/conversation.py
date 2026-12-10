@@ -7,6 +7,10 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.schemas.bookings import AvailableSlotItem, BookingOperationResponse
+from app.schemas.lifecycle import (
+    ActivePatientContextSummary,
+    ConversationAppointmentSummaryItem,
+)
 from app.schemas.safety import ClinicalClassification, HandoffTicketResult
 
 
@@ -33,6 +37,7 @@ class ConversationTurnRequest(BaseModel):
     confirm_decision: Optional[Literal["confirm", "reject"]] = None
     preferred_language: Optional[str] = Field(default="en-IN", max_length=16)
     registration_data: Optional[StructuredRegistrationInput] = None
+    followup_id: Optional[UUID] = None
 
 
 class SessionStageInfo(BaseModel):
@@ -93,3 +98,6 @@ class ConversationTurnResponse(BaseModel):
     recovery_pending: bool = False
     nlu_status: str = "not_invoked"
     response_language: str = "en-IN"
+    active_context: Optional[ActivePatientContextSummary] = None
+    session_appointments: List[ConversationAppointmentSummaryItem] = Field(default_factory=list)
+    synthetic_access_code: Optional[str] = None

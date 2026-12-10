@@ -1,7 +1,7 @@
 # CareLoop AI — Day 4 Handover Guide
 
-**From Branch:** `day3.5-intelligence-upgrade` (extending verified Day 3 `day3-complete-candidate` `c89b0da`)
-**Completed Baseline:** Day 1 Verified Action Engine + Day 2 Safety/Voice + Day 3 Autonomous Recovery Worker, Genuine Supabase GoTrue Auth, Accountable Handoff, Dual SLA & Analytics + Day 3.5 OpenAI (`gpt-5-nano`) / Gemini (`gemini-3.5-flash-lite`) NLU Routing, Smallest.ai (`lightning-v3.1` TTS & consent-gated `pulse` STT) Backend Proxy, Natural Receptionist Prompting, and Live Chrome QA (`360/768/1280/1440px`, `0` console errors).
+**From Branch:** `day3.6-patient-lifecycle` (extending verified Day 3.5 `fe11219` / Day 3 `day3-complete-candidate`)
+**Completed Baseline:** Day 1 Verified Action Engine + Day 2 Safety/Voice + Day 3 Autonomous Recovery Worker, Genuine Supabase GoTrue Auth, Accountable Handoff, Dual SLA & Analytics + Day 3.5 OpenAI (`gpt-5-nano`) / Gemini / Smallest.ai Integration + Day 3.6 Session Continuity, Returning-Patient Verification, Family Context Isolation, Clinician-Provenance Follow-Ups, In-App Reminder Worker (`run_recovery_worker.py`), One-Click Follow-Up Rebooking & Staff Follow-Up Command Centre.
 
 ---
 

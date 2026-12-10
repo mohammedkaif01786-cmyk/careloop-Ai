@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from uuid import UUID, uuid4
 
 import psycopg
@@ -76,6 +76,7 @@ def validate_and_stage_booking_proposal(
     session: Dict[str, Any],
     schedule_slot_id: UUID,
     reason: str,
+    followup_id: Optional[UUID] = None,
 ) -> Dict[str, Any]:
     """Step A & Step B: Validate booking preconditions and stage awaiting_confirmation action."""
     clean_reason = " ".join(reason.strip().split())
@@ -109,7 +110,7 @@ def validate_and_stage_booking_proposal(
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT fsm_state, is_locked_clinical, consent_status, patient_id
+            SELECT fsm_state, is_locked_clinical, consent_status, patient_id, active_context_id
             FROM conversation_sessions
             WHERE id = %s
             FOR UPDATE
@@ -144,6 +145,7 @@ def validate_and_stage_booking_proposal(
                 detail={"error": "consent_required", "message": "Active patient consent is required before booking."},
             )
         patient_id = fresh_sess.get("patient_id")
+        active_context_id = fresh_sess.get("active_context_id")
         if not patient_id:
             record_rejected_proposal(
                 conn,
@@ -157,6 +159,48 @@ def validate_and_stage_booking_proposal(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={"error": "registration_required", "message": "Patient registration is required before booking."},
             )
+        if active_context_id:
+            cur.execute(
+                "SELECT authorization_status FROM session_patient_contexts WHERE id = %s",
+                (str(active_context_id),),
+            )
+            ctx_row = cur.fetchone()
+            if ctx_row and ctx_row["authorization_status"] in {"revoked", "declined"}:
+                record_rejected_proposal(
+                    conn,
+                    session_id=session["id"],
+                    action_type="book_appointment",
+                    proposed_payload=proposed_payload,
+                    rejection_reason="patient_context_unauthorized",
+                )
+                conn.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"error": "patient_context_unauthorized", "message": "Patient authorization is inactive or declined."},
+                )
+        if followup_id is not None:
+            cur.execute(
+                """
+                SELECT id, patient_id, status
+                FROM patient_followups
+                WHERE id = %s AND patient_id = %s
+                """,
+                (str(followup_id), str(patient_id)),
+            )
+            fu_row = cur.fetchone()
+            if fu_row is None or fu_row["status"] in {"appointment_booked", "completed", "withdrawn", "cancelled"}:
+                record_rejected_proposal(
+                    conn,
+                    session_id=session["id"],
+                    action_type="book_appointment",
+                    proposed_payload=proposed_payload,
+                    rejection_reason="followup_ineligible",
+                )
+                conn.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"error": "followup_ineligible", "message": "Follow-up is not eligible for booking."},
+                )
 
     with conn.cursor() as cur:
         cur.execute(
@@ -250,6 +294,8 @@ def validate_and_stage_booking_proposal(
 
     normalized_payload = {
         "patient_id": str(patient_id),
+        "patient_context_id": str(active_context_id) if active_context_id else None,
+        "followup_id": str(followup_id) if followup_id else None,
         "provider_id": str(slot["provider_id"]),
         "provider_name": slot["provider_name"],
         "clinic_id": str(slot["clinic_id"]),
@@ -279,9 +325,10 @@ def validate_and_stage_booking_proposal(
             """
             INSERT INTO verified_actions (
                 operation_id, session_id, action_type, proposed_payload,
-                normalized_payload, status, confirmation_token_hash
+                normalized_payload, status, confirmation_token_hash,
+                patient_context_id, target_patient_id, followup_id
             )
-            VALUES (%s, %s, 'book_appointment', %s::jsonb, %s::jsonb, %s, %s)
+            VALUES (%s, %s, 'book_appointment', %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s)
             """,
             (
                 str(operation_id),
@@ -290,6 +337,9 @@ def validate_and_stage_booking_proposal(
                 json.dumps(normalized_payload),
                 ActionStatus.AWAITING_CONFIRMATION.value,
                 conf_hash,
+                str(active_context_id) if active_context_id else None,
+                str(patient_id),
+                str(followup_id) if followup_id else None,
             ),
         )
         pending_summary = {
