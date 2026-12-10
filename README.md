@@ -2,7 +2,27 @@
 
 **Team Crimson Codex — CODERED ’26 (Cassette Labs Track: Autonomous Hospital Receptionist)**
 
-CareLoop AI is a deterministic-first, voice-capable hospital receptionist and accountable request-management system built with **React (Vite + TypeScript)**, **FastAPI**, **Supabase PostgreSQL**, **OpenAI (`gpt-5-nano`) + Gemini (`gemini-3.5-flash-lite` / `gemini-3.5-flash`) + Deterministic NLU**, **Smallest.ai (`lightning-v3.1` TTS + `pulse` STT) + Browser Web Speech Fallback**, an **Autonomous PostgreSQL Recovery & SLA Worker**, and a **Role-Aware Staff Operations Command Centre** (`day3.5-intelligence-upgrade`).
+CareLoop AI is a deterministic-first, multilingual hospital receptionist and accountable request-management system built with **React (Vite + TypeScript)**, **FastAPI**, **Supabase PostgreSQL & Auth**, **OpenAI (`gpt-5-nano`) / Gemini / Deterministic NLU**, **Smallest.ai (`lightning-v3.1` TTS + `pulse` STT) + Browser Web Speech Fallback**, an **Autonomous PostgreSQL Recovery, SLA & Follow-Up Reminder Worker**, and a **Role-Aware Staff Operations Command Centre** (`release/codered-round2`).
+
+### Problem Statement & Product Solution
+- **Problem:** Hospital outpatient intake suffers from repetitive manual desk friction, missed follow-up visits, dropped/ambiguous appointment bookings, unsafe symptom-chat hallucinations, and language barriers across regional speakers.
+- **Solution:** CareLoop AI separates conversational understanding from deterministic clinical safety pre-screening (`112` Indian emergency lock before NLU), token-gated confirmation workflows (`No promise without proof` post-commit DB verification), multi-patient family isolation, clinician-provenance follow-ups, and accountable staff handoff queues with SLA tracking.
+
+### Repository, Hosting & Release Links
+- **Release Branch / Tag:** `release/codered-round2` (`codered26-round2-mvp`)
+- **GitHub Repository:** Pending interactive `gh` / GitHub remote setup by owner (private repo recommended; see [DEPLOYMENT_GUIDE.md](./docs/DEPLOYMENT_GUIDE.md))
+- **Hosted URLs (Render Blueprint Ready — [render.yaml](./render.yaml)):** Pending user Render login, isolated demo Supabase DB creation, and paid worker decision (`\$7/mo` Starter for continuous background worker); **Local Fallback Ready** (`http://127.0.0.1:5173/`, `http://127.0.0.1:5173/staff`, `http://127.0.0.1:8000/api/v1/health`).
+
+### Business Model & Scalability Roadmap
+- **Business Model Hypothesis:** B2B SaaS per-clinic monthly subscription + tiered automated patient engagement volume for Tier-1/2 multi-specialty clinics and diagnostic networks, reducing missed follow-ups and reception call overflow while keeping human staff in accountable oversight.
+- **Scalability Roadmap:** Stateless FastAPI horizontal scaling behind TLS load balancers, PostgreSQL `FOR UPDATE SKIP LOCKED` partitioned worker pools, `aws-0-ap-south-1` compute co-location, EHR/HL7 FHIR adapter layer, and supervised multilingual voice customization.
+
+---
+
+## Round 2 Release Documentation & Backlog
+- [ROUND2_RELEASE_REPORT.md](./docs/ROUND2_RELEASE_REPORT.md) — Complete MVP capability classification & release readiness gate.
+- [KNOWN_ISSUES.md](./docs/KNOWN_ISSUES.md) & [HACKATHON_24HR_BACKLOG.md](./docs/HACKATHON_24HR_BACKLOG.md) — Transparently preserved Round 2 manual acceptance defects (#1–#12) & P0/P1/P2 sprint plan.
+- [DEPLOYMENT_GUIDE.md](./docs/DEPLOYMENT_GUIDE.md), [ROUND2_DEMO_GUIDE.md](./docs/ROUND2_DEMO_GUIDE.md) & [RELEASE_SECURITY_CHECKLIST.md](./docs/RELEASE_SECURITY_CHECKLIST.md).
 
 ---
 
@@ -160,6 +180,6 @@ npm.cmd run build
   - **Multi-Provider NLU & Smallest.ai Voice (Day 3.5)**: OpenAI `gpt-5-nano` (`reasoning_effort="minimal"`), Gemini (`gemini-3.5-flash` / `gemini-3.5-flash-lite`), and Smallest.ai (`lightning-v3.1` TTS + consent-gated `pulse` STT) route safely through backend proxies with PII/secret redaction and browser/deterministic fallbacks. See [AI_PROVIDER_ARCHITECTURE.md](./docs/AI_PROVIDER_ARCHITECTURE.md) and [VOICE_PROVIDER_INTEGRATION.md](./docs/VOICE_PROVIDER_INTEGRATION.md).
   - **Privacy & Redaction Boundaries**: Local demographic intake (`demographic_parser.py` & `registration_data`) avoids sending routine registration details to external NLU providers, and pre-call regex sanitization blocks secret-like tokens; however, heuristic filtering on arbitrary free text does not guarantee complete privacy protection.
   - **Session Storage Trade-off**: Demonstration credentials (`sessionId`, `X-Session-Token`, staff tokens) are stored in browser `sessionStorage` (tab-scoped, vulnerable to XSS if untrusted scripts ran); production healthcare deployments should use `HttpOnly`, `Secure`, `SameSite` cookies.
-  - **Physical Hardware Pending**: Physical Windows microphone, speaker, acoustic latency, and native OS TTS playback remain `PENDING` ([MANUAL_VOICE_ACCEPTANCE.md](./docs/MANUAL_VOICE_ACCEPTANCE.md)).
-- **Remaining Roadmap (Day 4)**:
-  - Populate Supabase Auth keys (`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`), execute physical hardware voice acceptance, and co-locate compute/deployment near `aws-0-ap-south-1`. See [DAY3_COMPLETION_REPORT.md](./docs/DAY3_COMPLETION_REPORT.md) and [DAY4_HANDOVER.md](./docs/DAY4_HANDOVER.md).
+  - **Genuine Test Evidence (`release/codered-round2` Gate):** Frontend tests (`35 passed`), TypeScript (`tsc --noEmit`), Vite production build, Backend unit tests (`55 passed`), Live PostgreSQL deterministic integration suite (`32 passed, 2 live_gemini deselected`), Chromium desktop/mobile QA (`0` console/page/network errors), and zero committed secrets/PII. See [ROUND2_RELEASE_REPORT.md](./docs/ROUND2_RELEASE_REPORT.md).
+- **Physical Hardware & Known Limitations:** Physical Windows microphone, speaker playback, room barge-in, and acoustic latency remain **`PENDING`** ([MANUAL_VOICE_ACCEPTANCE.md](./docs/MANUAL_VOICE_ACCEPTANCE.md)); 12 manual acceptance backlog items are tracked in [KNOWN_ISSUES.md](./docs/KNOWN_ISSUES.md). External SMS/WhatsApp/email dispatchers remain disabled (`external_not_sent`).
+- **Next Steps (Hosted Deployment & 24-Hour Sprint):** Create private GitHub remote, provision clean isolated Supabase demo DB + Render services ([DEPLOYMENT_GUIDE.md](./docs/DEPLOYMENT_GUIDE.md)), and execute P0/P1 items from [HACKATHON_24HR_BACKLOG.md](./docs/HACKATHON_24HR_BACKLOG.md).

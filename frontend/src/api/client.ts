@@ -22,9 +22,19 @@ import type {
   VoiceSttResponse,
 } from "../types/api";
 
-const ENV_BASE = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL;
+const ENV_BASE = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL?.trim();
+const IS_LOCAL_HOST =
+  typeof window === "undefined" ||
+  window.location.hostname === "127.0.0.1" ||
+  window.location.hostname === "localhost";
 
-export const API_BASE_URL = (ENV_BASE ?? "http://127.0.0.1:8000/api/v1").replace(/\/+$/, "");
+export const API_BASE_URL = (
+  ENV_BASE && ENV_BASE.length > 0
+    ? ENV_BASE
+    : IS_LOCAL_HOST
+    ? "http://127.0.0.1:8000/api/v1"
+    : "/api/v1"
+).replace(/\/+$/, "");
 
 export class ApiClientError extends Error {
   readonly status: number;

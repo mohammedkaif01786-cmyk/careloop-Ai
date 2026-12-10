@@ -1,7 +1,10 @@
 # Environment & Secrets
 .env
+backend/.env
+frontend/.env
 .env.local
 .env.*.local
+!.env.example
 
 # Python
 __pycache__/
@@ -19,7 +22,11 @@ frontend/dist/
 frontend/.vite/
 *.tsbuildinfo
 
-# Logs & OS
+# Logs & OS & Local Exports
 *.log
+*.dump
+*.sql.bak
+*.sqlite*
+browser_evidence/
 .DS_Store
 Thumbs.db

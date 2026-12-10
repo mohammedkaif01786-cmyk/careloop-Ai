@@ -1,0 +1,87 @@
+# CareLoop AI — Render Cloud Blueprint (CODERED 2026 Round 2 MVP)
+# Cost notice:
+#   - careloop-ai-frontend (Static Site): Free ($0/mo)
+#   - careloop-ai-api (Web Service): Free plan available ($0/mo; sleeps after 15m inactivity)
+#   - careloop-ai-worker (Background Worker): NO Render free tier — requires Starter ($7/mo) + billing approval.
+# Deploy with autoDeploy: false so judging builds remain pinned to the audited release commit.
+
+services:
+  - type: web
+    name: careloop-ai-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    autoDeploy: false
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.2"
+      - key: APP_ENV
+        value: production
+      - key: DB_SSLMODE
+        value: require
+      - key: PRIMARY_NLU_PROVIDER
+        value: openai
+      - key: NLU_ALLOW_CROSS_PROVIDER_FALLBACK
+        value: "false"
+      - key: RECOVERY_WORKER_EMBEDDED_ENABLED
+        value: "false"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SMALLEST_API_KEY
+        sync: false
+
+  # Continuous autonomous recovery & follow-up reminder worker.
+  # Requires Render paid Starter plan ($7/mo) + billing approval before provisioning.
+  - type: worker
+    name: careloop-ai-worker
+    runtime: python
+    plan: starter
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: python scripts/run_recovery_worker.py
+    autoDeploy: false
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.2"
+      - key: APP_ENV
+        value: production
+      - key: DB_SSLMODE
+        value: require
+      - key: DATABASE_URL
+        sync: false
+
+  - type: web
+    name: careloop-ai-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeploy: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: VITE_API_BASE_URL
+        sync: false
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_ANON_KEY
+        sync: false
