@@ -124,3 +124,30 @@ def test_graceful_handling_of_timeout_credentials_model_quota_and_malformed() ->
     )
     assert r_fb.ok is True
     assert len(calls) == 2
+
+
+def test_gemini_enforces_minimum_10s_server_deadline_with_bounded_budget() -> None:
+    """Gemini server deadline must be >= 10s so Google API never rejects 6s with 400 INVALID_ARGUMENT."""
+    assert gemini_nlu.MIN_SERVER_DEADLINE_MS >= 10000
+    assert gemini_nlu.DEFAULT_TIMEOUT_MS >= 10000
+
+    seen_deadlines: list[int] = []
+    valid_payload = NLUExtractionPayload(
+        intent="book_appointment",
+        extracted_fields={"specialty": "Cardiology"},
+        clarification_required=False,
+        proposed_next_step="check_availability",
+    )
+
+    class _DeadlineSpyModels:
+        def generate_content(self, **kwargs):
+            seen_deadlines.append(int(kwargs["config"].http_options.timeout))
+            return SimpleNamespace(text=valid_payload.model_dump_json())
+
+    res = extract_administrative_intent(
+        user_text="I want to book Cardiology tomorrow",
+        client=SimpleNamespace(models=_DeadlineSpyModels()),
+        timeout_ms=6000,
+    )
+    assert res.ok is True
+    assert seen_deadlines == [10000]

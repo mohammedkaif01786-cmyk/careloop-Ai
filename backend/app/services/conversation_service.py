@@ -137,7 +137,7 @@ def _normalize_department(raw_dept: Optional[str]) -> Optional[str]:
 
 def _sanitize_collected_fields(collected_slots: Dict[str, Any]) -> Dict[str, Any]:
     """Expose only safe non-secret workflow fields to frontend."""
-    hidden_keys = {"unclear_clarification_count"}
+    hidden_keys = {"unclear_clarification_count", "dob_format_established"}
     return {k: v for k, v in (collected_slots or {}).items() if k not in hidden_keys}
 
 
@@ -161,7 +161,12 @@ def _missing_fields_for_stage(stage: str, collected: Dict[str, Any], consent_sta
     return []
 
 
-def _deterministic_fallback_extraction(user_text: str, fsm_state: str) -> NLUExtractionPayload:
+def _deterministic_fallback_extraction(
+    user_text: str,
+    fsm_state: str,
+    *,
+    assume_dmy: bool = False,
+) -> NLUExtractionPayload:
     """Deterministic local extraction when NLU is skipped, falls back, or during registration."""
     fields = ExtractedNLUFields()
     dept = _normalize_department(user_text)
@@ -181,7 +186,7 @@ def _deterministic_fallback_extraction(user_text: str, fsm_state: str) -> NLUExt
         if iso_m:
             fields.preferred_date_text = iso_m.group(1)
 
-    demo = extract_local_demographics(user_text, fsm_state=fsm_state)
+    demo = extract_local_demographics(user_text, fsm_state=fsm_state, assume_dmy=assume_dmy)
     fields.full_name = demo.full_name
     fields.dob = demo.dob
     fields.phone = demo.phone
@@ -218,45 +223,77 @@ def _format_patient_registration_prompt(
     validation_errors: List[str],
     lang: str = "en-IN",
     collected_fields: Optional[Dict[str, Any]] = None,
+    dob_error_detail: Optional[str] = None,
 ) -> str:
-    """Build warm receptionist guidance remembering collected fields without leaking internal field names."""
+    """Build warm receptionist guidance asking only for missing or invalid details one step at a time."""
     collected = collected_fields or {}
     if not lang.startswith("en"):
-        if not validation_errors:
-            if missing_reg == ["full_name"]:
-                loc = localize_template(lang, "ask_full_name")
-                if loc:
-                    return loc
-            if missing_reg == ["dob"]:
-                loc = localize_template(lang, "ask_dob")
-                if loc:
-                    return loc
-            if missing_reg == ["phone"]:
-                loc = localize_template(lang, "ask_phone")
-                if loc:
-                    return loc
-            loc_multi = localize_template(lang, "ask_reg_multi", missing=", ".join(missing_reg))
-            if loc_multi:
-                return loc_multi
-    label_map = {
-        "full_name": "full name",
-        "dob": "date of birth",
-        "phone": "phone number",
-        "email": "email address",
-    }
-    friendly_missing = [label_map.get(f, f) for f in missing_reg]
+        if validation_errors:
+            loc_hints: List[str] = []
+            if "dob_ambiguous" in validation_errors:
+                loc_hints.append(localize_template(lang, "dob_error_ambiguous") or "")
+            elif "dob" in validation_errors:
+                err_key = (
+                    "dob_error_future"
+                    if dob_error_detail == "future_date"
+                    else "dob_error_missing_year"
+                    if dob_error_detail == "missing_year"
+                    else "dob_error_invalid"
+                )
+                loc_hints.append(localize_template(lang, err_key) or "")
+            if "phone" in validation_errors:
+                loc_hints.append(localize_template(lang, "phone_error") or "")
+            if "full_name" in validation_errors:
+                loc_hints.append(localize_template(lang, "name_error") or "")
+            loc_hints = [h for h in loc_hints if h]
+            if loc_hints:
+                return " ".join(loc_hints)
+
+        if missing_reg == ["full_name"]:
+            loc = localize_template(lang, "ask_full_name")
+            if loc:
+                return loc
+        if missing_reg == ["dob"]:
+            loc = localize_template(lang, "ask_dob")
+            if loc:
+                return loc
+        if missing_reg == ["phone"]:
+            loc = localize_template(lang, "ask_phone")
+            if loc:
+                return loc
+        next_field = missing_reg[0] if missing_reg else "full_name"
+        if next_field == "full_name":
+            loc = localize_template(lang, "ask_full_name")
+            if loc:
+                return loc
+        if next_field == "dob":
+            loc = localize_template(lang, "ask_dob")
+            if loc:
+                return loc
+        if next_field == "phone":
+            loc = localize_template(lang, "ask_phone")
+            if loc:
+                return loc
 
     hints: List[str] = []
     if "dob_ambiguous" in validation_errors:
         hints.append(
             "Your date of birth could match more than one day/month order; please clarify using "
-            "DD-MM-YYYY (for example: 04-07-2002) or month name (for example: 04 July 2002)."
+            "DD-MM-YYYY (for example: 08-04-2003) or month name (for example: 8 April 2003)."
         )
     elif "dob" in validation_errors:
-        hints.append(
-            "The date of birth could not be verified as a valid calendar date; try 15-06-2002 (DD-MM-YYYY), "
-            "15/06/2002, or 15 June 2002."
-        )
+        if dob_error_detail == "future_date":
+            hints.append(
+                "Date of birth cannot be in the future. Please share a valid past date in DD-MM-YYYY (for example: 08-04-2003)."
+            )
+        elif dob_error_detail == "missing_year":
+            hints.append(
+                "Please include the full 4-digit year with your date of birth (for example: 08-04-2003 or 8 April 2003)."
+            )
+        else:
+            hints.append(
+                "The date of birth could not be verified as a valid calendar date; please enter it as DD-MM-YYYY (for example: 08-04-2003) or month name (for example: 8 April 2003)."
+            )
     if "phone" in validation_errors:
         hints.append(
             "Please provide a valid 10-digit or +91 Indian phone number (for example: 9900007722 or +91 99000 07722)."
@@ -270,27 +307,20 @@ def _format_patient_registration_prompt(
             "Please check the email address format (for example: name@example.invalid)."
         )
 
-    if len(friendly_missing) == 1:
-        missing_text = friendly_missing[0]
-    elif len(friendly_missing) > 1:
-        missing_text = ", ".join(friendly_missing[:-1]) + f" and {friendly_missing[-1]}"
-    else:
-        missing_text = "registration details"
-
-    base = f"To complete your synthetic registration, please share your {missing_text}."
     if hints:
-        return f"{' '.join(hints)} {base}"
-    if missing_reg == ["full_name"]:
+        return " ".join(hints)
+
+    if "full_name" in missing_reg:
         return "May I have your full name?"
-    if missing_reg == ["dob"]:
+    if "dob" in missing_reg:
         if collected.get("full_name"):
-            return "Thank you — I have your name noted. What is your date of birth? (e.g. 15-06-2002)"
-        return "Thank you. What is your date of birth? (e.g. 15-06-2002)"
-    if missing_reg == ["phone"]:
+            return "Thank you — I have your name noted. What is your date of birth (DD-MM-YYYY, e.g. 15-06-2002)?"
+        return "Thank you. What is your date of birth (DD-MM-YYYY, e.g. 15-06-2002)?"
+    if "phone" in missing_reg:
         if collected.get("full_name") and collected.get("dob"):
             return "Got it — I have your name and date of birth. May I have your 10-digit synthetic mobile number (e.g. 9900007722)?"
         return "Thank you. Please tell me your 10-digit synthetic mobile number (e.g. 9900007722)."
-    return base
+    return "To complete your synthetic registration, please share your missing detail."
 
 
 def _refresh_session_row(session_id: UUID) -> Dict[str, Any]:
@@ -621,6 +651,23 @@ def process_conversation_turn(
                 else localize_template(lang, "consent_granted_dept")
                 or "Thank you. Which department would you prefer — Primary Care, Cardiology, Pediatrics, or Urgent Care?"
             )
+            if (c_res.fsm_state == "REGISTERING" or target_fsm == "REGISTERING") and "DD-MM-YYYY" in prompt:
+                with get_db_connection() as flag_conn:
+                    with flag_conn.cursor() as flag_cur:
+                        flag_cur.execute(
+                            """
+                            UPDATE conversation_sessions
+                            SET collected_slots = jsonb_set(
+                                coalesce(collected_slots, '{}'::jsonb),
+                                '{dob_format_established}',
+                                'true'::jsonb,
+                                true
+                            )
+                            WHERE id = %s
+                            """,
+                            (str(session_id),),
+                        )
+                    flag_conn.commit()
             return _finalize(
                 ConversationTurnResponse(
                     assistant_message=prompt,
@@ -871,23 +918,42 @@ def process_conversation_turn(
 
     # 6. Local deterministic extraction + Privacy-Hardened Gemini NLU (NO DB lock held!)
     expected_seq = session["last_checkpoint_seq"]
-    local_demo = extract_local_demographics(req.message, fsm_state=session["fsm_state"])
-    local_proposal = _deterministic_fallback_extraction(req.message, session["fsm_state"])
+    existing_slots = dict(session.get("collected_slots") or {})
+    dmy_established = (
+        bool(existing_slots.get("dob_format_established"))
+        or req.registration_data is not None
+        or bool(re.search(r"\bdd[-/]mm[-/]yyyy\b", req.message or "", re.IGNORECASE))
+    )
+    local_demo = extract_local_demographics(
+        req.message,
+        fsm_state=session["fsm_state"],
+        assume_dmy=dmy_established,
+    )
+    local_proposal = _deterministic_fallback_extraction(
+        req.message,
+        session["fsm_state"],
+        assume_dmy=dmy_established,
+    )
     pre_validation_errors: List[str] = list(local_demo.validation_errors)
+    dob_error_detail: Optional[str] = local_demo.dob_error_detail
 
     if req.registration_data is not None:
         pre_validation_errors = []
+        dob_error_detail = None
         if req.registration_data.full_name and req.registration_data.full_name.strip():
             local_proposal.extracted_fields.full_name = req.registration_data.full_name.strip()
         if req.registration_data.dob and req.registration_data.dob.strip():
-            dob_parsed = parse_dob_indian(req.registration_data.dob.strip())
+            dob_parsed = parse_dob_indian(req.registration_data.dob.strip(), assume_dmy=True)
             if dob_parsed.iso_date:
                 local_proposal.extracted_fields.dob = dob_parsed.iso_date
             elif dob_parsed.ambiguous:
                 local_proposal.extracted_fields.dob = None
+                dob_error_detail = dob_parsed.error_reason
                 pre_validation_errors.append("dob_ambiguous")
             else:
-                local_proposal.extracted_fields.dob = req.registration_data.dob.strip()
+                local_proposal.extracted_fields.dob = None
+                dob_error_detail = dob_parsed.error_reason or "invalid_calendar_date"
+                pre_validation_errors.append("dob")
         if req.registration_data.phone and req.registration_data.phone.strip():
             local_proposal.extracted_fields.phone = req.registration_data.phone.strip()
         if req.registration_data.email and req.registration_data.email.strip():
@@ -1084,6 +1150,21 @@ def process_conversation_turn(
             else:
                 new_slots["unclear_clarification_count"] = int(new_slots.get("unclear_clarification_count", 0)) + 1
 
+            # Record DD-MM-YYYY format context once registration workflow prompts for or validates DOB
+            pending_reg_missing = [f for f in ("full_name", "dob", "phone") if not new_slots.get(f)]
+            if not fresh.get("patient_id") and target_fsm == "REGISTERING" and pending_reg_missing:
+                if (
+                    dmy_established
+                    or "dob" in pending_reg_missing
+                    and (
+                        "dob" in validation_errors
+                        or "dob_ambiguous" in validation_errors
+                        or pending_reg_missing[0] == "dob"
+                        or "full_name" not in pending_reg_missing
+                    )
+                ):
+                    new_slots["dob_format_established"] = True
+
             cur.execute(
                 """
                 UPDATE conversation_sessions
@@ -1205,6 +1286,7 @@ def process_conversation_turn(
             validation_errors,
             lang=lang,
             collected_fields=new_slots,
+            dob_error_detail=dob_error_detail,
         )
         return _finalize(
             ConversationTurnResponse(

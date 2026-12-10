@@ -29,7 +29,8 @@ STABLE_FLASH_FALLBACKS: List[str] = [
     "gemini-3.1-flash-lite",
 ]
 
-DEFAULT_TIMEOUT_MS = 6000
+MIN_SERVER_DEADLINE_MS = 10000
+DEFAULT_TIMEOUT_MS = 10000
 _QUOTA_COOLDOWN_SECONDS = 60.0
 _QUOTA_COOLDOWN_UNTIL = 0.0
 
@@ -324,12 +325,15 @@ def extract_administrative_intent(
             fallback_message="Using fast local receptionist routing while Gemini quota recovers.",
         )
 
-    active_client = client or _get_cached_genai_client(settings.gemini_api_key.strip(), timeout_ms)
+    started_at = time.monotonic()
+    overall_budget_ms = max(1000, int(timeout_ms))
+    server_deadline_ms = max(MIN_SERVER_DEADLINE_MS, overall_budget_ms)
+    active_client = client or _get_cached_genai_client(settings.gemini_api_key.strip(), server_deadline_ms)
 
     prompt = f"Current workflow state: {fsm_state}\nPatient administrative message: {sanitized.sanitized_text}"
 
     try:
-        response = _invoke_model_once(active_client, chosen_model, prompt, timeout_ms)
+        response = _invoke_model_once(active_client, chosen_model, prompt, server_deadline_ms)
     except TimeoutError as exc:
         return GeminiNLUResponse(
             ok=False,
@@ -344,12 +348,14 @@ def extract_administrative_intent(
         if status_code == "quota_exhausted" and client is None:
             _QUOTA_COOLDOWN_UNTIL = time.monotonic() + _QUOTA_COOLDOWN_SECONDS
         # Never retry invalid_credentials (401/403) or quota_exhausted (429).
-        # Only fall back once if model_unavailable (404/503) and no custom model override was given.
-        if status_code == "model_unavailable" and model_name is None:
+        # Only fall back once if model_unavailable (404/503), no custom model override was given,
+        # and overall request budget still has time remaining.
+        elapsed_ms = (time.monotonic() - started_at) * 1000.0
+        if status_code == "model_unavailable" and model_name is None and elapsed_ms < (overall_budget_ms * 0.6):
             fallback_model = next((m for m in STABLE_FLASH_FALLBACKS if m != chosen_model), None)
             if fallback_model:
                 try:
-                    response = _invoke_model_once(active_client, fallback_model, prompt, timeout_ms)
+                    response = _invoke_model_once(active_client, fallback_model, prompt, server_deadline_ms)
                     chosen_model = fallback_model
                 except genai_errors.APIError as fb_exc:
                     fb_status, fb_msg = _classify_api_error(fb_exc)

@@ -51,9 +51,10 @@ MONTH_MAP: Dict[str, int] = {
     "november": 11,
     "dec": 12,
     "december": 12,
-    # Hindi month names
-    "जनवरी": 1, "फरवरी": 2, "मार्च": 3, "अप्रैल": 4, "मई": 5, "जून": 6,
-    "जुलाई": 7, "अगस्त": 8, "सितंबर": 9, "अक्टूबर": 10, "नवंबर": 11, "दिसंबर": 12,
+    # Hindi month names (including common nukta/half-nasal variants)
+    "जनवरी": 1, "फरवरी": 2, "फ़रवरी": 2, "मार्च": 3, "अप्रैल": 4, "मई": 5, "जून": 6,
+    "जुलाई": 7, "अगस्त": 8, "सितंबर": 9, "सितम्बर": 9, "अक्टूबर": 10, "अक्तूबर": 10,
+    "नवंबर": 11, "नवम्बर": 11, "दिसंबर": 12, "दिसम्बर": 12,
     # Kannada month names
     "ಜನವರಿ": 1, "ಫೆಬ್ರವರಿ": 2, "ಮಾರ್ಚ್": 3, "ಏಪ್ರಿಲ್": 4, "ಮೇ": 5, "ಜೂನ್": 6,
     "ಜುಲೈ": 7, "ಆಗಸ್ಟ್": 8, "ಸೆಪ್ಟೆಂಬರ್": 9, "ಅಕ್ಟೋಬರ್": 10, "ನವೆಂಬರ್": 11, "ಡಿಸೆಂಬರ್": 12,
@@ -63,12 +64,27 @@ _MONTH_NAMES_RE = "|".join(sorted(MONTH_MAP.keys(), key=len, reverse=True))
 
 _ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 _DMY_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})([/-])(\d{1,2})\2(\d{4})(?!\d)")
+_SPACE_DMY_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})\s+(\d{1,2})\s+(\d{4})(?!\d)")
 _NAMED_DMY_RE = re.compile(
-    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?[\s,.-]+({_MONTH_NAMES_RE})[\s,.-]+(\d{{4}})\b",
+    rf"(?<!\w)(\d{{1,2}})(?:st|nd|rd|th|ನೇ)?(?:\s+of)?[\s,.-]+({_MONTH_NAMES_RE})[\s,.-]+(\d{{4}})(?!\d)",
     re.IGNORECASE,
 )
 _NAMED_MDY_RE = re.compile(
-    rf"\b({_MONTH_NAMES_RE})[\s]+(\d{{1,2}})(?:st|nd|rd|th)?(?:,|\s)+(\d{{4}})\b",
+    rf"(?<!\w)({_MONTH_NAMES_RE})[\s,.-]+(\d{{1,2}})(?:st|nd|rd|th|ನೇ)?(?:,|\s)+(\d{{4}})(?!\d)",
+    re.IGNORECASE,
+)
+_MISSING_YEAR_TWO_DIGIT_RE = re.compile(
+    r"(?<!\d)(0?[1-9]|[12]\d|3[01])([/-])(0?[1-9]|1[0-2])\2(\d{2})(?!\d)"
+)
+_MISSING_YEAR_NUMERIC_RE = re.compile(
+    r"(?<![\d/+.-])(0?[1-9]|[12]\d|3[01])([/-])(0?[1-9]|1[0-2])(?![\d/.-])"
+)
+_MISSING_YEAR_NAMED_RE = re.compile(
+    rf"(?<!\w)(\d{{1,2}})(?:st|nd|rd|th|ನೇ)?(?:\s+of)?[\s,.-]+({_MONTH_NAMES_RE})(?!\s*,?\s*\d{{2,4}})(?!\w)",
+    re.IGNORECASE,
+)
+_MISSING_YEAR_MDY_RE = re.compile(
+    rf"(?<!\w)({_MONTH_NAMES_RE})[\s,.-]+(\d{{1,2}})(?:st|nd|rd|th|ನೇ)?(?!\s*,?\s*\d{{2,4}})(?!\w)",
     re.IGNORECASE,
 )
 
@@ -265,13 +281,17 @@ def _blank_span(text: str, span: Tuple[int, int]) -> str:
     return text[:start] + (" " * (end - start)) + text[end:]
 
 
-def parse_dob_indian(raw_text: str) -> ParsedDOBResult:
+def parse_dob_indian(raw_text: str, *, assume_dmy: bool = False) -> ParsedDOBResult:
     """Parse DOB deterministically supporting ISO, Indian DD/MM/YYYY, DD-MM-YYYY, and named months.
 
-    - Unambiguous DD/MM/YYYY (e.g. 15/06/2002) resolves deterministically via Indian day-first order.
-    - Dates where both day and month are <= 12 and differ (e.g. 04/07/2002) are marked ambiguous
-      so the assistant requests explicit confirmation (YYYY-MM-DD or month name) instead of guessing.
-    - Invalid calendar dates (e.g. 31/02/2002, 2002-02-30) or out-of-range DOBs are rejected.
+    - When ``assume_dmy`` is False (outside an established DD-MM-YYYY context), numeric dates where
+      both day and month are <= 12 and differ (e.g. 04/07/2002) are marked ambiguous so the
+      assistant requests clarification instead of guessing.
+    - When ``assume_dmy`` is True (DD-MM-YYYY explicitly established by the registration workflow
+      or structured DD-MM-YYYY input), numeric DD-MM-YYYY, DD/MM/YYYY, and space-separated
+      DD MM YYYY dates are resolved deterministically in Indian day-first order.
+    - Invalid calendar dates (e.g. 31/02/2002, 29/02/2001), missing years, and future/out-of-range
+      DOBs are always rejected.
     """
     text = _normalize_spoken_dates_in_text(normalize_unicode_digits(raw_text.strip()))
     if not text:
@@ -285,6 +305,10 @@ def parse_dob_indian(raw_text: str) -> ParsedDOBResult:
     for m in _DMY_DATE_RE.finditer(text):
         candidates.append((m.span(), "dmy", (int(m.group(4)), int(m.group(3)), int(m.group(1)))))  # (y, m_candidate, d_candidate)
 
+    if assume_dmy:
+        for m in _SPACE_DMY_DATE_RE.finditer(text):
+            candidates.append((m.span(), "space_dmy", (int(m.group(3)), int(m.group(2)), int(m.group(1)))))
+
     for m in _NAMED_DMY_RE.finditer(text):
         month_num = MONTH_MAP[m.group(2).lower()]
         candidates.append((m.span(), "named", (int(m.group(3)), month_num, int(m.group(1)))))
@@ -294,32 +318,62 @@ def parse_dob_indian(raw_text: str) -> ParsedDOBResult:
         candidates.append((m.span(), "named", (int(m.group(3)), month_num, int(m.group(2)))))
 
     if not candidates:
+        for pat in (
+            _MISSING_YEAR_TWO_DIGIT_RE,
+            _MISSING_YEAR_NUMERIC_RE,
+            _MISSING_YEAR_NAMED_RE,
+            _MISSING_YEAR_MDY_RE,
+        ):
+            missing_m = pat.search(text)
+            if missing_m:
+                return ParsedDOBResult(
+                    error_reason="missing_year",
+                    matched_span=missing_m.span(),
+                )
         return ParsedDOBResult()
 
-    # Sort by start offset and keep first match if multiple non-overlapping dates are distinct.
-    candidates.sort(key=lambda item: item[0][0])
+    # Sort by start offset and deduplicate overlapping spans cleanly.
+    candidates.sort(key=lambda item: (item[0][0], -(item[0][1] - item[0][0])))
+    deduped_candidates: List[Tuple[Tuple[int, int], str, Tuple[int, int, int]]] = []
+    last_end = -1
+    for item in candidates:
+        if item[0][0] >= last_end:
+            deduped_candidates.append(item)
+            last_end = item[0][1]
 
+    today_utc = datetime.now(timezone.utc).date()
     resolved_dates: List[Tuple[Tuple[int, int], date]] = []
-    for span, kind, (year, month_or_second, day_or_first) in candidates:
+    for span, kind, (year, month_or_second, day_or_first) in deduped_candidates:
         if kind in {"iso", "named"}:
             try:
                 parsed = date(year, month_or_second, day_or_first)
+            except ValueError:
+                return ParsedDOBResult(
+                    error_reason="invalid_calendar_date",
+                    matched_span=span,
+                )
+            if parsed > today_utc:
+                return ParsedDOBResult(
+                    error_reason="future_date",
+                    matched_span=span,
+                )
+            try:
                 validate_dob(parsed)
                 resolved_dates.append((span, parsed))
-            except (ValueError, HTTPException):
+            except HTTPException:
                 return ParsedDOBResult(
                     error_reason="invalid_calendar_date",
                     matched_span=span,
                 )
         else:
-            # DD/MM/YYYY or DD-MM-YYYY -> day_or_first is first group, month_or_second is second group
+            # DD/MM/YYYY, DD-MM-YYYY, or DD MM YYYY -> day_or_first is day, month_or_second is month
             p1, p2 = day_or_first, month_or_second
             if p1 == 0 or p2 == 0 or p2 > 12 or p1 > 31:
                 return ParsedDOBResult(
                     error_reason="invalid_calendar_date",
                     matched_span=span,
                 )
-            if p1 <= 12 and p2 <= 12 and p1 != p2:
+            if p1 <= 12 and p2 <= 12 and p1 != p2 and not assume_dmy:
                 return ParsedDOBResult(
                     ambiguous=True,
                     error_reason="ambiguous_date",
@@ -327,9 +381,20 @@ def parse_dob_indian(raw_text: str) -> ParsedDOBResult:
                 )
             try:
                 parsed = date(year, p2, p1)
+            except ValueError:
+                return ParsedDOBResult(
+                    error_reason="invalid_calendar_date",
+                    matched_span=span,
+                )
+            if parsed > today_utc:
+                return ParsedDOBResult(
+                    error_reason="future_date",
+                    matched_span=span,
+                )
+            try:
                 validate_dob(parsed)
                 resolved_dates.append((span, parsed))
-            except (ValueError, HTTPException):
+            except HTTPException:
                 return ParsedDOBResult(
                     error_reason="invalid_calendar_date",
                     matched_span=span,
@@ -347,16 +412,24 @@ def parse_dob_indian(raw_text: str) -> ParsedDOBResult:
     return ParsedDOBResult(iso_date=first_date.isoformat(), matched_span=first_span)
 
 
-def _strip_all_date_spans(text: str) -> str:
+def _strip_all_date_spans(text: str, *, include_space_dmy: bool = False) -> str:
     """Remove all date-like tokens from text so date fragments can never match phone patterns."""
     scrubbed = text
-    for pattern in (_ISO_DATE_RE, _DMY_DATE_RE, _NAMED_DMY_RE, _NAMED_MDY_RE):
+    patterns = [_ISO_DATE_RE, _DMY_DATE_RE, _NAMED_DMY_RE, _NAMED_MDY_RE]
+    if include_space_dmy:
+        patterns.append(_SPACE_DMY_DATE_RE)
+    for pattern in patterns:
         for match in pattern.finditer(scrubbed):
             scrubbed = _blank_span(scrubbed, match.span())
     return scrubbed
 
 
-def extract_local_demographics(user_text: str, fsm_state: str = "REGISTERING") -> LocalDemographicExtraction:
+def extract_local_demographics(
+    user_text: str,
+    fsm_state: str = "REGISTERING",
+    *,
+    assume_dmy: bool = False,
+) -> LocalDemographicExtraction:
     """Deterministically extract and validate registration fields without calling Gemini."""
     result = LocalDemographicExtraction()
     raw = " ".join(normalize_unicode_digits((user_text or "").strip()).split())
@@ -378,21 +451,27 @@ def extract_local_demographics(user_text: str, fsm_state: str = "REGISTERING") -
         scrubbed = _blank_span(scrubbed, email_m.span())
 
     # 2. DOB parsing in registration context or when explicitly labeled
-    has_dob_cue = bool(re.search(r"\b(?:dob|date\s+of\s+birth|birth\s+date|born)\b", raw, re.IGNORECASE))
+    has_dob_cue = bool(re.search(r"\b(?:dob|date\s+of\s+birth|birth\s+date|born|dd[-/]mm[-/]yyyy)\b", raw, re.IGNORECASE))
+    effective_assume_dmy = assume_dmy or bool(re.search(r"\bdd[-/]mm[-/]yyyy\b", raw, re.IGNORECASE))
+    dob_error_span: Optional[Tuple[int, int]] = None
     if fsm_state in {"REGISTERING", "IDENTIFYING"} or has_dob_cue:
-        dob_res = parse_dob_indian(raw)
+        dob_res = parse_dob_indian(raw, assume_dmy=effective_assume_dmy)
         if dob_res.iso_date:
             result.dob = dob_res.iso_date
         elif dob_res.ambiguous:
             result.dob_ambiguous = True
             result.dob_error_detail = dob_res.error_reason
             result.validation_errors.append("dob_ambiguous")
+            dob_error_span = dob_res.matched_span
         elif dob_res.error_reason:
             result.dob_error_detail = dob_res.error_reason
             result.validation_errors.append("dob")
+            dob_error_span = dob_res.matched_span
 
     # Always strip all date-like spans before scanning for phone numbers!
-    scrubbed = _strip_all_date_spans(scrubbed)
+    scrubbed = _strip_all_date_spans(scrubbed, include_space_dmy=effective_assume_dmy)
+    if dob_error_span is not None:
+        scrubbed = _blank_span(scrubbed, dob_error_span)
 
     # 3. Phone extraction from date-free & email-free text
     phone_candidate: Optional[str] = None

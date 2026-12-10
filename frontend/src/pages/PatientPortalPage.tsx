@@ -63,6 +63,7 @@ import {
 } from "../utils/i18n.ts";
 import {
   buildProactiveSpokenReply,
+  formatDatesForNaturalSpeech,
   prepareVoiceTranscript,
   resolveExpectedField,
 } from "../utils/voiceSpeechNormalizer.ts";
@@ -300,12 +301,14 @@ export function PatientPortalPage() {
         return;
       }
 
+      const naturalSpeechText = formatDatesForNaturalSpeech(text, speechLocaleRef.current);
+
       const playBrowserFallback = (fallbackReason?: string) => {
         if (fallbackReason) {
           setVoiceNotice(fallbackReason);
         }
         setActiveTtsProviderLabel("Browser Web Speech");
-        const started = speakSanitizedResponse(text, speechLocaleRef.current, {
+        const started = speakSanitizedResponse(naturalSpeechText, speechLocaleRef.current, {
           rate: voiceRateRef.current,
           stopMicBeforeSpeak: stopListening,
           onNativeVoiceUnavailable: () => {
@@ -346,7 +349,7 @@ export function PatientPortalPage() {
             careloopApi.synthesizeSpeechAudio(
               {
                 session_id: activeSid,
-                text,
+                text: naturalSpeechText,
                 locale: speechLocaleRef.current,
                 speed: voiceRateRef.current,
               },

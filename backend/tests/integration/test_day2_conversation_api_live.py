@@ -341,3 +341,83 @@ def test_http_conversation_turn_with_live_gemini() -> None:
             assert body["booking_verification_status"] is None
     finally:
         _cleanup(db_url, session_ids=created_sessions, patient_ids=[])
+
+
+@pytest.mark.parametrize(
+    ("dob_turn_input", "expected_iso", "expected_display"),
+    [
+        ("05-06-2007", "2007-06-05", "05-06-2007"),
+        ("08-04-2003", "2003-04-08", "08-04-2003"),
+        ("05 06 2007", "2007-06-05", "05-06-2007"),
+        ("8 April 2003", "2003-04-08", "08-04-2003"),
+    ],
+)
+def test_http_conversation_turn_numeric_and_alphabetic_dob_registration(
+    dob_turn_input: str,
+    expected_iso: str,
+    expected_display: str,
+) -> None:
+    """Verify full HTTP conversational turns accept DD-MM-YYYY (05-06-2007, 08-04-2003), spaced, and alphabetic DOBs."""
+    db_url = _require_live_db()
+    created_sessions: List[str] = []
+    try:
+        with TestClient(app) as client:
+            sess = client.post("/api/v1/sessions", json={"channel": "text"}).json()
+            sid = sess["session_id"]
+            tok = sess["session_token"]
+            created_sessions.append(sid)
+            headers = lambda: {"X-Session-Token": tok, "Idempotency-Key": f"dob-conv-{uuid4()}"}
+
+            # 1. Grant consent via conversation turn -> establishes DD-MM-YYYY context
+            r_consent = client.post(
+                "/api/v1/conversation/turn",
+                json={"session_id": sid, "message": "Yes, I consent", "input_channel": "text"},
+                headers=headers(),
+            )
+            assert r_consent.status_code == 200
+            assert "DD-MM-YYYY" in r_consent.json()["assistant_message"]
+
+            # 2. Provide name
+            r_name = client.post(
+                "/api/v1/conversation/turn",
+                json={"session_id": sid, "message": "My full name is Kavya Numeric Test", "input_channel": "text"},
+                headers=headers(),
+            )
+            assert r_name.status_code == 200
+            assert r_name.json()["collected_fields"]["full_name"] == "Kavya Numeric Test"
+
+            # 3. Provide invalid leap-year DOB first -> rejected cleanly while preserving name
+            r_bad = client.post(
+                "/api/v1/conversation/turn",
+                json={"session_id": sid, "message": "29-02-2001", "input_channel": "text"},
+                headers=headers(),
+            )
+            assert r_bad.status_code == 200
+            assert r_bad.json()["collected_fields"]["full_name"] == "Kavya Numeric Test"
+            assert "dob" not in r_bad.json()["collected_fields"]
+
+            # 4. Provide valid DOB in numeric/spaced/alphabetic format -> accepted and stored ISO internally
+            r_dob = client.post(
+                "/api/v1/conversation/turn",
+                json={"session_id": sid, "message": dob_turn_input, "input_channel": "text"},
+                headers=headers(),
+            )
+            assert r_dob.status_code == 200
+            dob_body = r_dob.json()
+            assert dob_body["collected_fields"]["full_name"] == "Kavya Numeric Test"
+            assert dob_body["collected_fields"]["dob"] == expected_iso
+            assert dob_body["missing_fields"] == ["phone"]
+
+            # 5. Provide phone -> advances immediately to REGISTRATION_CONFIRMATION with DD-MM-YYYY display
+            r_phone = client.post(
+                "/api/v1/conversation/turn",
+                json={"session_id": sid, "message": "9900007722", "input_channel": "text"},
+                headers=headers(),
+            )
+            assert r_phone.status_code == 200
+            phone_body = r_phone.json()
+            assert phone_body["session_state"]["workflow_stage"] == "REGISTRATION_CONFIRMATION"
+            assert phone_body["pending_confirmation"]["summary"]["dob"] == expected_iso
+            assert expected_display in phone_body["assistant_message"]
+    finally:
+        _cleanup(db_url, session_ids=created_sessions, patient_ids=[])

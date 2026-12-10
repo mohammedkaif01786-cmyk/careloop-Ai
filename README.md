@@ -70,6 +70,20 @@ Swagger UI is available at `http://127.0.0.1:8000/docs` when running the backend
 
 ## Startup & Testing Instructions
 
+### 0. Windows Smart App Control / PostgreSQL Client Setup (Persistent Across Restarts)
+On Windows hosts with Smart App Control / CodeIntegrity enabled, PyPI's `psycopg_binary` unsigned DLLs (`libssl-3-x64-*.dll`) may be blocked (`Event ID 3077/3033`). CareLoop AI supports pure-Python `psycopg` (`PSYCOPG_IMPL=python`) backed by an officially signed EnterpriseDB/PostgreSQL `libpq.dll` in `%LOCALAPPDATA%\Programs\PostgreSQL\17\bin` (no Windows security downgrade required):
+
+```powershell
+# Verified one-command startup after any Windows reboot:
+powershell -ExecutionPolicy Bypass -File C:\Users\moham\CareLoop-AI\backend\scripts\start_windows_runtime.ps1
+```
+
+Or per-shell manually:
+```powershell
+$env:PATH = "$env:LOCALAPPDATA\Programs\PostgreSQL\17\bin;$env:PATH"
+$env:PSYCOPG_IMPL = "python"
+```
+
 ### 1. Environment Setup
 Copy `.env.example` to `.env` and populate your Supabase Session Pooler `DATABASE_URL` (`?sslmode=require`), `SUPABASE_URL`, and `SUPABASE_ANON_KEY`. Never commit `.env`.
 

@@ -343,7 +343,7 @@ def propose_patient_registration(
         patient_summary=summary,
         confirmation_prompt=(
             f"Please confirm synthetic registration for {full_name} "
-            f"(DOB {dob.isoformat()}, contact {phone_e164})."
+            f"(DOB {dob.strftime('%d-%m-%Y')}, contact {phone_e164})."
         ),
     )
 

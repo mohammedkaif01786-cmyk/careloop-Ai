@@ -32,6 +32,7 @@ import {
 import {
   buildProactiveSpokenReply,
   formatDateDDMMYYYY,
+  formatDatesForNaturalSpeech,
   normalizeAdministrativeTerminology,
   normalizeSpokenDates,
   normalizeSpokenPhoneExpressions,
@@ -741,4 +742,40 @@ test("Multilingual English, Hindi, and Kannada voice normalization, Urdu removal
   assert.match(getHandoffStatusCopy("in_progress", true, "en-IN").label, /In Progress/i);
   assert.match(getHandoffStatusCopy("resolved", true, "hi-IN").label, /पूर्ण/);
   assert.match(getHandoffStatusCopy("acknowledged", true, "kn-IN").label, /ಸ್ವೀಕರಿಸಿದ್ದಾರೆ/);
+});
+
+test("Numeric, spaced, spoken DOB normalization, validation guards, and natural TTS month pronunciation", () => {
+  // Valid numeric, spaced, and alphabetic dates in DOB context
+  assert.equal(normalizeSpokenDates("05-06-2007", { expectedField: "dob" }).text, "05-06-2007");
+  assert.equal(normalizeSpokenDates("08/04/2003", { expectedField: "dob" }).text, "08-04-2003");
+  assert.equal(normalizeSpokenDates("05 06 2007", { expectedField: "dob" }).text, "05-06-2007");
+  assert.equal(normalizeSpokenDates("08 04 2003", { expectedField: "dob" }).text, "08-04-2003");
+  assert.equal(normalizeSpokenDates("8th of April 2003", { expectedField: "dob" }).text, "08-04-2003");
+  assert.equal(normalizeSpokenDates("fifth June two thousand seven", { expectedField: "dob" }).text, "05-06-2007");
+  assert.equal(normalizeSpokenDates("8ನೇ ಏಪ್ರಿಲ್ 2003", { expectedField: "dob" }).text, "08-04-2003");
+
+  // Reject impossible leap year & future DOB without fabricating digits
+  assert.equal(normalizeSpokenDates("29-02-2001", { expectedField: "dob" }).invalidDateDetected, true);
+  assert.equal(normalizeSpokenDates("05-06-2099", { expectedField: "dob" }).invalidDateDetected, true);
+
+  // Spoken DOB digit words must NOT trigger false incomplete-phone warning in DOB field context
+  const spokenDobPrep = prepareVoiceTranscript("zero eight zero four two zero zero three", {
+    expectedField: "dob",
+  });
+  assert.equal(spokenDobPrep.phoneIssueDetected, false);
+  assert.equal(spokenDobPrep.safeForAutoSubmit, true);
+
+  // Natural month-name TTS pronunciation per selected language while keeping UI DD-MM-YYYY intact
+  assert.equal(
+    formatDatesForNaturalSpeech("Confirmed DOB 05-06-2007 and 08/04/2003.", "en-IN"),
+    "Confirmed DOB 5 June 2007 and 8 April 2003.",
+  );
+  assert.equal(
+    formatDatesForNaturalSpeech("जन्म तिथि 08-04-2003 है।", "hi-IN"),
+    "जन्म तिथि 8 अप्रैल 2003 है।",
+  );
+  assert.equal(
+    formatDatesForNaturalSpeech("ದಿನಾಂಕ 2007-06-05 ಆಗಿದೆ.", "kn-IN"),
+    "ದಿನಾಂಕ 5 ಜೂನ್ 2007 ಆಗಿದೆ.",
+  );
 });

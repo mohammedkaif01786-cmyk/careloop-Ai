@@ -33,15 +33,40 @@ def test_indian_dob_formats_ambiguity_and_calendar_validation() -> None:
     assert parse_dob_indian("15 June 2002").iso_date == "2002-06-15"
     assert parse_dob_indian("05/05/2002").iso_date == "2002-05-05"
 
-    # Ambiguous DD/MM vs MM/DD when both <= 12 and unequal -> must request clarification
+    # Ambiguous DD/MM vs MM/DD when both <= 12 and unequal (outside established DD-MM-YYYY context)
     amb = parse_dob_indian("04/07/2002")
     assert amb.iso_date is None
     assert amb.ambiguous is True
     assert amb.error_reason == "ambiguous_date"
 
-    # Invalid calendar dates & out-of-range dates must be rejected
-    for bad in ["31/02/2002", "2002-02-30", "29/02/2001", "06/15/2002", "2099-01-01", "1850-01-01"]:
-        parsed = parse_dob_indian(bad)
+    # Inside established DD-MM-YYYY context: failed reported dates and alphabetic/space equivalents resolve cleanly
+    assert parse_dob_indian("05-06-2007", assume_dmy=True).iso_date == "2007-06-05"
+    assert parse_dob_indian("05/06/2007", assume_dmy=True).iso_date == "2007-06-05"
+    assert parse_dob_indian("05 06 2007", assume_dmy=True).iso_date == "2007-06-05"
+    assert parse_dob_indian("5 June 2007").iso_date == "2007-06-05"
+    assert parse_dob_indian("5th of June 2007").iso_date == "2007-06-05"
+    assert parse_dob_indian("5 Jun 2007").iso_date == "2007-06-05"
+    assert parse_dob_indian("fifth June two thousand seven").iso_date == "2007-06-05"
+    assert parse_dob_indian("2007-06-05").iso_date == "2007-06-05"
+
+    assert parse_dob_indian("08-04-2003", assume_dmy=True).iso_date == "2003-04-08"
+    assert parse_dob_indian("08/04/2003", assume_dmy=True).iso_date == "2003-04-08"
+    assert parse_dob_indian("08 04 2003", assume_dmy=True).iso_date == "2003-04-08"
+    assert parse_dob_indian("8 April 2003").iso_date == "2003-04-08"
+    assert parse_dob_indian("8th April 2003").iso_date == "2003-04-08"
+    assert parse_dob_indian("8th of April 2003").iso_date == "2003-04-08"
+    assert parse_dob_indian("8 Apr 2003").iso_date == "2003-04-08"
+    assert parse_dob_indian("eighth April two thousand three").iso_date == "2003-04-08"
+    assert parse_dob_indian("2003-04-08").iso_date == "2003-04-08"
+    assert parse_dob_indian("29-02-2004", assume_dmy=True).iso_date == "2004-02-29"
+
+    # Conflicting multiple dates remain ambiguous even inside DD-MM-YYYY context
+    multi = parse_dob_indian("05-06-2007 or 08-04-2003", assume_dmy=True)
+    assert multi.iso_date is None and multi.ambiguous is True
+
+    # Invalid calendar dates, missing years, future dates, and invalid leap years must be rejected
+    for bad in ["31/02/2002", "2002-02-30", "29/02/2001", "29-02-2001", "06/15/2002", "2099-01-01", "05-06-2099", "1850-01-01", "05-06", "8 April", "05-06-07"]:
+        parsed = parse_dob_indian(bad, assume_dmy=True)
         assert parsed.iso_date is None, f"Should reject {bad}"
         assert parsed.error_reason is not None
 
@@ -114,13 +139,13 @@ def test_orchestrator_preserves_valid_slots_skips_gemini_and_uses_friendly_messa
             if "FROM idempotency_keys" in sql:
                 self._one = None
             elif "FROM conversation_sessions" in sql and "FOR UPDATE" in sql:
-                self._one = dict(fake_state)
+                self._one = dict(active_ref["state"])
             elif "UPDATE conversation_sessions" in sql:
                 import json
 
                 if _params and len(_params) >= 2 and "collected_slots" in sql:
-                    fake_state["fsm_state"] = _params[0]
-                    fake_state["collected_slots"] = json.loads(_params[1])
+                    active_ref["state"]["fsm_state"] = _params[0]
+                    active_ref["state"]["collected_slots"] = json.loads(_params[1])
                 elif "SET fsm_state = 'CONSENT'" in sql:
                     unconsented_state["fsm_state"] = "CONSENT"
 
@@ -138,7 +163,7 @@ def test_orchestrator_preserves_valid_slots_skips_gemini_and_uses_friendly_messa
             return _FakeCursor()
 
         def commit(self):
-            fake_state["last_checkpoint_seq"] += 1
+            active_ref["state"]["last_checkpoint_seq"] += 1
 
         def rollback(self):
             pass
@@ -167,45 +192,70 @@ def test_orchestrator_preserves_valid_slots_skips_gemini_and_uses_friendly_messa
         gemini_calls.append(str(kwargs))
         raise AssertionError("Gemini NLU must never be invoked for demographic intake")
 
-    # Turn 1: Name via "Full name Rohan Synthetic"
-    r1 = conversation_service.process_conversation_turn(
+    # Turn 1: Unestablished DD-MM-YYYY format context preserves ambiguity clarification on "04/07/2002"
+    r_pre = conversation_service.process_conversation_turn(
         session=dict(fake_state),
-        req=ConversationTurnRequest(session_id=sid, message="Full name Rohan Synthetic"),
+        req=ConversationTurnRequest(session_id=sid, message="My name is Rohan Synthetic"),
         nlu_callable=_spy_nlu,
     )
     assert len(gemini_calls) == 0
-    assert r1.nlu_status == "not_invoked_local_registration"
-    assert r1.collected_fields["full_name"] == "Rohan Synthetic"
-    assert "full_name" not in r1.assistant_message
-    assert "dob" not in r1.assistant_message
-    assert "date of birth" in r1.assistant_message.lower()
+    assert r_pre.nlu_status == "not_invoked_local_registration"
+    assert r_pre.collected_fields["full_name"] == "Rohan Synthetic"
+    assert "full_name" not in r_pre.assistant_message
+    assert "dob" not in r_pre.assistant_message
+    assert "date of birth" in r_pre.assistant_message.lower()
+    assert "DD-MM-YYYY" in r_pre.assistant_message
 
-    # Turn 2: Ambiguous DOB "04/07/2002" preserves full_name and asks for friendly clarification
+    # Turn 2: Now DD-MM-YYYY is explicitly established; "05-06-2007" resolves immediately as 2007-06-05!
     r2 = conversation_service.process_conversation_turn(
         session=dict(fake_state),
-        req=ConversationTurnRequest(session_id=sid, message="04/07/2002"),
+        req=ConversationTurnRequest(session_id=sid, message="05-06-2007"),
         nlu_callable=_spy_nlu,
     )
     assert len(gemini_calls) == 0
     assert r2.collected_fields["full_name"] == "Rohan Synthetic"
-    assert "dob" not in r2.collected_fields
-    assert "full_name" not in r2.assistant_message
-    assert "dob" not in r2.assistant_message
-    assert "2002-07-04" in r2.assistant_message or "04 July 2002" in r2.assistant_message
+    assert r2.collected_fields["dob"] == "2007-06-05"
+    assert r2.missing_fields == ["phone"]
+    assert "dob_format_established" not in r2.collected_fields
 
-    # Turn 3: Invalid phone + valid Indian DOB "15 June 2002" preserves both valid full_name & dob
+    # Turn 3: Invalid phone + valid Indian DOB "08-04-2003" updates/retains DOB cleanly and rejects only bad phone
     r3 = conversation_service.process_conversation_turn(
         session=dict(fake_state),
-        req=ConversationTurnRequest(session_id=sid, message="15 June 2002 phone 123"),
+        req=ConversationTurnRequest(session_id=sid, message="08-04-2003 phone 123"),
         nlu_callable=_spy_nlu,
     )
     assert len(gemini_calls) == 0
     assert r3.collected_fields["full_name"] == "Rohan Synthetic"
-    assert r3.collected_fields["dob"] == "2002-06-15"
+    assert r3.collected_fields["dob"] == "2003-04-08"
     assert "phone" not in r3.collected_fields
     assert "+91" in r3.assistant_message
+    assert "date of birth" not in r3.assistant_message.lower()
 
-    # Turn 4: Unconsented session still blocks demographics before extraction
+    # Turn 4: Missing-year DOB attempt does not erase prior valid DOB and does not falsely blame phone
+    r_bad_year = conversation_service.process_conversation_turn(
+        session=dict(fake_state),
+        req=ConversationTurnRequest(session_id=sid, message="05-06"),
+        nlu_callable=_spy_nlu,
+    )
+    assert r_bad_year.collected_fields["dob"] == "2003-04-08"
+    assert "4-digit year" in r_bad_year.assistant_message
+
+    # Turn 5: Ambiguous numeric DOB outside established context (IDENTIFYING before DD-MM-YYYY prompt) asks clarification
+    fresh_ident = dict(
+        fake_state,
+        fsm_state="IDENTIFYING",
+        collected_slots={"consent_version": "synthetic-v1", "full_name": "Rohan Synthetic"},
+    )
+    active_ref["state"] = fresh_ident
+    r_amb = conversation_service.process_conversation_turn(
+        session=dict(fresh_ident),
+        req=ConversationTurnRequest(session_id=sid, message="04/07/2002"),
+        nlu_callable=_spy_nlu,
+    )
+    assert "dob" not in r_amb.collected_fields
+    assert "DD-MM-YYYY" in r_amb.assistant_message
+
+    # Turn 6: Unconsented session still blocks demographics before extraction
     active_ref["state"] = unconsented_state
     r_unconsented = conversation_service.process_conversation_turn(
         session=dict(unconsented_state),
@@ -232,3 +282,16 @@ def test_spoken_indian_dates_and_unicode_digits() -> None:
     assert res.dob == "2002-06-15"
     assert res.phone == "+919900007722"
     assert res.validation_errors == []
+
+    # Hindi & Kannada date expressions with numeric & native month forms
+    assert parse_dob_indian("8 अप्रैल 2003").iso_date == "2003-04-08"
+    assert parse_dob_indian("०५-०६-२००७", assume_dmy=True).iso_date == "2007-06-05"
+    assert parse_dob_indian("8 ಏಪ್ರಿಲ್ 2003").iso_date == "2003-04-08"
+    assert parse_dob_indian("8ನೇ ಏಪ್ರಿಲ್ 2003").iso_date == "2003-04-08"
+
+    # TTS natural month pronunciation across English, Hindi, and Kannada
+    from app.services.voice_provider_service import format_dates_for_tts
+
+    assert format_dates_for_tts("DOB 05-06-2007 confirmed.", "en-IN") == "DOB 5 June 2007 confirmed."
+    assert format_dates_for_tts("जन्म तिथि 08-04-2003 है।", "hi-IN") == "जन्म तिथि 8 अप्रैल 2003 है।"
+    assert format_dates_for_tts("ದಿನಾಂಕ 2003-04-08 ಆಗಿದೆ.", "kn-IN") == "ದಿನಾಂಕ 8 ಏಪ್ರಿಲ್ 2003 ಆಗಿದೆ."

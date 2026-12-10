@@ -163,6 +163,7 @@ const MONTH_CANONICAL: Record<string, { num: number; label: string }> = {
   // Hindi & Kannada month names
   "जनवरी": { num: 1, label: "January" },
   "फरवरी": { num: 2, label: "February" },
+  "फ़रवरी": { num: 2, label: "February" },
   "मार्च": { num: 3, label: "March" },
   "अप्रैल": { num: 4, label: "April" },
   "मई": { num: 5, label: "May" },
@@ -170,9 +171,13 @@ const MONTH_CANONICAL: Record<string, { num: number; label: string }> = {
   "जुलाई": { num: 7, label: "July" },
   "अगस्त": { num: 8, label: "August" },
   "सितंबर": { num: 9, label: "September" },
+  "सितम्बर": { num: 9, label: "September" },
   "अक्टूबर": { num: 10, label: "October" },
+  "अक्तूबर": { num: 10, label: "October" },
   "नवंबर": { num: 11, label: "November" },
+  "नवम्बर": { num: 11, label: "November" },
   "दिसंबर": { num: 12, label: "December" },
+  "दिसम्बर": { num: 12, label: "December" },
   "ಜನವರಿ": { num: 1, label: "January" },
   "ಫೆಬ್ರವರಿ": { num: 2, label: "February" },
   "ಮಾರ್ಚ್": { num: 3, label: "March" },
@@ -186,6 +191,51 @@ const MONTH_CANONICAL: Record<string, { num: number; label: string }> = {
   "ನವೆಂಬರ್": { num: 11, label: "November" },
   "ಡಿಸೆಂಬರ್": { num: 12, label: "December" },
 };
+
+const TTS_MONTH_NAMES: Record<"en" | "hi" | "kn", string[]> = {
+  en: [
+    "", "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ],
+  hi: [
+    "", "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून",
+    "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर",
+  ],
+  kn: [
+    "", "ಜನವರಿ", "ಫೆಬ್ರವರಿ", "ಮಾರ್ಚ್", "ಏಪ್ರಿಲ್", "ಮೇ", "ಜೂನ್",
+    "ಜುಲೈ", "ಆಗಸ್ಟ್", "ಸೆಪ್ಟೆಂಬರ್", "ಅಕ್ಟೋಬರ್", "ನವೆಂಬರ್", "ಡಿಸೆಂಬರ್",
+  ],
+};
+
+/**
+ * Pronounce numeric dates (DD-MM-YYYY, DD/MM/YYYY, YYYY-MM-DD) with natural month names
+ * in the active language for TTS playback while keeping UI/display formats DD-MM-YYYY.
+ */
+export function formatDatesForNaturalSpeech(text: string, locale: string = "en-IN"): string {
+  if (!text) return text;
+  const base: "en" | "hi" | "kn" = locale.toLowerCase().startsWith("hi")
+    ? "hi"
+    : locale.toLowerCase().startsWith("kn")
+      ? "kn"
+      : "en";
+  const months = TTS_MONTH_NAMES[base];
+
+  const withIso = text.replace(/\b((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})\b/g, (full, yRaw, mRaw, dRaw) => {
+    const year = Number(yRaw);
+    const month = Number(mRaw);
+    const day = Number(dRaw);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return full;
+    return `${day} ${months[month]} ${year}`;
+  });
+
+  return withIso.replace(/(?<!\d)(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})(?!\d)/g, (full, dRaw, mRaw, yRaw) => {
+    const day = Number(dRaw);
+    const month = Number(mRaw);
+    const year = Number(yRaw);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return full;
+    return `${day} ${months[month]} ${year}`;
+  });
+}
 
 const ONES_AND_TEENS: Record<string, number> = {
   zero: 0, oh: 0,
@@ -276,17 +326,27 @@ const YEAR_NUMBER_TOKEN =
 const YEAR_PHRASE_PATTERN = `(?:19\\d{2}|20\\d{2}|(?:two\\s+thousand(?:\\s+and)?(?:\\s+${YEAR_NUMBER_TOKEN}(?:[-\\s]+${YEAR_NUMBER_TOKEN})?)?)|(?:(?:nineteen|twenty)\\s+${YEAR_NUMBER_TOKEN}(?:[-\\s]+${YEAR_NUMBER_TOKEN})?))`;
 
 const SPOKEN_DMY_REGEX = new RegExp(
-  `(?:^|\\b)(${DAY_KEYS_PATTERN})(?:\\s+of)?\\s+(${MONTH_KEYS_PATTERN})\\s+(${YEAR_PHRASE_PATTERN})(?:$|\\b)`,
+  `(?:^|\\b)(${DAY_KEYS_PATTERN})(?:ನೇ)?(?:\\s+of)?[\\s,.-]+(${MONTH_KEYS_PATTERN})[\\s,.-]+(${YEAR_PHRASE_PATTERN})(?:$|\\b)`,
   "gi",
 );
 
 const SPOKEN_MDY_REGEX = new RegExp(
-  `(?:^|\\b)(${MONTH_KEYS_PATTERN})\\s+(${DAY_KEYS_PATTERN})(?:,|\\s)+(${YEAR_PHRASE_PATTERN})(?:$|\\b)`,
+  `(?:^|\\b)(${MONTH_KEYS_PATTERN})\\s+(${DAY_KEYS_PATTERN})(?:ನೇ)?(?:,|\\s)+(${YEAR_PHRASE_PATTERN})(?:$|\\b)`,
   "gi",
 );
 
-/** Normalize unambiguous spoken dates into Indian DD-MM-YYYY format. */
-export function normalizeSpokenDates(text: string): {
+function isFutureCalendarDate(year: number, month: number, day: number): boolean {
+  const now = new Date();
+  const candidateUtc = Date.UTC(year, month - 1, day);
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return candidateUtc > todayUtc;
+}
+
+/** Normalize spoken and numeric dates into Indian DD-MM-YYYY format without guessing invalid dates. */
+export function normalizeSpokenDates(
+  text: string,
+  options: { expectedField?: ExpectedInputField } = {},
+): {
   text: string;
   normalizedCount: number;
   invalidDateDetected: boolean;
@@ -294,6 +354,7 @@ export function normalizeSpokenDates(text: string): {
   let out = normalizeUnicodeDigits(text);
   let normalizedCount = 0;
   let invalidDateDetected = false;
+  const isDobExpected = options.expectedField === "dob";
 
   const formatIfValid = (
     fullMatch: string,
@@ -308,7 +369,7 @@ export function normalizeSpokenDates(text: string): {
     if (!day || !monthInfo || !year) {
       return fullMatch;
     }
-    if (!isValidCalendarDate(year, monthInfo.num, day)) {
+    if (!isValidCalendarDate(year, monthInfo.num, day) || (isDobExpected && isFutureCalendarDate(year, monthInfo.num, day))) {
       invalidDateDetected = true;
       return fullMatch;
     }
@@ -320,6 +381,37 @@ export function normalizeSpokenDates(text: string): {
 
   out = out.replace(SPOKEN_DMY_REGEX, (match, d, m, y) => formatIfValid(match, d, m, y));
   out = out.replace(SPOKEN_MDY_REGEX, (match, m, d, y) => formatIfValid(match, d, m, y));
+
+  if (isDobExpected) {
+    out = out.replace(/(?<!\d)(\d{1,2})\s+(\d{1,2})\s+((?:19|20)\d{2})(?!\d)/g, (full, dRaw, mRaw, yRaw) => {
+      const day = Number(dRaw);
+      const month = Number(mRaw);
+      const year = Number(yRaw);
+      if (!isValidCalendarDate(year, month, day) || isFutureCalendarDate(year, month, day)) {
+        invalidDateDetected = true;
+        return full;
+      }
+      normalizedCount += 1;
+      const dd = day < 10 ? `0${day}` : `${day}`;
+      const mm = month < 10 ? `0${month}` : `${month}`;
+      return `${dd}-${mm}-${year}`;
+    });
+
+    out = out.replace(/(?<!\d)(\d{1,2})([/-])(\d{1,2})\2((?:19|20)\d{2})(?!\d)/g, (full, dRaw, _sep, mRaw, yRaw) => {
+      const day = Number(dRaw);
+      const month = Number(mRaw);
+      const year = Number(yRaw);
+      if (!isValidCalendarDate(year, month, day) || isFutureCalendarDate(year, month, day)) {
+        invalidDateDetected = true;
+        return full;
+      }
+      const dd = day < 10 ? `0${day}` : `${day}`;
+      const mm = month < 10 ? `0${month}` : `${month}`;
+      const formatted = `${dd}-${mm}-${year}`;
+      if (formatted !== full) normalizedCount += 1;
+      return formatted;
+    });
+  }
 
   return { text: out, normalizedCount, invalidDateDetected };
 }
@@ -578,6 +670,7 @@ export function normalizeSpokenPhoneExpressions(
 
     const shouldConvertBareRun =
       bestStart !== -1 &&
+      options.expectedField !== "dob" &&
       (isPhoneExpected ? bestLen >= 2 : bestLen >= 7);
 
     if (shouldConvertBareRun) {
@@ -680,7 +773,9 @@ export function prepareVoiceTranscript(
     };
   }
 
-  const datePass = normalizeSpokenDates(collapsed);
+  const datePass = normalizeSpokenDates(collapsed, {
+    expectedField: options.expectedField,
+  });
   const phonePass = normalizeSpokenPhoneExpressions(datePass.text, {
     expectedField: options.expectedField,
   });
@@ -762,18 +857,18 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
       if (respLang.startsWith("hi"))
         return "आपका अपॉइंटमेंट पक्का और सत्यापित हो गया है। कृपया अपनी रसीद सुरक्षित रखें।";
       if (respLang.startsWith("kn"))
-        return "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ ಮತ್ತು ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ.";
+        return "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ ಮತ್ತು ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ.";
     }
-    return backendMsg;
+    return formatDatesForNaturalSpeech(backendMsg, respLang);
   }
 
   if (response.session_state.consent_status !== "granted") {
-    return backendMsg;
+    return formatDatesForNaturalSpeech(backendMsg, respLang);
   }
 
   if (stage === "REGISTRATION") {
-    if (/could not be verified|ambiguous|valid 10-digit|using letters only|check the email/i.test(backendMsg)) {
-      return backendMsg;
+    if (/could not be verified|ambiguous|valid 10-digit|using letters only|check the email|cannot be in the future|4-digit year/i.test(backendMsg)) {
+      return formatDatesForNaturalSpeech(backendMsg, respLang);
     }
     if (missing.length === 1) {
       if (missing[0] === "full_name") return "May I have your full name?";
@@ -784,7 +879,7 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
     if (missing.includes("full_name") && missing.includes("dob")) {
       return "May I have your full name, date of birth, and synthetic phone number?";
     }
-    return backendMsg;
+    return formatDatesForNaturalSpeech(backendMsg, respLang);
   }
 
   if (stage === "DEPARTMENT_SELECTION") {
@@ -796,7 +891,7 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
       const first = response.available_slots[0];
       return `I found ${response.available_slots.length} available ${first.specialty} appointments, starting with ${first.provider_name}. Please select a time on screen.`;
     }
-    return backendMsg;
+    return formatDatesForNaturalSpeech(backendMsg, respLang);
   }
 
   if (stage === "REGISTRATION_CONFIRMATION" || stage === "BOOKING_CONFIRMATION") {
@@ -807,5 +902,5 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
     return "Your appointment is confirmed and verified. Please keep your appointment receipt for reference.";
   }
 
-  return backendMsg;
+  return formatDatesForNaturalSpeech(backendMsg, respLang);
 }

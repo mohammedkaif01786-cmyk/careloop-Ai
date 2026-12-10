@@ -35,6 +35,46 @@ SMALLEST_LANG_MAP = {
     "kn-IN": "kn",
 }
 
+_TTS_MONTH_NAMES: Dict[str, tuple[str, ...]] = {
+    "en": (
+        "", "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ),
+    "hi": (
+        "", "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून",
+        "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर",
+    ),
+    "kn": (
+        "", "ಜನವರಿ", "ಫೆಬ್ರವರಿ", "ಮಾರ್ಚ್", "ಏಪ್ರಿಲ್", "ಮೇ", "ಜೂನ್",
+        "ಜುಲೈ", "ಆಗಸ್ಟ್", "ಸೆಪ್ಟೆಂಬರ್", "ಅಕ್ಟೋಬರ್", "ನವೆಂಬರ್", "ಡಿಸೆಂಬರ್",
+    ),
+}
+_TTS_ISO_DATE_RE = re.compile(r"\b((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})\b")
+_TTS_DMY_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})(?!\d)")
+
+
+def format_dates_for_tts(text: str, locale: str = "en-IN") -> str:
+    """Convert DD-MM-YYYY / DD/MM/YYYY / YYYY-MM-DD tokens to natural month-name pronunciation for TTS."""
+    if not text:
+        return text
+    lang = SMALLEST_LANG_MAP.get(normalize_language_code(locale), "en")
+    months = _TTS_MONTH_NAMES.get(lang, _TTS_MONTH_NAMES["en"])
+
+    def _iso_repl(match: re.Match[str]) -> str:
+        year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return f"{day} {months[month]} {year}"
+        return match.group(0)
+
+    def _dmy_repl(match: re.Match[str]) -> str:
+        day, month, year = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return f"{day} {months[month]} {year}"
+        return match.group(0)
+
+    out = _TTS_ISO_DATE_RE.sub(_iso_repl, text)
+    return _TTS_DMY_DATE_RE.sub(_dmy_repl, out)
+
 
 def reset_smallest_cooldown_for_tests() -> None:
     """Clear Smallest.ai circuit breaker cooldown in tests."""
@@ -122,7 +162,7 @@ def synthesize_smallest_speech_stream(
             detail={"error": "smallest_cooldown_active", "message": "Smallest.ai temporarily paused; use browser speech."},
         )
 
-    safe_text = sanitize_text_for_tts(text)
+    safe_text = format_dates_for_tts(sanitize_text_for_tts(text), locale=locale)
     if not safe_text:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"error": "empty_tts_text"})
 
