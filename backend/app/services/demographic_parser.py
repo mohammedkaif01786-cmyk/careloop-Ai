@@ -140,6 +140,8 @@ class ParsedDOBResult:
     ambiguous: bool = False
     error_reason: Optional[str] = None
     matched_span: Optional[Tuple[int, int]] = None
+    suggestions: List[str] = field(default_factory=list)
+    raw_candidate: Optional[str] = None
 
 
 @dataclass
@@ -153,6 +155,8 @@ class LocalDemographicExtraction:
     validation_errors: List[str] = field(default_factory=list)
     dob_ambiguous: bool = False
     dob_error_detail: Optional[str] = None
+    dob_suggestions: List[str] = field(default_factory=list)
+    dob_raw_candidate: Optional[str] = None
 
 
 _SPOKEN_DAY_WORDS: Dict[str, int] = {
@@ -276,6 +280,67 @@ def _normalize_spoken_dates_in_text(text: str) -> str:
     return _SPOKEN_DMY_WORDS_RE.sub(_repl, text)
 
 
+_COMPACT_DOB_RE = re.compile(r"(?<!\d)(\d{6,8})(?!\d)")
+
+
+def _analyze_compact_dob(compact_digits: str, span: Tuple[int, int]) -> ParsedDOBResult:
+    """Safely interpret 6-8 digit compact DOB transcripts (e.g. '05062007', '562007', '1122003') without guessing."""
+    today_utc = datetime.now(timezone.utc).date()
+    n = len(compact_digits)
+
+    if n == 8:
+        dd, mm, yyyy = int(compact_digits[0:2]), int(compact_digits[2:4]), int(compact_digits[4:8])
+        if 1900 <= yyyy <= 2099:
+            try:
+                parsed = date(yyyy, mm, dd)
+            except ValueError:
+                return ParsedDOBResult(error_reason="invalid_calendar_date", matched_span=span, raw_candidate=compact_digits)
+            if parsed > today_utc:
+                return ParsedDOBResult(error_reason="future_date", matched_span=span, raw_candidate=compact_digits)
+            return ParsedDOBResult(iso_date=parsed.isoformat(), matched_span=span, raw_candidate=compact_digits)
+        return ParsedDOBResult(error_reason="invalid_calendar_date", matched_span=span, raw_candidate=compact_digits)
+
+    # 6 or 7 digits ending in 4-digit birth year (e.g. 562007 from Hindi STT for 05-06-2007, or 1122003)
+    yyyy = int(compact_digits[-4:])
+    prefix = compact_digits[:-4]
+    if yyyy < 1900 or yyyy > 2099:
+        return ParsedDOBResult(error_reason="invalid_calendar_date", matched_span=span, raw_candidate=compact_digits)
+
+    plausible: List[str] = []
+    for split_idx in range(1, len(prefix)):
+        d_str, m_str = prefix[:split_idx], prefix[split_idx:]
+        if len(d_str) > 2 or len(m_str) > 2:
+            continue
+        dd, mm = int(d_str), int(m_str)
+        if 1 <= mm <= 12 and 1 <= dd <= 31:
+            try:
+                parsed = date(yyyy, mm, dd)
+                validate_dob(parsed)
+                formatted = parsed.strftime("%d-%m-%Y")
+                if formatted not in plausible:
+                    plausible.append(formatted)
+            except (ValueError, HTTPException):
+                continue
+
+    if not plausible:
+        return ParsedDOBResult(error_reason="invalid_calendar_date", matched_span=span, raw_candidate=compact_digits)
+    if len(plausible) == 1:
+        return ParsedDOBResult(
+            ambiguous=True,
+            error_reason="confirm_compact_date",
+            matched_span=span,
+            suggestions=plausible,
+            raw_candidate=compact_digits,
+        )
+    return ParsedDOBResult(
+        ambiguous=True,
+        error_reason="ambiguous_compact_date",
+        matched_span=span,
+        suggestions=plausible,
+        raw_candidate=compact_digits,
+    )
+
+
 def _blank_span(text: str, span: Tuple[int, int]) -> str:
     start, end = span
     return text[:start] + (" " * (end - start)) + text[end:]
@@ -318,6 +383,13 @@ def parse_dob_indian(raw_text: str, *, assume_dmy: bool = False) -> ParsedDOBRes
         candidates.append((m.span(), "named", (int(m.group(3)), month_num, int(m.group(2)))))
 
     if not candidates:
+        if assume_dmy:
+            compact_m = _COMPACT_DOB_RE.search(text)
+            # Only treat 6-8 digits ending in a birth year (19xx/20xx) as compact DOB when no phone indicator
+            if compact_m and not re.search(r"\b(?:phone|mobile|contact|tel|फ़ोन|मोबाइल|ಫೋನ್|ಮೊಬೈಲ್)\b", text, re.IGNORECASE):
+                digits = compact_m.group(1)
+                if digits[-4:].startswith(("19", "20")):
+                    return _analyze_compact_dob(digits, compact_m.span())
         for pat in (
             _MISSING_YEAR_TWO_DIGIT_RE,
             _MISSING_YEAR_NUMERIC_RE,
@@ -461,10 +533,13 @@ def extract_local_demographics(
         elif dob_res.ambiguous:
             result.dob_ambiguous = True
             result.dob_error_detail = dob_res.error_reason
+            result.dob_suggestions = list(dob_res.suggestions)
+            result.dob_raw_candidate = dob_res.raw_candidate
             result.validation_errors.append("dob_ambiguous")
             dob_error_span = dob_res.matched_span
         elif dob_res.error_reason:
             result.dob_error_detail = dob_res.error_reason
+            result.dob_raw_candidate = dob_res.raw_candidate
             result.validation_errors.append("dob")
             dob_error_span = dob_res.matched_span
 

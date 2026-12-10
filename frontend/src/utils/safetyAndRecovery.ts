@@ -4,6 +4,7 @@ import type {
   HandoffTicketResult,
   TicketDeliveryState,
 } from "../types/api";
+import type { SpeechLocale } from "./voiceController.ts";
 
 const DELIVERY_STATE_LABELS: Record<TicketDeliveryState, string> = {
   ticket_created_staff_acknowledgement_pending:
@@ -14,7 +15,28 @@ const DELIVERY_STATE_LABELS: Record<TicketDeliveryState, string> = {
   not_requested: "No Ticket Requested",
 };
 
-export function formatTicketDeliveryStateLabel(state: TicketDeliveryState): string {
+const DELIVERY_STATE_LABELS_HI: Record<TicketDeliveryState, string> = {
+  ticket_created_staff_acknowledgement_pending: "अनुरोध दर्ज — स्टाफ स्वीकृति लंबित",
+  staff_acknowledged: "स्टाफ द्वारा स्वीकार किया गया",
+  ticket_resolved: "सहायता अनुरोध पूर्ण",
+  ticket_persistence_failed: "अनुरोध सहेजा नहीं जा सका — सीधे 112 पर कॉल करें",
+  not_requested: "कोई टिकट अनुरोध नहीं",
+};
+
+const DELIVERY_STATE_LABELS_KN: Record<TicketDeliveryState, string> = {
+  ticket_created_staff_acknowledgement_pending: "ವಿನಂತಿ ದಾಖಲಾಗಿದೆ — ಸಿಬ್ಬಂದಿ ಅನುಮೋದನೆ ಬಾಕಿ ಇದೆ",
+  staff_acknowledged: "ಸಿಬ್ಬಂದಿ ಸ್ವೀಕರಿಸಿದ್ದಾರೆ",
+  ticket_resolved: "ಸಹಾಯ ವಿನಂತಿ ಪೂರ್ಣಗೊಂಡಿದೆ",
+  ticket_persistence_failed: "ವಿನಂತಿ ಉಳಿಸಲು ವಿಫಲವಾಗಿದೆ — ನೇರವಾಗಿ 112 ಗೆ ಕರೆ ಮಾಡಿ",
+  not_requested: "ಯಾವುದೇ ವಿನಂತಿ ಇಲ್ಲ",
+};
+
+export function formatTicketDeliveryStateLabel(
+  state: TicketDeliveryState,
+  locale: SpeechLocale = "en-IN",
+): string {
+  if (locale === "hi-IN") return DELIVERY_STATE_LABELS_HI[state] ?? state;
+  if (locale === "kn-IN") return DELIVERY_STATE_LABELS_KN[state] ?? state;
   return DELIVERY_STATE_LABELS[state] ?? state;
 }
 

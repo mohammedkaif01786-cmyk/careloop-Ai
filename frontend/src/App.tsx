@@ -1,13 +1,20 @@
 import { useEffect, useState } from "react";
-import { Link, NavLink, Route, Routes } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { careloopApi } from "./api/client";
 import { PatientPortalPage } from "./pages/PatientPortalPage";
 import { StaffDashboardPage } from "./pages/StaffDashboardPage";
 import type { HealthStatus } from "./types/api";
+import { getUiCopy } from "./utils/i18n.ts";
+import type { SpeechLocale } from "./utils/voiceController.ts";
 
 export default function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [patientLocale, setPatientLocale] = useState<SpeechLocale>("en-IN");
+  const location = useLocation();
+  const isStaffRoute = location.pathname.startsWith("/staff");
+  const activeNavLocale: SpeechLocale = isStaffRoute ? "en-IN" : patientLocale;
+  const ui = getUiCopy(activeNavLocale);
 
   useEffect(() => {
     let active = true;
@@ -21,7 +28,7 @@ export default function App() {
           }
         })
         .catch(() => {
-          if (active) setHealthError("Backend offline");
+          if (active) setHealthError("offline");
         });
     };
     checkHealth();
@@ -42,35 +49,43 @@ export default function App() {
             </span>
             <span>
               CareLoop AI
-              <small className="brand-subtitle">
-                Healthcare starts with a conversation · Verified outcomes
-              </small>
+              <small className="brand-subtitle">{ui.nav.brandSubtitle}</small>
             </span>
           </Link>
         </div>
 
-        <nav className="nav-links" aria-label="Primary navigation">
+        <nav className="nav-links" aria-label={ui.nav.patientPortal}>
           <NavLink to="/" end>
-            Patient Portal
+            {ui.nav.patientPortal}
           </NavLink>
-          <NavLink to="/staff">Staff Dashboard</NavLink>
+          <NavLink to="/staff">{ui.nav.staffDashboard}</NavLink>
           <span
             className={`status-pill ${
               health ? (health.db_ok ? "ok" : "degraded") : healthError ? "offline" : ""
             }`}
           >
             {healthError
-              ? healthError
+              ? ui.nav.backendOffline
               : health
-              ? `API: ${health.status} · DB: ${health.db_ok ? "Connected" : health.db_detail}`
-              : "Checking API..."}
+              ? health.db_ok
+                ? ui.nav.apiReady
+                : ui.nav.apiDegraded
+              : ui.nav.apiChecking}
           </span>
         </nav>
       </header>
 
       <main className="main-container">
         <Routes>
-          <Route path="/" element={<PatientPortalPage />} />
+          <Route
+            path="/"
+            element={
+              <PatientPortalPage
+                locale={patientLocale}
+                onLocaleChange={setPatientLocale}
+              />
+            }
+          />
           <Route path="/staff" element={<StaffDashboardPage />} />
         </Routes>
       </main>

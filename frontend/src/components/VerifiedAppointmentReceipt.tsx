@@ -1,6 +1,11 @@
 import { useState } from "react";
 import type { BookingOperationResponse } from "../types/api";
-import { getRecoveryStatusCopy, type PatientRecoveryUiStage } from "../utils/i18n.ts";
+import {
+  getRecoveryStatusCopy,
+  getUiCopy,
+  localizeDepartmentName,
+  type PatientRecoveryUiStage,
+} from "../utils/i18n.ts";
 import { formatIstDateAndTime, formatIstTimestamp } from "../utils/requestJourneyModel.ts";
 import type { SpeechLocale } from "../utils/voiceController.ts";
 
@@ -34,7 +39,7 @@ export function resolvePatientRecoveryLabels(
     stage = "unresolved";
   }
   const copy = getRecoveryStatusCopy(stage, locale);
-  if (stage === "human_assistance" && res.escalation_reason) {
+  if (stage === "human_assistance" && res.escalation_reason && locale === "en-IN") {
     return { title: copy.title, label: `${copy.label} · ${res.escalation_reason}` };
   }
   return copy;
@@ -49,6 +54,7 @@ export function VerifiedAppointmentReceipt({
   onCheckOperation,
 }: VerifiedAppointmentReceiptProps) {
   const [copied, setCopied] = useState(false);
+  const ui = getUiCopy(locale);
 
   const isVerifiedSuccess = Boolean(
     bookingResult.verified_post_commit &&
@@ -58,6 +64,15 @@ export function VerifiedAppointmentReceipt({
   const formattedIst = formatIstDateAndTime(bookingResult.slot_start_ist);
   const recoveryLabels = resolvePatientRecoveryLabels(bookingResult, locale);
   const nextRetryIst = formatIstTimestamp(bookingResult.next_recovery_at);
+  const localizedDepartment = localizeDepartmentName(departmentLabel, locale);
+
+  const subtitle = isVerifiedSuccess
+    ? bookingResult.recovery_status === "recovered"
+      ? ui.receipt.reconciledSubtitle
+      : ui.receipt.verifiedSubtitle
+    : bookingResult.status === "rejected" || bookingResult.status === "failed"
+    ? ui.receipt.rejectedSubtitle
+    : ui.receipt.pendingSubtitle;
 
   const handleCopyRef = async () => {
     const refText = bookingResult.appointment_id || bookingResult.operation_id;
@@ -79,17 +94,17 @@ export function VerifiedAppointmentReceipt({
       <div className="receipt-header">
         <div>
           <div className="confirm-title">{recoveryLabels.title}</div>
-          <p className="receipt-subtitle">{bookingResult.message}</p>
+          <p className="receipt-subtitle">{subtitle}</p>
         </div>
         <span className={`receipt-seal ${isVerifiedSuccess ? "seal-verified" : "seal-pending"}`}>
-          {isVerifiedSuccess ? "VERIFIED DB PROOF" : "NOT YET VERIFIED"}
+          {isVerifiedSuccess ? ui.receipt.verifiedSeal : ui.receipt.pendingSeal}
         </span>
       </div>
 
       <dl className="summary-grid">
         {bookingResult.appointment_id && (
           <div className="summary-row">
-            <dt>Appointment Reference</dt>
+            <dt>{ui.receipt.appointmentRef}</dt>
             <dd>
               <code>{bookingResult.appointment_id}</code>
             </dd>
@@ -97,63 +112,69 @@ export function VerifiedAppointmentReceipt({
         )}
         {patientName && (
           <div className="summary-row">
-            <dt>Patient (Synthetic)</dt>
+            <dt>{ui.receipt.patient}</dt>
             <dd>{patientName}</dd>
           </div>
         )}
         {bookingResult.provider_name && (
           <div className="summary-row">
-            <dt>Doctor / Provider</dt>
+            <dt>{ui.receipt.doctor}</dt>
             <dd>{bookingResult.provider_name}</dd>
           </div>
         )}
         <div className="summary-row">
-          <dt>Department</dt>
-          <dd>{departmentLabel}</dd>
+          <dt>{ui.receipt.department}</dt>
+          <dd>{localizedDepartment}</dd>
         </div>
         {bookingResult.clinic_name && (
           <div className="summary-row">
-            <dt>Clinic</dt>
+            <dt>{ui.receipt.clinic}</dt>
             <dd>{bookingResult.clinic_name}</dd>
           </div>
         )}
         {bookingResult.slot_start_ist && (
           <>
             <div className="summary-row">
-              <dt>Appointment Date</dt>
+              <dt>{ui.receipt.date}</dt>
               <dd>{formattedIst.date}</dd>
             </div>
             <div className="summary-row">
-              <dt>Appointment Time (IST)</dt>
+              <dt>{ui.receipt.timeIst}</dt>
               <dd>{formattedIst.time}</dd>
             </div>
           </>
         )}
         <div className="summary-row">
-          <dt>Verification Status</dt>
+          <dt>{ui.receipt.status}</dt>
           <dd>{recoveryLabels.label}</dd>
         </div>
         {nextRetryIst && !isVerifiedSuccess && (
           <div className="summary-row">
-            <dt>Next Recovery Check</dt>
+            <dt>{ui.receipt.nextRecoveryCheck}</dt>
             <dd>{nextRetryIst}</dd>
           </div>
         )}
         {bookingResult.handoff_ticket_id && (
           <div className="summary-row">
-            <dt>Handoff Ticket</dt>
+            <dt>{ui.receipt.handoffTicket}</dt>
             <dd>
               <code>{bookingResult.handoff_ticket_id}</code>
             </dd>
           </div>
         )}
-        <div className="summary-row">
-          <dt>Operation ID</dt>
-          <dd>
-            <code>{bookingResult.operation_id}</code>
-          </dd>
-        </div>
       </dl>
+
+      <details className="tech-details">
+        <summary>{ui.actions.technicalDetailsSummary}</summary>
+        <dl className="summary-grid compact-tech">
+          <div className="summary-row">
+            <dt>{ui.receipt.operationId}</dt>
+            <dd>
+              <code>{bookingResult.operation_id}</code>
+            </dd>
+          </div>
+        </dl>
+      </details>
 
       <div className="button-row compact">
         <button
@@ -162,14 +183,14 @@ export function VerifiedAppointmentReceipt({
           disabled={busy}
           onClick={() => onCheckOperation(bookingResult.operation_id)}
         >
-          Reconcile Operation Status
+          {ui.receipt.reconcileBtn}
         </button>
         <button
           type="button"
           className="btn btn-secondary btn-sm"
           onClick={handleCopyRef}
         >
-          {copied ? "Copied Reference" : "Copy Reference"}
+          {copied ? ui.receipt.copiedRefBtn : ui.receipt.copyRefBtn}
         </button>
         {isVerifiedSuccess && (
           <button
@@ -177,7 +198,7 @@ export function VerifiedAppointmentReceipt({
             className="btn btn-secondary btn-sm"
             onClick={() => window.print()}
           >
-            Print Receipt
+            {ui.receipt.printBtn}
           </button>
         )}
       </div>

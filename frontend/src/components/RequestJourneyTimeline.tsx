@@ -2,6 +2,8 @@ import {
   buildRequestJourneyStages,
   formatIstTimestamp,
 } from "../utils/requestJourneyModel.ts";
+import { getUiCopy } from "../utils/i18n.ts";
+import type { SpeechLocale } from "../utils/voiceController.ts";
 import type {
   BookingOperationResponse,
   ConversationTurnResponse,
@@ -19,6 +21,7 @@ interface RequestJourneyTimelineProps {
   pendingConfirmation: PendingConfirmationPayload | null;
   bookingResult: BookingOperationResponse | null;
   handoffResult: HandoffTicketResult | null;
+  locale?: SpeechLocale;
 }
 
 export function RequestJourneyTimeline({
@@ -29,7 +32,9 @@ export function RequestJourneyTimeline({
   pendingConfirmation,
   bookingResult,
   handoffResult,
+  locale = "en-IN",
 }: RequestJourneyTimelineProps) {
+  const ui = getUiCopy(locale);
   const stages = buildRequestJourneyStages({
     sessionId,
     sessionStatus,
@@ -38,6 +43,7 @@ export function RequestJourneyTimeline({
     bookingResult,
     handoffResult,
     recentEvents: recoveryData?.recent_events,
+    locale,
   });
 
   if (stages.length === 0) {
@@ -47,18 +53,16 @@ export function RequestJourneyTimeline({
   return (
     <section
       className="card request-journey-card"
-      aria-label="Transparent Request Journey timeline"
+      aria-label={ui.journey.timelineHeading}
     >
       <div className="panel-header-row">
         <div>
-          <h2 className="section-heading">Transparent Request Journey</h2>
-          <p className="muted-caption">
-            Evidence-backed milestones from PostgreSQL checkpoints (no simulated progress)
-          </p>
+          <h2 className="section-heading">{ui.journey.timelineHeading}</h2>
+          <p className="muted-caption">{ui.journey.timelineSubtitle}</p>
         </div>
         {sessionStatus && (
           <span className="checkpoint-badge">
-            Checkpoint #{sessionStatus.last_checkpoint_seq}
+            {ui.journey.checkpointPrefix} #{sessionStatus.last_checkpoint_seq}
           </span>
         )}
       </div>
@@ -74,10 +78,10 @@ export function RequestJourneyTimeline({
                   <span className="timeline-title">{st.title}</span>
                   <span className={`timeline-pill pill-${st.track}`}>
                     {st.track === "booking"
-                      ? "Booking"
+                      ? ui.journey.tracks.booking
                       : st.track === "recovery"
-                      ? "Recovery"
-                      : "Handoff"}
+                      ? ui.journey.tracks.recovery
+                      : ui.journey.tracks.handoff}
                   </span>
                 </div>
                 <p className="timeline-detail">{st.detail}</p>
@@ -86,7 +90,7 @@ export function RequestJourneyTimeline({
                     {istLabel && <span>{istLabel}</span>}
                     {st.referenceId && (
                       <span>
-                        Ref: <code>{st.referenceId}</code>
+                        {ui.journey.refLabel}: <code>{st.referenceId}</code>
                       </span>
                     )}
                   </div>

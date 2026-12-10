@@ -295,3 +295,95 @@ def test_spoken_indian_dates_and_unicode_digits() -> None:
     assert format_dates_for_tts("DOB 05-06-2007 confirmed.", "en-IN") == "DOB 5 June 2007 confirmed."
     assert format_dates_for_tts("जन्म तिथि 08-04-2003 है।", "hi-IN") == "जन्म तिथि 8 अप्रैल 2003 है।"
     assert format_dates_for_tts("ದಿನಾಂಕ 2003-04-08 ಆಗಿದೆ.", "kn-IN") == "ದಿನಾಂಕ 8 ಏಪ್ರಿಲ್ 2003 ಆಗಿದೆ."
+
+
+def test_compact_spoken_dob_disambiguation_and_hindi_clarification(monkeypatch) -> None:
+    """Compact STT digits (e.g. '562007') clarify DD-MM-YYYY without phone confusion or silent guessing."""
+    # Exact 8-digit compact Indian date (DDMMYYYY) resolves cleanly when DD-MM-YYYY context is established
+    parsed_8 = parse_dob_indian("05062007", assume_dmy=True)
+    assert parsed_8.iso_date == "2007-06-05"
+    assert parsed_8.ambiguous is False
+
+    # 6-digit compact STT drop ('562007') suggests 05-06-2007 for explicit confirmation, never guessing silently
+    parsed_6 = parse_dob_indian("562007", assume_dmy=True)
+    assert parsed_6.iso_date is None
+    assert parsed_6.ambiguous is True
+    assert parsed_6.error_reason == "confirm_compact_date"
+    assert parsed_6.suggestions == ["05-06-2007"]
+
+    # 7-digit compact string ('1122003') lists unambiguous possible valid dates cleanly
+    parsed_7 = parse_dob_indian("1122003", assume_dmy=True)
+    assert parsed_7.iso_date is None
+    assert parsed_7.ambiguous is True
+    assert parsed_7.error_reason == "ambiguous_compact_date"
+    assert parsed_7.suggestions == ["01-12-2003", "11-02-2003"]
+
+    # In conversation flow, Hindi turn receiving '562007' after asking DOB retains full_name & replies in Hindi
+    sid = uuid4()
+    state = {
+        "id": sid,
+        "patient_id": None,
+        "consent_status": "granted",
+        "consent_granted_at": datetime.now(timezone.utc),
+        "fsm_state": "REGISTERING",
+        "collected_slots": {
+            "consent_version": "synthetic-v1",
+            "full_name": "अर्जुन शर्मा",
+            "dob_format_established": True,
+        },
+        "pending_action": None,
+        "failure_count": 0,
+        "is_locked_clinical": False,
+        "last_checkpoint_seq": 2,
+        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=30),
+    }
+
+    class _FakeCur:
+        def execute(self, sql: str, params=None) -> None:
+            if "UPDATE conversation_sessions" in sql:
+                state["last_checkpoint_seq"] += 1
+
+        def fetchone(self):
+            return dict(state)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    @contextmanager
+    def _fake_db():
+        yield _FakeConn()
+
+    monkeypatch.setattr(conversation_service, "get_db_connection", _fake_db)
+    monkeypatch.setattr(conversation_service, "_refresh_session_row", lambda _sid: dict(state))
+    monkeypatch.setattr(conversation_service, "append_ledger_event", lambda *a, **kw: 1)
+
+    res = conversation_service.process_conversation_turn(
+        session=dict(state),
+        req=ConversationTurnRequest(session_id=sid, message="562007", preferred_language="hi-IN"),
+    )
+    assert res.response_language == "hi-IN"
+    assert res.collected_fields["full_name"] == "अर्जुन शर्मा"
+    assert "dob" not in res.collected_fields
+    assert "05-06-2007" in res.assistant_message
+    assert "562007" in res.assistant_message
+    assert "फ़ोन" not in res.assistant_message
+    assert "सिंथेटिक" not in res.assistant_message and "synthetic" not in res.assistant_message.lower()

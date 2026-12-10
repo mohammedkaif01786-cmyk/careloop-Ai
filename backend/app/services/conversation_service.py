@@ -44,6 +44,8 @@ from app.services.localization import (
     extract_multilingual_department,
     extract_multilingual_relative_date,
     GREETING_OR_HELP_PATTERN,
+    localize_department,
+    localize_department_choices,
     localize_template,
     MULTILINGUAL_CONSENT_DECLINE,
     MULTILINGUAL_CONSENT_GRANT,
@@ -82,8 +84,14 @@ PROMPT_INJECTION_PATTERN = re.compile(
     r"execute sql|drop table|you are now admin|mark as verified)",
     re.IGNORECASE,
 )
-CONFIRM_AFFIRM_PATTERN = re.compile(r"^\s*(?:yes|confirm|confirmed|proceed|looks good)\s*[.!]?\s*$", re.IGNORECASE)
-CONFIRM_REJECT_PATTERN = re.compile(r"^\s*(?:no|cancel|reject|edit|change)\s*[.!]?\s*$", re.IGNORECASE)
+CONFIRM_AFFIRM_PATTERN = re.compile(
+    r"^\s*(?:yes|confirm|confirmed|proceed|looks good|हाँ|पुष्टि(?:\s*करें)?|ಹೌದು|ದೃಢೀಕರಿಸಿ)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+CONFIRM_REJECT_PATTERN = re.compile(
+    r"^\s*(?:no|cancel|reject|edit|change|रद्द(?:\s*करें)?|ಬದಲಾಯಿಸಿ|ರದ್ದುಮಾಡಿ)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
 
 
 def map_workflow_stage(fsm_state: str, collected_slots: Dict[str, Any]) -> str:
@@ -117,6 +125,12 @@ def resolve_date_ist(raw_date_text: Optional[str], now_utc: Optional[datetime] =
         return today_ist + timedelta(days=1)
     if text == "day after tomorrow":
         return today_ist + timedelta(days=2)
+
+    rel_canonical = extract_multilingual_relative_date(raw_date_text)
+    if rel_canonical == "today":
+        return today_ist
+    if rel_canonical == "tomorrow":
+        return today_ist + timedelta(days=1)
 
     iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text)
     if iso_match:
@@ -224,9 +238,25 @@ def _format_patient_registration_prompt(
     lang: str = "en-IN",
     collected_fields: Optional[Dict[str, Any]] = None,
     dob_error_detail: Optional[str] = None,
+    dob_suggestions: Optional[List[str]] = None,
+    dob_raw_candidate: Optional[str] = None,
 ) -> str:
     """Build warm receptionist guidance asking only for missing or invalid details one step at a time."""
     collected = collected_fields or {}
+    suggestions = dob_suggestions or []
+    raw_cand = dob_raw_candidate or ""
+
+    if "dob_ambiguous" in validation_errors:
+        if dob_error_detail == "confirm_compact_date" and suggestions:
+            loc = localize_template(lang, "dob_confirm_compact", raw=raw_cand, suggestion=suggestions[0])
+            if loc:
+                return loc
+        if dob_error_detail == "ambiguous_compact_date" and suggestions:
+            opts = " / ".join(suggestions[:3])
+            loc = localize_template(lang, "dob_ambiguous_compact", raw=raw_cand, options=opts)
+            if loc:
+                return loc
+
     if not lang.startswith("en"):
         if validation_errors:
             loc_hints: List[str] = []
@@ -249,18 +279,6 @@ def _format_patient_registration_prompt(
             if loc_hints:
                 return " ".join(loc_hints)
 
-        if missing_reg == ["full_name"]:
-            loc = localize_template(lang, "ask_full_name")
-            if loc:
-                return loc
-        if missing_reg == ["dob"]:
-            loc = localize_template(lang, "ask_dob")
-            if loc:
-                return loc
-        if missing_reg == ["phone"]:
-            loc = localize_template(lang, "ask_phone")
-            if loc:
-                return loc
         next_field = missing_reg[0] if missing_reg else "full_name"
         if next_field == "full_name":
             loc = localize_template(lang, "ask_full_name")
@@ -318,9 +336,9 @@ def _format_patient_registration_prompt(
         return "Thank you. What is your date of birth (DD-MM-YYYY, e.g. 15-06-2002)?"
     if "phone" in missing_reg:
         if collected.get("full_name") and collected.get("dob"):
-            return "Got it — I have your name and date of birth. May I have your 10-digit synthetic mobile number (e.g. 9900007722)?"
-        return "Thank you. Please tell me your 10-digit synthetic mobile number (e.g. 9900007722)."
-    return "To complete your synthetic registration, please share your missing detail."
+            return "Got it — I have your name and date of birth. May I have your 10-digit mobile number (e.g. 9900007722)?"
+        return "Thank you. Please tell me your 10-digit mobile number (e.g. 9900007722)."
+    return "Please share the next registration detail so I can prepare your confirmation."
 
 
 def _refresh_session_row(session_id: UUID) -> Dict[str, Any]:
@@ -481,9 +499,10 @@ def process_conversation_turn(
             input_channel=req.input_channel,
             session=session,
         )
+        loc_lock_msg = localize_template(lang, "emergency_112") or safety_res.guidance_message
         return _finalize(
             ConversationTurnResponse(
-                assistant_message=safety_res.guidance_message,
+                assistant_message=loc_lock_msg,
                 session_state=SessionStageInfo(
                     fsm_state="ESCALATED",
                     workflow_stage="ESCALATED",
@@ -499,7 +518,7 @@ def process_conversation_turn(
                     is_locked_clinical=True,
                     emergency_guidance_shown=True,
                     emergency_guidance_code="112",
-                    guidance_message=EMERGENCY_112_GUIDANCE,
+                    guidance_message=loc_lock_msg,
                 ),
                 handoff_status=safety_res.handoff,
                 nlu_status="not_invoked_clinical_lock",
@@ -510,7 +529,8 @@ def process_conversation_turn(
         return _finalize(
             ConversationTurnResponse(
                 assistant_message=(
-                    "This session has already been queued for human reception assistance. "
+                    localize_template(lang, "handoff_active")
+                    or "This session has already been queued for human reception assistance. "
                     "If you are experiencing a medical emergency, call 112 immediately."
                 ),
                 session_state=SessionStageInfo(
@@ -528,7 +548,7 @@ def process_conversation_turn(
                     is_locked_clinical=False,
                     emergency_guidance_shown=False,
                     emergency_guidance_code="112",
-                    guidance_message=EMERGENCY_112_GUIDANCE,
+                    guidance_message=localize_template(lang, "emergency_112") or EMERGENCY_112_GUIDANCE,
                 ),
                 nlu_status="not_invoked_handoff_active",
             )
@@ -544,7 +564,7 @@ def process_conversation_turn(
         fresh = _refresh_session_row(session_id)
         return _finalize(
             ConversationTurnResponse(
-                assistant_message=safety_res.guidance_message,
+                assistant_message=localize_template(lang, "handoff_human_requested") or safety_res.guidance_message,
                 session_state=SessionStageInfo(
                     fsm_state=fresh["fsm_state"],
                     workflow_stage=map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {}),  # type: ignore[arg-type]
@@ -589,8 +609,9 @@ def process_conversation_turn(
         return _finalize(
             ConversationTurnResponse(
                 assistant_message=(
-                    "I cannot bypass consent, safety checks, or explicit confirmation rules. "
-                    "Please continue with standard synthetic registration or appointment booking."
+                    localize_template(lang, "prompt_injection_rejected")
+                    or "I cannot bypass consent, safety checks, or explicit confirmation rules. "
+                    "Please continue with standard registration or appointment booking."
                 ),
                 session_state=SessionStageInfo(
                     fsm_state=fresh["fsm_state"],
@@ -644,12 +665,17 @@ def process_conversation_turn(
             )
             fresh = _refresh_session_row(session_id)
             stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
+            dept_choices = localize_department_choices(lang)
             prompt = (
-                localize_template(lang, "consent_granted_register")
-                or "Welcome! With your permission recorded, may I have your full name, date of birth (DD-MM-YYYY), and 10-digit synthetic phone number?"
-                if c_res.fsm_state == "REGISTERING" or target_fsm == "REGISTERING"
-                else localize_template(lang, "consent_granted_dept")
-                or "Thank you. Which department would you prefer — Primary Care, Cardiology, Pediatrics, or Urgent Care?"
+                (
+                    localize_template(lang, "consent_granted_register")
+                    or "Welcome! With your permission recorded, may I have your full name, date of birth (DD-MM-YYYY), and 10-digit mobile number?"
+                )
+                if (c_res.fsm_state == "REGISTERING" or target_fsm == "REGISTERING")
+                else (
+                    localize_template(lang, "consent_granted_dept", departments=dept_choices)
+                    or f"Thank you. Which department would you prefer — {dept_choices}?"
+                )
             )
             if (c_res.fsm_state == "REGISTERING" or target_fsm == "REGISTERING") and "DD-MM-YYYY" in prompt:
                 with get_db_connection() as flag_conn:
@@ -786,11 +812,19 @@ def process_conversation_turn(
                 )
                 fresh = _refresh_session_row(session_id)
                 stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
-                msg = (
-                    f"{reg_res.message} Which department would you like to book (Primary Care, Cardiology, Pediatrics, or Urgent Care)?"
-                    if reg_res.status == "verified"
-                    else reg_res.message
-                )
+                dept_choices = localize_department_choices(lang)
+                if reg_res.status == "verified":
+                    msg = (
+                        localize_template(
+                            lang,
+                            "reg_verified_next_dept",
+                            mrn=reg_res.mrn or "",
+                            departments=dept_choices,
+                        )
+                        or f"{reg_res.message} Which department would you like to book ({dept_choices})?"
+                    )
+                else:
+                    msg = localize_template(lang, "reg_rejected") or reg_res.message
                 return _finalize(
                     ConversationTurnResponse(
                         assistant_message=msg,
@@ -821,6 +855,31 @@ def process_conversation_turn(
                 ),
                 idempotency_key=idem,
             )
+            if book_res.verified_post_commit and book_res.appointment_id:
+                slot_ist = ""
+                if book_res.slot_start_ist:
+                    try:
+                        slot_ist = datetime.fromisoformat(book_res.slot_start_ist).astimezone(IST_TZ).strftime("%d-%m-%Y %I:%M %p IST")
+                    except Exception:
+                        slot_ist = str(book_res.slot_start_ist)
+                loc_book_msg = localize_template(
+                    lang,
+                    "booking_verified_detail",
+                    appointment_id=book_res.appointment_id,
+                    provider_name=book_res.provider_name or "",
+                    clinic_name=book_res.clinic_name or "",
+                    slot_label=slot_ist,
+                )
+                if loc_book_msg:
+                    book_res.message = loc_book_msg
+            elif book_res.status == "rejected":
+                loc_rej = localize_template(lang, "booking_rejected")
+                if loc_rej:
+                    book_res.message = loc_rej
+            elif book_res.recovery_pending or book_res.status == "unknown":
+                loc_unk = localize_template(lang, "booking_unknown_recovery")
+                if loc_unk:
+                    book_res.message = loc_unk
             fresh = _refresh_session_row(session_id)
             stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
             return _finalize(
@@ -885,8 +944,9 @@ def process_conversation_turn(
             missing_reg = [f for f in ("full_name", "dob", "phone") if not collected.get(f)]
             repeat_msg = _format_patient_registration_prompt(missing_reg, [], lang=lang)
         elif stage == "DEPARTMENT_SELECTION":
-            repeat_msg = localize_template(lang, "dept_selection") or (
-                "Which clinic department would you prefer — Primary Care, Cardiology, Pediatrics, or Urgent Care?"
+            dept_choices = localize_department_choices(lang)
+            repeat_msg = localize_template(lang, "dept_selection", departments=dept_choices) or (
+                f"Which clinic department would you prefer — {dept_choices}?"
             )
         elif stage in {"REGISTRATION_CONFIRMATION", "BOOKING_CONFIRMATION"}:
             repeat_msg = localize_template(
@@ -894,7 +954,8 @@ def process_conversation_turn(
                 "reg_confirm_ready" if stage == "REGISTRATION_CONFIRMATION" else "booking_confirm_ready",
             ) or "Please review your details on screen and click Confirm to continue."
         else:
-            repeat_msg = localize_template(lang, "dept_selection") or "Please select a department or time slot on screen."
+            dept_choices = localize_department_choices(lang)
+            repeat_msg = localize_template(lang, "dept_selection", departments=dept_choices) or "Please select a department or time slot on screen."
         return _finalize(
             ConversationTurnResponse(
                 assistant_message=repeat_msg,
@@ -936,6 +997,8 @@ def process_conversation_turn(
     )
     pre_validation_errors: List[str] = list(local_demo.validation_errors)
     dob_error_detail: Optional[str] = local_demo.dob_error_detail
+    dob_suggestions: List[str] = list(local_demo.dob_suggestions)
+    dob_raw_candidate: Optional[str] = local_demo.dob_raw_candidate
 
     if req.registration_data is not None:
         pre_validation_errors = []
@@ -949,10 +1012,13 @@ def process_conversation_turn(
             elif dob_parsed.ambiguous:
                 local_proposal.extracted_fields.dob = None
                 dob_error_detail = dob_parsed.error_reason
+                dob_suggestions = list(dob_parsed.suggestions)
+                dob_raw_candidate = dob_parsed.raw_candidate
                 pre_validation_errors.append("dob_ambiguous")
             else:
                 local_proposal.extracted_fields.dob = None
                 dob_error_detail = dob_parsed.error_reason or "invalid_calendar_date"
+                dob_raw_candidate = dob_parsed.raw_candidate
                 pre_validation_errors.append("dob")
         if req.registration_data.phone and req.registration_data.phone.strip():
             local_proposal.extracted_fields.phone = req.registration_data.phone.strip()
@@ -1252,9 +1318,25 @@ def process_conversation_turn(
                 ),
             )
             fresh = _refresh_session_row(session_id)
+            dob_disp = date.fromisoformat(new_slots["dob"]).strftime("%d-%m-%Y")
+            reg_summary_dict = reg_prop.patient_summary.model_dump(mode="json")
+            loc_reg_prompt = (
+                localize_template(
+                    lang,
+                    "reg_confirm_prompt",
+                    full_name=getattr(reg_prop.patient_summary, "full_name", None)
+                    or reg_summary_dict.get("full_name")
+                    or new_slots["full_name"],
+                    dob_display=dob_disp,
+                    phone=getattr(reg_prop.patient_summary, "phone_e164", None)
+                    or reg_summary_dict.get("phone_e164")
+                    or new_slots["phone"],
+                )
+                or reg_prop.confirmation_prompt
+            )
             return _finalize(
                 ConversationTurnResponse(
-                    assistant_message=reg_prop.confirmation_prompt,
+                    assistant_message=loc_reg_prompt,
                     session_state=SessionStageInfo(
                         fsm_state=fresh["fsm_state"],
                         workflow_stage="REGISTRATION_CONFIRMATION",
@@ -1270,7 +1352,7 @@ def process_conversation_turn(
                         confirmation_token=reg_prop.confirmation_token,
                         expires_at=reg_prop.expires_at,
                         summary=reg_prop.patient_summary.model_dump(mode="json"),
-                        confirmation_prompt=reg_prop.confirmation_prompt,
+                        confirmation_prompt=loc_reg_prompt,
                     ),
                     permitted_next_action="confirm_registration",
                     safety_status=SafetyStatusSummary(
@@ -1287,6 +1369,8 @@ def process_conversation_turn(
             lang=lang,
             collected_fields=new_slots,
             dob_error_detail=dob_error_detail,
+            dob_suggestions=dob_suggestions,
+            dob_raw_candidate=dob_raw_candidate,
         )
         return _finalize(
             ConversationTurnResponse(
@@ -1312,12 +1396,12 @@ def process_conversation_turn(
     # Registered patient -> Department & Slot Selection
     specialty = new_slots.get("specialty")
     if not specialty:
+        dept_choices = localize_department_choices(lang)
         return _finalize(
             ConversationTurnResponse(
                 assistant_message=(
-                    localize_template(lang, "dept_selection")
-                    or "Which clinic department would you like to book? Available departments: "
-                    "Primary Care, Cardiology, Pediatrics, Urgent Care."
+                    localize_template(lang, "dept_selection", departments=dept_choices)
+                    or f"Which clinic department would you like to book? Available departments: {dept_choices}."
                 ),
                 session_state=SessionStageInfo(
                     fsm_state=fresh["fsm_state"],
@@ -1340,6 +1424,7 @@ def process_conversation_turn(
     date_filter = date.fromisoformat(new_slots["preferred_date_ist"]) if new_slots.get("preferred_date_ist") else None
     avail = list_available_slots(specialty=specialty, date_ist=date_filter, limit=10)
     slots_list: List[AvailableSlotItem] = avail.slots
+    loc_dept = localize_department(specialty, lang)
     date_fallback_notice: Optional[str] = None
     if date_filter is not None and not slots_list and not new_slots.get("schedule_slot_id"):
         fallback_avail = list_available_slots(specialty=specialty, date_ist=None, limit=10)
@@ -1351,10 +1436,10 @@ def process_conversation_turn(
                     lang,
                     "slots_date_fallback",
                     count=len(slots_list),
-                    specialty=specialty,
+                    specialty=loc_dept,
                     requested_date=requested_ddmmyyyy,
                 )
-                or f"No open {specialty} slots were available on {requested_ddmmyyyy}, so here are the next {len(slots_list)} upcoming {specialty} slots (times shown in Asia/Kolkata). Please select a slot to proceed."
+                or f"No open {loc_dept} slots were available on {requested_ddmmyyyy}, so here are the next {len(slots_list)} upcoming {loc_dept} slots (times shown in Asia/Kolkata). Please select a slot to proceed."
             )
 
     if new_slots.get("schedule_slot_id"):
@@ -1379,9 +1464,38 @@ def process_conversation_turn(
                 clr_conn.commit()
             raise
         fresh = _refresh_session_row(session_id)
+        slot_ist_disp = ""
+        try:
+            slot_ist_disp = book_prop.booking_summary.slot_start_utc.astimezone(IST_TZ).strftime("%d-%m-%Y %I:%M %p IST")
+        except Exception:
+            slot_ist_disp = str(book_prop.booking_summary.slot_start_ist)
+        book_summary_dict = book_prop.booking_summary.model_dump(mode="json")
+        loc_book_prompt = (
+            localize_template(
+                lang,
+                "booking_confirm_prompt",
+                provider_name=getattr(book_prop.booking_summary, "provider_name", None)
+                or book_summary_dict.get("provider_name")
+                or "",
+                department=localize_department(
+                    getattr(book_prop.booking_summary, "specialty", None)
+                    or book_summary_dict.get("specialty")
+                    or specialty,
+                    lang,
+                ),
+                clinic_name=getattr(book_prop.booking_summary, "clinic_name", None)
+                or book_summary_dict.get("clinic_name")
+                or "",
+                slot_label=slot_ist_disp,
+                reason=getattr(book_prop.booking_summary, "reason", None)
+                or book_summary_dict.get("reason")
+                or reason_text,
+            )
+            or book_prop.confirmation_prompt
+        )
         return _finalize(
             ConversationTurnResponse(
-                assistant_message=book_prop.confirmation_prompt,
+                assistant_message=loc_book_prompt,
                 session_state=SessionStageInfo(
                     fsm_state=fresh["fsm_state"],
                     workflow_stage="BOOKING_CONFIRMATION",
@@ -1398,7 +1512,7 @@ def process_conversation_turn(
                     confirmation_token=book_prop.confirmation_token,
                     expires_at=book_prop.expires_at,
                     summary=book_prop.booking_summary.model_dump(mode="json"),
-                    confirmation_prompt=book_prop.confirmation_prompt,
+                    confirmation_prompt=loc_book_prompt,
                 ),
                 permitted_next_action="confirm_booking",
                 safety_status=SafetyStatusSummary(
@@ -1413,8 +1527,8 @@ def process_conversation_turn(
         return _finalize(
             ConversationTurnResponse(
                 assistant_message=(
-                    localize_template(lang, "slots_none", specialty=specialty)
-                    or f"No open {specialty} slots were found for that date. Please choose another date or department."
+                    localize_template(lang, "slots_none", specialty=loc_dept)
+                    or f"No open {loc_dept} slots were found for that date. Please choose another date or department."
                 ),
                 session_state=SessionStageInfo(
                     fsm_state=fresh["fsm_state"],
@@ -1439,8 +1553,8 @@ def process_conversation_turn(
         ConversationTurnResponse(
             assistant_message=(
                 date_fallback_notice
-                or localize_template(lang, "slots_found", count=len(slots_list), specialty=specialty)
-                or f"I found {len(slots_list)} open {specialty} slots (times shown in Asia/Kolkata). "
+                or localize_template(lang, "slots_found", count=len(slots_list), specialty=loc_dept)
+                or f"I found {len(slots_list)} open {loc_dept} slots (times shown in Asia/Kolkata). "
                 "Please select a slot to proceed to confirmation."
             ),
             session_state=SessionStageInfo(

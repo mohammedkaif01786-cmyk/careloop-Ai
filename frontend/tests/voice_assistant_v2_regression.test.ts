@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConversationTurnResponse } from "../src/types/api.ts";
+import { classifyTurnFailure } from "../src/utils/errorHandling.ts";
 import { InFlightTurnGuard } from "../src/utils/idempotency.ts";
 import {
   getHandoffStatusCopy,
   getLanguageMetadata,
   getMissingNativeVoiceNotice,
   getRecoveryStatusCopy,
+  getUiCopy,
   SUPPORTED_LANGUAGES,
 } from "../src/utils/i18n.ts";
+import { buildRequestJourneyStages } from "../src/utils/requestJourneyModel.ts";
 import {
   applyContextualPhraseHints,
   buildCareLoopJsgfGrammar,
@@ -33,6 +36,7 @@ import {
   buildProactiveSpokenReply,
   formatDateDDMMYYYY,
   formatDatesForNaturalSpeech,
+  inspectCompactDobDigits,
   normalizeAdministrativeTerminology,
   normalizeSpokenDates,
   normalizeSpokenPhoneExpressions,
@@ -253,7 +257,7 @@ test("Indian English spoken dates (DD-MM-YYYY) and context-aware phone numbers n
   // Invalid calendar date must NOT be guessed and blocks auto-submit
   const invalidDob = prepareVoiceTranscript("My DOB is thirty first February two thousand two");
   assert.equal(invalidDob.safeForAutoSubmit, false);
-  assert.match(invalidDob.clarificationNotice ?? "", /valid calendar date/i);
+  assert.match(invalidDob.clarificationNotice ?? "", /could not be verified|valid calendar date|DD-MM-YYYY/i);
 
   // Clinical emergency phrasing must NEVER be rewritten into Cardiology
   assert.equal(
@@ -708,7 +712,7 @@ test("Multilingual English, Hindi, and Kannada voice normalization, Urdu removal
   });
   assert.equal(spoke, false);
   assert.equal(missingVoiceNotified, true);
-  assert.match(getMissingNativeVoiceNotice("hi-IN"), /No native Hindi/i);
+  assert.match(getMissingNativeVoiceNotice("hi-IN"), /हिन्दी \(hi-IN\)|No native Hindi/i);
 
   // Non-English backend responses are preserved cleanly in buildProactiveSpokenReply
   const hiSlotResp = makeBaseTurnResponse({
@@ -775,7 +779,83 @@ test("Numeric, spaced, spoken DOB normalization, validation guards, and natural 
     "जन्म तिथि 8 अप्रैल 2003 है।",
   );
   assert.equal(
+    formatDatesForNaturalSpeech("ದಿನಾಂಕ 2003-04-08 ಆಗಿದೆ.", "kn-IN"),
+    "ದಿನಾಂಕ 8 ಏಪ್ರಿಲ್ 2003 ಆಗಿದೆ.",
+  );
+  assert.equal(
     formatDatesForNaturalSpeech("ದಿನಾಂಕ 2007-06-05 ಆಗಿದೆ.", "kn-IN"),
     "ದಿನಾಂಕ 5 ಜೂನ್ 2007 ಆಗಿದೆ.",
   );
+});
+
+test("Compact Hindi DOB STT drops, localized protected buttons, Request Journey, and error i18n", () => {
+  // Compact 6-digit STT string like "562007" must NOT fail as phone and must suggest 05-06-2007 in Hindi
+  const compactSingle = inspectCompactDobDigits("562007");
+  assert.deepEqual(compactSingle, {
+    matched: true,
+    resolvedDate: null,
+    suggestions: ["05-06-2007"],
+    rawDigits: "562007",
+    invalid: false,
+  });
+  const hindiPrep = prepareVoiceTranscript("562007", {
+    expectedField: "dob",
+    locale: "hi-IN",
+  });
+  assert.equal(hindiPrep.safeForAutoSubmit, false);
+  assert.equal(hindiPrep.phoneIssueDetected, false);
+  assert.match(hindiPrep.clarificationNotice ?? "", /05-06-2007/);
+  assert.match(hindiPrep.clarificationNotice ?? "", /जन्म तिथि|पुष्टि|सुधार/);
+
+  // Compact 7-digit string like "1122003" offers ambiguous candidate splits without guessing
+  const compactAmbig = inspectCompactDobDigits("1122003");
+  assert.deepEqual(compactAmbig.suggestions, ["01-12-2003", "11-02-2003"]);
+
+  // Canonical protected confirmation labels in English, Hindi, Kannada
+  assert.equal(getUiCopy("hi-IN").actions.confirmRegBtn, "पुष्टि करें");
+  assert.equal(getUiCopy("hi-IN").actions.editDetailsBtn, "रद्द करें");
+  assert.equal(getUiCopy("kn-IN").actions.confirmRegBtn, "ದೃಢೀಕರಿಸಿ");
+  assert.equal(getUiCopy("kn-IN").actions.editDetailsBtn, "ರದ್ದುಮಾಡಿ");
+
+  // Localized Request Journey stages & failure banners
+  const hiStages = buildRequestJourneyStages({
+    sessionId: "sess-hi",
+    sessionStatus: null,
+    lastResponse: makeBaseTurnResponse({ response_language: "hi-IN" }),
+    pendingConfirmation: null,
+    bookingResult: null,
+    handoffResult: null,
+    locale: "hi-IN",
+  });
+  assert.match(hiStages[0].title, /सहमति/);
+  assert.match(hiStages[1].title, /पंजीकरण/);
+
+  const knStages = buildRequestJourneyStages({
+    sessionId: "sess-kn",
+    sessionStatus: null,
+    lastResponse: makeBaseTurnResponse({ response_language: "kn-IN" }),
+    pendingConfirmation: null,
+    bookingResult: null,
+    handoffResult: null,
+    locale: "kn-IN",
+  });
+  assert.match(knStages[0].title, /ಸಮ್ಮತಿ/);
+  assert.match(knStages[3].title, /ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್|ರಶೀದಿ/);
+
+  const hiErr = classifyTurnFailure(
+    { status: 503, errorCode: "service_unavailable", message: "HTTP 503" },
+    null,
+    "hi-IN",
+  );
+  assert.match(hiErr.bannerMessage, /संपर्क|कनेक्शन|प्रयास/);
+  const knErr = classifyTurnFailure(
+    { status: 503, errorCode: "service_unavailable", message: "HTTP 503" },
+    null,
+    "kn-IN",
+  );
+  assert.match(knErr.bannerMessage, /ಸಂಪರ್ಕ|ಸರ್ವರ್|ಪ್ರಯತ್ನಿಸಿ/);
+
+  // Natural time pronunciation in Hindi/Kannada speech without showing raw IST jargon
+  assert.match(formatDatesForNaturalSpeech("05-06-2007 10:30 AM IST", "hi-IN"), /10:30 सुबह भारतीय समय/);
+  assert.match(formatDatesForNaturalSpeech("05-06-2007 10:30 AM IST", "kn-IN"), /10:30 ಬೆಳಿಗ್ಗೆ ಭಾರತೀಯ ಸಮಯ/);
 });

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { VoiceCapabilitiesResponse, VoiceProviderMode } from "../types/api";
-import { SUPPORTED_LANGUAGES } from "../utils/i18n.ts";
+import { getUiCopy, SUPPORTED_LANGUAGES } from "../utils/i18n.ts";
 import {
   formatVoiceMachineStateLabel,
   type SilenceGracePreset,
@@ -103,8 +103,9 @@ export function VoiceControlsBar({
   onReplayLastReply,
 }: VoiceControlsBarProps) {
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const ui = getUiCopy(locale);
 
-  const stateLabel = formatVoiceMachineStateLabel(machineState);
+  const stateLabel = formatVoiceMachineStateLabel(machineState, locale);
   const stateCss = machineState.toLowerCase();
   const safetyBlocked =
     isLockedClinical || hasPendingConfirmation || hasUnresolvedOperation;
@@ -122,7 +123,7 @@ export function VoiceControlsBar({
     : 0;
 
   return (
-    <div className="voice-controls-panel" aria-label="Voice Assistant 2.0 reception controls">
+    <div className="voice-controls-panel" aria-label={ui.voice.langSelectAria}>
       <div className="voice-top-row">
         <div className="voice-status-group">
           <span
@@ -134,37 +135,33 @@ export function VoiceControlsBar({
             {stateLabel}
           </span>
 
-          <div className="voice-mode-switch" role="group" aria-label="Voice interaction mode">
+          <div className="voice-mode-switch" role="group" aria-label={ui.voice.manualMode}>
             <button
               type="button"
               className={`voice-mode-btn ${voiceMode === "manual" ? "active" : ""}`}
               onClick={() => onVoiceModeChange("manual")}
               disabled={busy}
             >
-              Manual Voice
+              {ui.voice.manualMode}
             </button>
             <button
               type="button"
               className={`voice-mode-btn ${voiceMode === "smart" ? "active" : ""}`}
               onClick={() => onVoiceModeChange("smart")}
               disabled={busy || !capabilities.recognitionSupported}
-              title={
-                !consentGranted
-                  ? "Grant synthetic intake consent before starting hands-free Smart Conversation Mode"
-                  : "Automatic hands-free receptionist turn-taking after consent"
-              }
+              title={!consentGranted ? ui.voice.smartLockedTitle : ui.voice.smartReadyTitle}
             >
-              Smart Conversation
+              {ui.voice.smartMode}
             </button>
           </div>
 
           <label className="voice-locale-label">
-            <span className="sr-only">Speech recognition language</span>
+            <span className="sr-only">{ui.voice.langSelectAria}</span>
             <select
               value={locale}
               onChange={(e) => onLocaleChange(e.target.value as SpeechLocale)}
               disabled={busy}
-              aria-label="Speech recognition language"
+              aria-label={ui.voice.langSelectAria}
               className="voice-locale-select"
             >
               {SUPPORTED_LANGUAGES.map((lang) => (
@@ -184,16 +181,10 @@ export function VoiceControlsBar({
                   type="button"
                   className="btn btn-primary btn-sm"
                   disabled={!smartCanStart}
-                  title={
-                    !consentGranted
-                      ? "Grant consent first before activating Smart Conversation Mode"
-                      : safetyBlocked
-                      ? "Complete confirmation, safety lock, or recovery before resuming conversation"
-                      : "Start hands-free voice conversation"
-                  }
+                  title={!consentGranted ? ui.voice.smartLockedTitle : ui.voice.smartReadyTitle}
                   onClick={onStartConversation}
                 >
-                  Start Conversation
+                  {ui.voice.startConv}
                 </button>
               ) : (
                 <>
@@ -202,14 +193,14 @@ export function VoiceControlsBar({
                     className="btn btn-secondary btn-sm"
                     onClick={onPauseConversation}
                   >
-                    Pause Conversation
+                    {ui.voice.pauseConv}
                   </button>
                   <button
                     type="button"
                     className="btn btn-listening-active btn-sm"
                     onClick={onEndConversation}
                   >
-                    End Conversation
+                    {ui.voice.endConv}
                   </button>
                 </>
               )}
@@ -222,27 +213,26 @@ export function VoiceControlsBar({
               }`}
               disabled={manualMicDisabled}
               aria-pressed={listening}
-              aria-label={listening ? "Stop voice listening" : "Start voice listening"}
+              aria-label={listening ? ui.voice.stopListening : ui.voice.startVoice}
               onClick={onToggleManualListening}
             >
               {!capabilities.recognitionSupported
-                ? "Mic Unavailable"
+                ? ui.voice.micUnavailable
                 : listening
-                ? "Stop Listening"
-                : "Start Voice"}
+                ? ui.voice.stopListening
+                : ui.voice.startVoice}
             </button>
           )}
 
-          {ttsSupported && (
+          {(ttsSupported || voiceCapabilities?.smallest_tts_available) && (
             <>
               {speaking && capabilities.recognitionSupported && !safetyBlocked && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
                   onClick={onInterruptAndSpeak}
-                  title="Stop spoken response and switch to microphone input"
                 >
-                  Interrupt &amp; Speak
+                  {ui.voice.interruptSpeak}
                 </button>
               )}
 
@@ -254,7 +244,7 @@ export function VoiceControlsBar({
                 aria-pressed={ttsEnabled}
                 onClick={onToggleTts}
               >
-                {ttsEnabled ? "Voice Replies: On" : "Voice Replies: Off"}
+                {ttsEnabled ? ui.voice.voiceOn : ui.voice.voiceOff}
               </button>
 
               {speaking && (
@@ -263,7 +253,7 @@ export function VoiceControlsBar({
                   className="btn btn-danger-outline btn-sm"
                   onClick={onStopSpeaking}
                 >
-                  Stop Speaking
+                  {ui.voice.stopSpeaking}
                 </button>
               )}
 
@@ -273,7 +263,7 @@ export function VoiceControlsBar({
                 disabled={!hasLastAssistantReply || busy}
                 onClick={onReplayLastReply}
               >
-                Replay
+                {ui.voice.replay}
               </button>
             </>
           )}
@@ -282,9 +272,9 @@ export function VoiceControlsBar({
 
       {/* Live audio activity & secondary voice settings */}
       <div className="voice-subcontrols-row">
-        <div className="audio-meter-wrap" title={audioMeterActive ? "Live microphone RMS input level" : "Speech recognition activity indicator"}>
+        <div className="audio-meter-wrap">
           <span className="audio-meter-label">
-            {audioMeterActive ? "Mic Level" : "Activity"}
+            {audioMeterActive ? ui.voice.micLevel : ui.voice.activity}
           </span>
           <div className="audio-meter-track" aria-hidden="true">
             <div
@@ -297,11 +287,11 @@ export function VoiceControlsBar({
         <div className="voice-tuning-group">
           {(ttsSupported || voiceCapabilities?.smallest_tts_available) && (
             <label className="voice-mini-setting">
-              <span>Speed:</span>
+              <span>{ui.voice.speed}</span>
               <select
                 value={String(voiceRate)}
                 onChange={(e) => onVoiceRateChange(Number(e.target.value))}
-                aria-label="Speech reply speed"
+                aria-label={ui.voice.speed}
                 className="voice-locale-select"
               >
                 <option value="0.9">0.9x</option>
@@ -315,31 +305,31 @@ export function VoiceControlsBar({
 
           {voiceCapabilities?.smallest_configured && onVoiceProviderModeChange && (
             <label className="voice-mini-setting">
-              <span>TTS Engine:</span>
+              <span>{ui.voice.ttsEngine}</span>
               <select
                 value={voiceProviderMode}
                 onChange={(e) => onVoiceProviderModeChange(e.target.value as VoiceProviderMode)}
-                aria-label="Voice synthesis engine"
+                aria-label={ui.voice.ttsEngine}
                 className="voice-locale-select"
               >
-                <option value="auto">Smallest.ai + Browser Fallback</option>
-                <option value="browser">Browser Speech Only</option>
+                <option value="auto">{ui.voice.ttsEngineAuto}</option>
+                <option value="browser">{ui.voice.ttsEngineBrowser}</option>
               </select>
             </label>
           )}
 
           {voiceMode === "smart" && (
             <label className="voice-mini-setting">
-              <span>Pause Grace:</span>
+              <span>{ui.voice.pauseGrace}</span>
               <select
                 value={silenceGracePreset}
                 onChange={(e) => onSilenceGraceChange(e.target.value as SilenceGracePreset)}
-                aria-label="End of speech pause window"
+                aria-label={ui.voice.pauseGrace}
                 className="voice-locale-select"
               >
-                <option value="fast">Fast (0.9s)</option>
-                <option value="balanced">Balanced (1.25s)</option>
-                <option value="patient">Patient (2.0s)</option>
+                <option value="fast">{ui.voice.graceFast}</option>
+                <option value="balanced">{ui.voice.graceBalanced}</option>
+                <option value="patient">{ui.voice.gracePatient}</option>
               </select>
             </label>
           )}
@@ -350,37 +340,31 @@ export function VoiceControlsBar({
             onClick={() => setShowDiagnostics((prev) => !prev)}
             aria-expanded={showDiagnostics}
           >
-            {showDiagnostics ? "Hide Voice Diagnostics" : "Voice Diagnostics"}
+            {showDiagnostics ? ui.voice.hideDiagnostics : ui.voice.showDiagnostics}
           </button>
         </div>
       </div>
 
       {!consentGranted && voiceMode === "smart" && (
         <div className="voice-notice-box" role="status">
-          Smart Conversation Mode activates only after you explicitly grant synthetic data consent
-          above. You can still type or use Manual Voice Mode.
+          {ui.voice.smartConsentNote}
         </div>
       )}
 
       {listening && (
         <div className="interim-transcript-box" aria-live="polite">
-          <strong>Live Transcript:</strong>{" "}
+          <strong>{ui.voice.liveTranscript}</strong>{" "}
           {interimTranscript ? (
             <span>{interimTranscript}</span>
           ) : (
-            <span className="muted-inline">
-              Listening in {locale} ({capabilities.continuousSupported ? "continuous" : "turn"} mode)…
-              Speak clearly; edit text below anytime.
-            </span>
+            <span className="muted-inline">{ui.voice.listeningPrompt(locale)}</span>
           )}
         </div>
       )}
 
       {autoSubmitPending && (
         <div className="auto-submit-bar" role="status" aria-live="polite">
-          <span>
-            Finalizing your spoken message shortly — review or edit below, send now, or cancel to keep editing.
-          </span>
+          <span>{ui.voice.autoSubmitPrompt}</span>
           <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
             <button
               type="button"
@@ -388,14 +372,14 @@ export function VoiceControlsBar({
               disabled={busy}
               onClick={onSendAutoSubmitNow}
             >
-              Send Now
+              {ui.voice.sendNow}
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={onCancelAutoSubmit}
             >
-              Cancel Auto-Send &amp; Edit
+              {ui.voice.cancelEdit}
             </button>
           </div>
         </div>
@@ -408,84 +392,73 @@ export function VoiceControlsBar({
       )}
 
       {showDiagnostics && (
-        <div className="voice-diagnostics-panel" aria-label="Speech engine latency and capability diagnostics">
+        <div className="voice-diagnostics-panel" aria-label={ui.voice.showDiagnostics}>
           <div className="diag-grid">
             <div>
-              <span className="diag-key">Engine:</span>{" "}
+              <span className="diag-key">{ui.voice.diagEngine}</span>{" "}
               <strong>{capabilities.providerLabel}</strong>
             </div>
             <div>
-              <span className="diag-key">On-Device Probe:</span>{" "}
+              <span className="diag-key">{ui.voice.diagOnDevice}</span>{" "}
               <span>
                 {capabilities.onDeviceStatus === "supported_probe"
                   ? "API probe present"
-                  : "Browser cloud/OS default"}
+                  : "Browser/OS default"}
               </span>
             </div>
             <div>
-              <span className="diag-key">Continuous / Phrase Hints:</span>{" "}
+              <span className="diag-key">{ui.voice.diagContinuous}</span>{" "}
               <span>
-                {capabilities.continuousSupported ? "Yes" : "No"} /{" "}
-                {capabilities.phraseBiasingSupported
-                  ? "Disabled (Standard compatibility)"
-                  : "Standard mode"}
+                {capabilities.continuousSupported ? "Yes" : "No"} / Standard
               </span>
             </div>
             <div>
-              <span className="diag-key">English Voices:</span>{" "}
+              <span className="diag-key">{ui.voice.diagBrowserVoices}</span>{" "}
               <span>{capabilities.availableEnglishVoices}</span>
             </div>
             <div>
-              <span className="diag-key">Neural TTS:</span>{" "}
+              <span className="diag-key">{ui.voice.diagNeuralTts}</span>{" "}
               <strong>
                 {activeTtsProviderLabel ??
                   (voiceCapabilities?.smallest_tts_available
                     ? `${voiceCapabilities.tts_model} (${voiceCapabilities.voices[locale] ?? "chinmayi"})`
-                    : "Browser fallback")}
+                    : ui.voice.ttsEngineBrowser)}
               </strong>
             </div>
             <div>
-              <span className="diag-key">Mic Startup:</span>{" "}
+              <span className="diag-key">{ui.voice.diagMicStartup}</span>{" "}
               <strong>{formatMs(latencyMetrics.micStartupMs)}</strong>
             </div>
             <div>
-              <span className="diag-key">First Interim:</span>{" "}
+              <span className="diag-key">{ui.voice.diagFirstInterim}</span>{" "}
               <strong>{formatMs(latencyMetrics.firstInterimMs)}</strong>
             </div>
             <div>
-              <span className="diag-key">Final Result:</span>{" "}
+              <span className="diag-key">{ui.voice.diagFinalResult}</span>{" "}
               <strong>{formatMs(latencyMetrics.finalResultMs)}</strong>
             </div>
             <div>
-              <span className="diag-key">End-of-Speech Wait:</span>{" "}
+              <span className="diag-key">{ui.voice.diagPauseWait}</span>{" "}
               <strong>{formatMs(latencyMetrics.endOfSpeechWaitMs)}</strong>
             </div>
             <div>
-              <span className="diag-key">Backend Turn:</span>{" "}
+              <span className="diag-key">{ui.voice.diagBackendTurn}</span>{" "}
               <strong>{formatMs(latencyMetrics.backendResponseMs)}</strong>
             </div>
             <div>
-              <span className="diag-key">TTS Startup:</span>{" "}
+              <span className="diag-key">{ui.voice.diagTtsStartup}</span>{" "}
               <strong>{formatMs(latencyMetrics.ttsDelayMs)}</strong>
             </div>
             <div>
-              <span className="diag-key">Total Turn:</span>{" "}
+              <span className="diag-key">{ui.voice.diagTotalTurn}</span>{" "}
               <strong>{formatMs(latencyMetrics.totalTurnMs)}</strong>
             </div>
           </div>
-          <p className="diag-honesty-note">
-            Measurements use high-resolution <code>performance.now()</code> in this browser session.
-            Unobserved steps show &ldquo;&mdash;&rdquo;. Web Speech recognition speed depends on your
-            browser/OS speech service.
-          </p>
+          <p className="diag-honesty-note">{ui.voice.diagHonesty}</p>
         </div>
       )}
 
-      <p className="voice-privacy-note">
-        Voice Privacy Notice: Browser speech recognition may route audio through an external
-        browser/OS speech service (not guaranteed local). CareLoop AI stores zero raw audio, allows
-        manual review/editing, and never confirms registration or appointments from speech alone.
-      </p>
+      <p className="voice-privacy-note">{ui.voice.voicePrivacyNote}</p>
     </div>
   );
 }

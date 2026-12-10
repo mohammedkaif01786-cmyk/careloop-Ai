@@ -1,4 +1,6 @@
 import type { ConversationTurnResponse } from "../types/api.ts";
+import { getUiCopy } from "./i18n.ts";
+import type { SpeechLocale } from "./voiceController.ts";
 
 export type ExpectedInputField =
   | "full_name"
@@ -228,13 +230,27 @@ export function formatDatesForNaturalSpeech(text: string, locale: string = "en-I
     return `${day} ${months[month]} ${year}`;
   });
 
-  return withIso.replace(/(?<!\d)(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})(?!\d)/g, (full, dRaw, mRaw, yRaw) => {
+  const withDates = withIso.replace(/(?<!\d)(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})(?!\d)/g, (full, dRaw, mRaw, yRaw) => {
     const day = Number(dRaw);
     const month = Number(mRaw);
     const year = Number(yRaw);
     if (month < 1 || month > 12 || day < 1 || day > 31) return full;
     return `${day} ${months[month]} ${year}`;
   });
+
+  if (base === "hi") {
+    return withDates
+      .replace(/\b(\d{1,2}:\d{2})\s*AM\b/gi, "$1 सुबह")
+      .replace(/\b(\d{1,2}:\d{2})\s*PM\b/gi, "$1 दोपहर")
+      .replace(/\bIST\b/g, "भारतीय समय");
+  }
+  if (base === "kn") {
+    return withDates
+      .replace(/\b(\d{1,2}:\d{2})\s*AM\b/gi, "$1 ಬೆಳಿಗ್ಗೆ")
+      .replace(/\b(\d{1,2}:\d{2})\s*PM\b/gi, "$1 ಮಧ್ಯಾಹ್ನ")
+      .replace(/\bIST\b/g, "ಭಾರತೀಯ ಸಮಯ");
+  }
+  return withDates;
 }
 
 const ONES_AND_TEENS: Record<string, number> = {
@@ -743,20 +759,75 @@ export interface PreparedVoiceTranscript {
   phoneIssueDetected: boolean;
 }
 
+export interface CompactDobCheckResult {
+  matched: boolean;
+  resolvedDate: string | null;
+  suggestions: string[];
+  rawDigits: string;
+  invalid: boolean;
+}
+
+/**
+ * Inspect compact 6-8 digit numeric strings (e.g. "05062007" or Hindi STT "562007")
+ * in DOB field context without ever silently guessing ambiguous splits.
+ */
+export function inspectCompactDobDigits(rawText: string): CompactDobCheckResult {
+  const digitsOnly = normalizeUnicodeDigits(rawText).trim();
+  const compactMatch = /(?:^|\s)(\d{6,8})(?:\s|$)/.exec(digitsOnly);
+  if (!compactMatch) {
+    return { matched: false, resolvedDate: null, suggestions: [], rawDigits: "", invalid: false };
+  }
+  const digits = compactMatch[1];
+  if (digits.length === 8) {
+    const dd = Number(digits.slice(0, 2));
+    const mm = Number(digits.slice(2, 4));
+    const yyyy = Number(digits.slice(4, 8));
+    if (!isValidCalendarDate(yyyy, mm, dd) || isFutureCalendarDate(yyyy, mm, dd)) {
+      return { matched: true, resolvedDate: null, suggestions: [], rawDigits: digits, invalid: true };
+    }
+    const fmt = `${dd < 10 ? `0${dd}` : dd}-${mm < 10 ? `0${mm}` : mm}-${yyyy}`;
+    return { matched: true, resolvedDate: fmt, suggestions: [fmt], rawDigits: digits, invalid: false };
+  }
+
+  // 6 or 7 digits ending in 19xx / 20xx (e.g. "562007" from Hindi STT for "05-06-2007", or "1122003")
+  const yyyy = Number(digits.slice(-4));
+  if (yyyy < 1900 || yyyy > 2099) {
+    return { matched: false, resolvedDate: null, suggestions: [], rawDigits: digits, invalid: false };
+  }
+  const prefix = digits.slice(0, -4);
+  const suggestions: string[] = [];
+  for (let idx = 1; idx < prefix.length; idx += 1) {
+    const dStr = prefix.slice(0, idx);
+    const mStr = prefix.slice(idx);
+    if (dStr.length > 2 || mStr.length > 2) continue;
+    const dd = Number(dStr);
+    const mm = Number(mStr);
+    if (isValidCalendarDate(yyyy, mm, dd) && !isFutureCalendarDate(yyyy, mm, dd)) {
+      const fmt = `${dd < 10 ? `0${dd}` : dd}-${mm < 10 ? `0${mm}` : mm}-${yyyy}`;
+      if (!suggestions.includes(fmt)) suggestions.push(fmt);
+    }
+  }
+  if (suggestions.length === 0) {
+    return { matched: true, resolvedDate: null, suggestions: [], rawDigits: digits, invalid: true };
+  }
+  return { matched: true, resolvedDate: null, suggestions, rawDigits: digits, invalid: false };
+}
+
 /**
  * Cleanly prepares finalized speech recognition text for patient review and optional
  * Smart Conversation Mode auto-submission without guessing ambiguous facts.
  */
 export function prepareVoiceTranscript(
   rawTranscript: string,
-  options: { expectedField?: ExpectedInputField } = {},
+  options: { expectedField?: ExpectedInputField; locale?: SpeechLocale } = {},
 ): PreparedVoiceTranscript {
+  const ui = getUiCopy(options.locale ?? "en-IN");
   const collapsed = rawTranscript.replace(/\s+/g, " ").trim();
   if (!collapsed || collapsed.length < 2 || PURE_FILLER_REGEX.test(collapsed)) {
     return {
       originalText: collapsed,
       normalizedText: collapsed,
-      clarificationNotice: "Speech was too short or unclear. Please repeat clearly or edit below.",
+      clarificationNotice: ui.notices.speechTooShort,
       safeForAutoSubmit: false,
       phoneIssueDetected: false,
     };
@@ -776,6 +847,51 @@ export function prepareVoiceTranscript(
   const datePass = normalizeSpokenDates(collapsed, {
     expectedField: options.expectedField,
   });
+
+  if (options.expectedField === "dob" && datePass.normalizedCount === 0 && !datePass.invalidDateDetected) {
+    const compact = inspectCompactDobDigits(datePass.text);
+    if (compact.matched) {
+      if (compact.invalid) {
+        return {
+          originalText: collapsed,
+          normalizedText: datePass.text,
+          clarificationNotice: ui.notices.invalidDateClarify,
+          safeForAutoSubmit: false,
+          phoneIssueDetected: false,
+        };
+      }
+      if (compact.resolvedDate) {
+        const replaced = datePass.text.replace(compact.rawDigits, compact.resolvedDate);
+        return {
+          originalText: collapsed,
+          normalizedText: replaced,
+          clarificationNotice: null,
+          safeForAutoSubmit: true,
+          phoneIssueDetected: false,
+        };
+      }
+      if (compact.suggestions.length === 1) {
+        return {
+          originalText: collapsed,
+          normalizedText: datePass.text,
+          clarificationNotice: ui.notices.compactConfirmPrompt(compact.rawDigits, compact.suggestions[0]),
+          safeForAutoSubmit: false,
+          phoneIssueDetected: false,
+        };
+      }
+      return {
+        originalText: collapsed,
+        normalizedText: datePass.text,
+        clarificationNotice: ui.notices.compactAmbiguousPrompt(
+          compact.rawDigits,
+          compact.suggestions.slice(0, 3).join(" / "),
+        ),
+        safeForAutoSubmit: false,
+        phoneIssueDetected: false,
+      };
+    }
+  }
+
   const phonePass = normalizeSpokenPhoneExpressions(datePass.text, {
     expectedField: options.expectedField,
   });
@@ -785,8 +901,7 @@ export function prepareVoiceTranscript(
     return {
       originalText: collapsed,
       normalizedText: finalNormalized,
-      clarificationNotice:
-        "That date could not be verified as a valid calendar date. Please clarify (for example: 15-06-2002) or edit before sending.",
+      clarificationNotice: ui.notices.invalidDateClarify,
       safeForAutoSubmit: false,
       phoneIssueDetected: false,
     };
@@ -796,7 +911,7 @@ export function prepareVoiceTranscript(
     return {
       originalText: collapsed,
       normalizedText: finalNormalized,
-      clarificationNotice: `The phone number appears to contain only ${phonePass.digitCount} digits. Could you please repeat the complete 10-digit mobile number or edit below?`,
+      clarificationNotice: ui.notices.incompletePhone(phonePass.digitCount),
       safeForAutoSubmit: false,
       phoneIssueDetected: true,
     };
@@ -806,7 +921,7 @@ export function prepareVoiceTranscript(
     return {
       originalText: collapsed,
       normalizedText: finalNormalized,
-      clarificationNotice: `I recognized ${phonePass.digitCount} digits, which exceeds a 10-digit Indian phone number. Please review and edit below.`,
+      clarificationNotice: ui.notices.excessPhone(phonePass.digitCount),
       safeForAutoSubmit: false,
       phoneIssueDetected: true,
     };
@@ -816,8 +931,7 @@ export function prepareVoiceTranscript(
     return {
       originalText: collapsed,
       normalizedText: finalNormalized,
-      clarificationNotice:
-        "Converted possible sound-alike number words for review. Please verify the phone digits below before sending.",
+      clarificationNotice: ui.notices.uncertainPhone,
       safeForAutoSubmit: false,
       phoneIssueDetected: false,
     };
@@ -849,15 +963,15 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
   if (!respLang.startsWith("en")) {
     if (stage === "REGISTRATION_CONFIRMATION" || stage === "BOOKING_CONFIRMATION") {
       if (respLang.startsWith("hi"))
-        return "कृपया स्क्रीन पर अपने विवरण की समीक्षा करें और जारी रखने के लिए Confirm पर क्लिक करें।";
+        return "कृपया स्क्रीन पर अपने विवरण की समीक्षा करें और जारी रखने के लिए पुष्टि करें पर क्लिक करें।";
       if (respLang.startsWith("kn"))
-        return "ದಯವಿಟ್ಟು ಪರದೆಯ ಮೇಲೆ ನಿಮ್ಮ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು Confirm ಒತ್ತಿರಿ.";
+        return "ದಯವಿಟ್ಟು ಪರದೆಯ ಮೇಲೆ ನಿಮ್ಮ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು ದೃಢೀಕರಿಸಿ ಒತ್ತಿರಿ.";
     }
     if (stage === "VERIFIED_BOOKING" && response.booking_verification_status?.verified_post_commit) {
       if (respLang.startsWith("hi"))
         return "आपका अपॉइंटमेंट पक्का और सत्यापित हो गया है। कृपया अपनी रसीद सुरक्षित रखें।";
       if (respLang.startsWith("kn"))
-        return "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ ಮತ್ತು ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ.";
+        return "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ ಮತ್ತು ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ.";
     }
     return formatDatesForNaturalSpeech(backendMsg, respLang);
   }

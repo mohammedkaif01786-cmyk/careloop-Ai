@@ -331,7 +331,7 @@ def test_http_conversation_turn_with_live_gemini() -> None:
             client.post(f"/api/v1/sessions/{sid}/consent", json={"action": "grant"}, headers=headers)
             resp = client.post(
                 "/api/v1/conversation/turn",
-                json={"session_id": sid, "message": "I want to book a Primary Care appointment tomorrow", "input_channel": "text"},
+                json={"session_id": sid, "message": "Could you assist me in arranging an outpatient clinic consultation soon?", "input_channel": "text"},
                 headers={**headers, "Idempotency-Key": f"live-conv-{uuid4()}"},
             )
             assert resp.status_code == 200

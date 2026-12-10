@@ -15,6 +15,8 @@ export type SpeechLocale = "en-IN" | "hi-IN" | "kn-IN";
 export type VoiceMode = "manual" | "smart";
 export type SilenceGracePreset = "fast" | "balanced" | "patient";
 
+import { getUiCopy } from "./i18n.ts";
+
 export const SILENCE_GRACE_MS: Record<SilenceGracePreset, number> = {
   fast: 700,
   balanced: 1100,
@@ -381,7 +383,14 @@ export function resolveEffectiveVoiceMachineState(params: {
   return params.machineState;
 }
 
-export function formatVoiceMachineStateLabel(state: VoiceMachineState): string {
+export function formatVoiceMachineStateLabel(
+  state: VoiceMachineState,
+  locale: SpeechLocale = "en-IN",
+): string {
+  const states = getUiCopy(locale).voice.states;
+  if (states && state in states) {
+    return states[state];
+  }
   switch (state) {
     case "IDLE":
       return "Idle";

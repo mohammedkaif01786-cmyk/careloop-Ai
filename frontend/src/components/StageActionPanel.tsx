@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   AvailableSlotItem,
   BookingOperationResponse,
@@ -10,7 +10,12 @@ import type {
 } from "../types/api";
 
 import { VerifiedAppointmentReceipt } from "./VerifiedAppointmentReceipt";
-import { getHandoffStatusCopy } from "../utils/i18n.ts";
+import {
+  getHandoffStatusCopy,
+  getUiCopy,
+  localizeDepartmentName,
+  localizeHandoffQueueName,
+} from "../utils/i18n.ts";
 import { formatIstDateAndTime, formatIstTimeOnly } from "../utils/requestJourneyModel.ts";
 import type { SpeechLocale } from "../utils/voiceController.ts";
 import { formatDateDDMMYYYY } from "../utils/voiceSpeechNormalizer.ts";
@@ -39,30 +44,19 @@ interface StageActionPanelProps {
   onCheckOperation: (operationId: string) => Promise<void>;
 }
 
-const DEPARTMENTS = ["Primary Care", "Cardiology", "Pediatrics", "Urgent Care"];
-
-const FRIENDLY_FIELD_LABELS: Record<string, string> = {
-  full_name: "Full Name",
-  dob: "Date of Birth",
-  phone: "Phone Number",
-  email: "Email Address",
-  consent: "Synthetic Consent",
-  consent_version: "Consent Version",
-  specialty: "Department",
-  preferred_date_ist: "Preferred Date",
-  schedule_slot_id: "Appointment Slot",
-  reason: "Visit Reason",
-  explicit_confirmation: "Confirmation",
-};
+const DEPARTMENTS = ["Primary Care", "Cardiology", "Pediatrics", "Urgent Care"] as const;
+const DEFAULT_VISIT_REASONS = new Set([
+  "Routine consultation",
+  "Synthetic routine consultation",
+  "नियमित परामर्श",
+  "ಸಾಮಾನ್ಯ ತಪಾಸಣೆ",
+]);
+const DEFAULT_PREFERRED_DATES = new Set(["tomorrow", "कल", "ನಾಳೆ"]);
 
 function formatSummaryLabel(key: string): string {
   return key
     .replace(/_/g, " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
-}
-
-function formatFriendlyField(key: string): string {
-  return FRIENDLY_FIELD_LABELS[key] ?? formatSummaryLabel(key);
 }
 
 export function StageActionPanel({
@@ -81,26 +75,45 @@ export function StageActionPanel({
   onSendTurn,
   onCheckOperation,
 }: StageActionPanelProps) {
+  const ui = getUiCopy(locale);
   const [fullName, setFullName] = useState("");
   const [dob, setDob] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [preferredDate, setPreferredDate] = useState("tomorrow");
-  const [visitReason, setVisitReason] = useState("Synthetic routine consultation");
+  const [preferredDate, setPreferredDate] = useState(ui.actions.defaultPreferredDate);
+  const [visitReason, setVisitReason] = useState(ui.actions.defaultVisitReason);
+
+  useEffect(() => {
+    setVisitReason((prev) => (DEFAULT_VISIT_REASONS.has(prev) ? ui.actions.defaultVisitReason : prev));
+  }, [ui.actions.defaultVisitReason]);
+
+  useEffect(() => {
+    setPreferredDate((prev) =>
+      DEFAULT_PREFERRED_DATES.has(prev) ? ui.actions.defaultPreferredDate : prev,
+    );
+  }, [ui.actions.defaultPreferredDate]);
+
+  useEffect(() => {
+    setFullName("");
+    setDob("");
+    setPhone("");
+    setEmail("");
+  }, [sessionId]);
+
+  const formatFriendlyField = (key: string): string =>
+    ui.actions.fieldLabels[key] ?? formatSummaryLabel(key);
 
   if (!sessionId || !lastResponse) {
     return (
       <section className="card action-panel">
-        <h2 className="section-heading">Guided Reception Controls</h2>
-        <p className="muted-copy">
-          Start a secure synthetic session or use one of the quick actions above to begin consent,
-          synthetic registration, and real appointment slot lookup.
-        </p>
+        <h2 className="section-heading">{ui.actions.emptyTitle}</h2>
+        <p className="muted-copy">{ui.actions.emptyBody}</p>
       </section>
     );
   }
 
   const stage: WorkflowStage = lastResponse.session_state.workflow_stage;
+  const stageDisplayName = ui.journey.stageNames[stage] ?? stage;
   const collected = lastResponse.collected_fields ?? {};
   const bookingControlsDisabled = busy || isLockedClinical || hasUnresolvedOperation;
 
@@ -108,7 +121,7 @@ export function StageActionPanel({
     e.preventDefault();
     if (!fullName.trim() && !dob.trim() && !phone.trim() && !email.trim()) return;
     await onSendTurn({
-      message: "Submitted structured synthetic registration details",
+      message: ui.actions.submitRegBtn,
       input_channel: "text",
       registration_data: {
         full_name: fullName.trim() || null,
@@ -120,38 +133,32 @@ export function StageActionPanel({
   };
 
   return (
-    <section className="card action-panel" aria-label="Stage actions">
+    <section className="card action-panel" aria-label={ui.actions.emptyTitle}>
       <div className="panel-header-row">
-        <h2 className="section-heading">Active Step: {stage.replace(/_/g, " ")}</h2>
-        <span className="nlu-chip">Engine: {lastResponse.nlu_status}</span>
+        <h2 className="section-heading">
+          {ui.actions.currentStepPrefix}: {stageDisplayName}
+        </h2>
       </div>
 
       {isLockedClinical && (
         <div className="clinical-lock-notice" role="status">
-          <strong>Clinical Safety Lock Active:</strong> Routine synthetic registration and new
-          booking actions are disabled for this session. Any previously confirmed appointment remains
-          preserved below.
+          <strong>{ui.actions.lockTitle}</strong> {ui.actions.lockBody}
         </div>
       )}
 
       {hasUnresolvedOperation && !isLockedClinical && (
         <div className="unresolved-note" role="status">
-          <strong>Unresolved Booking Outcome:</strong> Reconcile the original booking operation
-          below before starting another appointment action.
+          <strong>{ui.actions.unresolvedTitle}</strong> {ui.actions.unresolvedBody}
         </div>
       )}
 
       {/* Consent Card */}
       {(stage === "GREETING" || stage === "CONSENT") && (
         <div className="stage-box">
-          <p className="stage-intro">
-            CareLoop AI requires your explicit consent before storing synthetic patient details or
-            searching appointment slots.
-          </p>
+          <p className="stage-intro">{ui.actions.consentIntro}</p>
           {lastResponse.session_state.consent_status === "declined" && (
             <div className="consent-declined-note" role="status">
-              Consent declined: patient registration and appointment booking are blocked until
-              consent is granted.
+              {ui.actions.consentDeclinedNote}
             </div>
           )}
           <div className="button-row">
@@ -159,84 +166,92 @@ export function StageActionPanel({
               type="button"
               className="btn btn-primary"
               disabled={bookingControlsDisabled}
-              onClick={() => onSendTurn({ message: "Yes, I consent", input_channel: "text" })}
+              onClick={() =>
+                onSendTurn({ message: ui.actions.grantConsentMsg, input_channel: "text" })
+              }
             >
-              Grant Synthetic Consent
+              {ui.actions.grantConsentBtn}
             </button>
             <button
               type="button"
               className="btn btn-secondary"
               disabled={bookingControlsDisabled}
-              onClick={() => onSendTurn({ message: "Decline consent", input_channel: "text" })}
+              onClick={() =>
+                onSendTurn({ message: ui.actions.declineConsentMsg, input_channel: "text" })
+              }
             >
-              Decline Consent
+              {ui.actions.declineConsentBtn}
             </button>
           </div>
         </div>
       )}
 
-      {/* Synthetic Registration Form */}
+      {/* Patient Registration Form */}
       {stage === "REGISTRATION" && (
         <div className="stage-box">
           <p className="stage-intro">
-            Provide <strong>synthetic-only</strong> patient details via chat or structured fields
-            below. Still needed:{" "}
+            {ui.actions.regIntroPrefix}{" "}
             <strong>
-              {lastResponse.missing_fields.map(formatFriendlyField).join(", ") || "none"}
+              {lastResponse.missing_fields.map(formatFriendlyField).join(", ") ||
+                ui.actions.noneLabel}
             </strong>
           </p>
           {Object.keys(collected).length > 0 && (
             <div className="collected-box">
-              {Object.entries(collected).map(([k, v]) => (
-                <span key={k} className="kv-chip">
-                  {formatFriendlyField(k)}:{" "}
-                  <strong>
-                    {k === "dob" || k === "preferred_date_ist"
-                      ? formatDateDDMMYYYY(String(v))
-                      : String(v)}
-                  </strong>
-                </span>
-              ))}
+              {Object.entries(collected)
+                .filter(([k]) => k !== "consent_version")
+                .map(([k, v]) => (
+                  <span key={k} className="kv-chip">
+                    {formatFriendlyField(k)}:{" "}
+                    <strong>
+                      {k === "dob" || k === "preferred_date_ist"
+                        ? formatDateDDMMYYYY(String(v))
+                        : k === "specialty"
+                        ? localizeDepartmentName(String(v), locale)
+                        : String(v)}
+                    </strong>
+                  </span>
+                ))}
             </div>
           )}
           <form onSubmit={handleSubmitRegistrationFields} className="structured-form">
             <div className="form-grid">
               <label className="field-label">
-                Full Name (Synthetic)
+                {ui.actions.fullNameLabel}
                 <input
                   type="text"
-                  placeholder="e.g. Aarav Demo"
+                  placeholder={ui.actions.fullNamePlaceholder}
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   disabled={busy}
                 />
               </label>
               <label className="field-label">
-                Date of Birth (DD-MM-YYYY)
+                {ui.actions.dobLabel}
                 <input
                   type="text"
-                  placeholder="15-06-2002"
+                  placeholder={ui.actions.dobPlaceholder}
                   value={dob}
                   onChange={(e) => setDob(e.target.value)}
                   disabled={busy}
                 />
               </label>
               <label className="field-label">
-                Synthetic Phone (10 digits or +91)
+                {ui.actions.phoneLabel}
                 <input
                   type="tel"
                   inputMode="numeric"
-                  placeholder="9900007722 or +919900007722"
+                  placeholder={ui.actions.phonePlaceholder}
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   disabled={busy}
                 />
               </label>
               <label className="field-label">
-                Synthetic Email (Optional)
+                {ui.actions.emailLabel}
                 <input
                   type="email"
-                  placeholder="aarav.demo@example.invalid"
+                  placeholder={ui.actions.emailPlaceholder}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   disabled={busy}
@@ -244,7 +259,7 @@ export function StageActionPanel({
               </label>
             </div>
             <button type="submit" className="btn btn-primary" disabled={bookingControlsDisabled}>
-              Submit Synthetic Details
+              {ui.actions.submitRegBtn}
             </button>
           </form>
         </div>
@@ -269,9 +284,7 @@ export function StageActionPanel({
           return (
             <div className="stage-box confirmation-box">
               <div className="confirm-title">
-                {isBooking
-                  ? "Confirm Appointment Booking"
-                  : "Confirm Synthetic Patient Registration"}
+                {isBooking ? ui.actions.confirmBookTitle : ui.actions.confirmRegTitle}
               </div>
               <p className="muted-copy">
                 {pendingConfirmation.confirmation_prompt ?? lastResponse.assistant_message}
@@ -287,42 +300,47 @@ export function StageActionPanel({
                 <dl className="summary-grid">
                   {authorizedPatientName && (
                     <div className="summary-row">
-                      <dt>Patient</dt>
+                      <dt>{ui.actions.patientLabel}</dt>
                       <dd>{authorizedPatientName}</dd>
                     </div>
                   )}
                   <div className="summary-row">
-                    <dt>Doctor</dt>
+                    <dt>{ui.actions.doctorLabel}</dt>
                     <dd>{String(summary.provider_name ?? "—")}</dd>
                   </div>
                   <div className="summary-row">
-                    <dt>Department</dt>
-                    <dd>{String(summary.specialty ?? "—")}</dd>
+                    <dt>{ui.actions.departmentLabel}</dt>
+                    <dd>
+                      {localizeDepartmentName(
+                        typeof summary.specialty === "string" ? summary.specialty : null,
+                        locale,
+                      )}
+                    </dd>
                   </div>
                   <div className="summary-row">
-                    <dt>Clinic</dt>
+                    <dt>{ui.actions.clinicLabel}</dt>
                     <dd>{String(summary.clinic_name ?? "—")}</dd>
                   </div>
                   <div className="summary-row">
-                    <dt>Date &amp; Time (IST)</dt>
+                    <dt>{ui.actions.dateTimeLabel}</dt>
                     <dd>
                       {startIst.date} · {startIst.time}
                       {endIstTime ? ` – ${endIstTime}` : ""}
                     </dd>
                   </div>
                   <div className="summary-row">
-                    <dt>Visit Reason</dt>
+                    <dt>{ui.actions.visitReasonSummaryLabel}</dt>
                     <dd>{String(summary.reason ?? "—")}</dd>
                   </div>
                 </dl>
               ) : (
                 <dl className="summary-grid">
                   <div className="summary-row">
-                    <dt>Patient Name</dt>
+                    <dt>{ui.actions.patientNameLabel}</dt>
                     <dd>{String(summary.full_name ?? "—")}</dd>
                   </div>
                   <div className="summary-row">
-                    <dt>Date of Birth</dt>
+                    <dt>{ui.actions.dobSummaryLabel}</dt>
                     <dd>
                       {typeof summary.dob === "string"
                         ? formatDateDDMMYYYY(summary.dob)
@@ -330,13 +348,15 @@ export function StageActionPanel({
                     </dd>
                   </div>
                   <div className="summary-row">
-                    <dt>Synthetic Phone</dt>
+                    <dt>{ui.actions.phoneSummaryLabel}</dt>
                     <dd>{String(summary.phone_e164 ?? "—")}</dd>
                   </div>
-                  <div className="summary-row">
-                    <dt>Synthetic Email</dt>
-                    <dd>{String(summary.email ?? "—")}</dd>
-                  </div>
+                  {summary.email ? (
+                    <div className="summary-row">
+                      <dt>{ui.actions.emailSummaryLabel}</dt>
+                      <dd>{String(summary.email)}</dd>
+                    </div>
+                  ) : null}
                 </dl>
               )}
 
@@ -352,7 +372,7 @@ export function StageActionPanel({
                   onClick={() =>
                     onSendTurn(
                       {
-                        message: "Confirm",
+                        message: ui.actions.confirmActionMsg,
                         input_channel: "text",
                         confirmation_token: pendingConfirmation.confirmation_token ?? undefined,
                         confirm_decision: "confirm",
@@ -362,10 +382,10 @@ export function StageActionPanel({
                   }
                 >
                   {busy
-                    ? "Confirming…"
+                    ? ui.actions.confirmingBtn
                     : isBooking
-                    ? "Confirm Appointment"
-                    : "Confirm Synthetic Registration"}
+                    ? ui.actions.confirmBookBtn
+                    : ui.actions.confirmRegBtn}
                 </button>
                 <button
                   type="button"
@@ -378,7 +398,7 @@ export function StageActionPanel({
                   onClick={() =>
                     onSendTurn(
                       {
-                        message: "Reject",
+                        message: ui.actions.editActionMsg,
                         input_channel: "text",
                         confirmation_token: pendingConfirmation.confirmation_token ?? undefined,
                         confirm_decision: "reject",
@@ -387,22 +407,22 @@ export function StageActionPanel({
                     )
                   }
                 >
-                  Reject &amp; Edit
+                  {ui.actions.editDetailsBtn}
                 </button>
               </div>
 
               <details className="tech-details">
-                <summary>Technical details</summary>
+                <summary>{ui.actions.technicalDetailsSummary}</summary>
                 <dl className="summary-grid compact-tech">
                   <div className="summary-row">
-                    <dt>Operation ID</dt>
+                    <dt>{ui.actions.operationIdLabel}</dt>
                     <dd>
                       <code>{pendingConfirmation.operation_id}</code>
                     </dd>
                   </div>
                   {pendingConfirmation.expires_at && (
                     <div className="summary-row">
-                      <dt>Confirmation Expires</dt>
+                      <dt>{ui.actions.expiresLabel}</dt>
                       <dd>{new Date(pendingConfirmation.expires_at).toLocaleString()}</dd>
                     </div>
                   )}
@@ -436,21 +456,17 @@ export function StageActionPanel({
       {(stage === "REGISTRATION_CONFIRMATION" || stage === "BOOKING_CONFIRMATION") &&
         !pendingConfirmation && (
           <div className="stage-box confirmation-box">
-            <div className="confirm-title">Pending Confirmation Recovered</div>
-            <p className="muted-copy">
-              Your single-use confirmation token was not kept across browser refresh for security.
-              Check the existing operation status first or return to slot selection to generate a
-              fresh confirmation.
-            </p>
+            <div className="confirm-title">{ui.actions.recoveredConfirmTitle}</div>
+            <p className="muted-copy">{ui.actions.recoveredConfirmBody}</p>
             <div className="button-row">
-              {pendingActionOpId && (
+              {pendingActionOpId && stage === "BOOKING_CONFIRMATION" && (
                 <button
                   type="button"
                   className="btn btn-secondary"
                   disabled={busy}
                   onClick={() => onCheckOperation(pendingActionOpId)}
                 >
-                  Check Existing Operation Status
+                  {ui.actions.checkOpStatusBtn}
                 </button>
               )}
               {stage === "BOOKING_CONFIRMATION" && (
@@ -458,14 +474,16 @@ export function StageActionPanel({
                   type="button"
                   className="btn btn-primary"
                   disabled={busy}
-                  onClick={() =>
-                    onSendTurn({
-                      message: `Show ${String(collected.specialty ?? "Primary Care")} availability`,
+                  onClick={() => {
+                    const canonicalDept = String(collected.specialty ?? "Primary Care");
+                    const deptLabel = localizeDepartmentName(canonicalDept, locale);
+                    void onSendTurn({
+                      message: `${ui.actions.browseSlotsMsgPrefix} ${deptLabel}`,
                       input_channel: "text",
-                    })
-                  }
+                    });
+                  }}
                 >
-                  Browse Slots Again
+                  {ui.actions.browseSlotsAgainBtn}
                 </button>
               )}
             </div>
@@ -477,17 +495,17 @@ export function StageActionPanel({
         <div className="stage-box">
           <div className="form-grid compact">
             <label className="field-label">
-              Preferred Date (IST / natural)
+              {ui.actions.preferredDateLabel}
               <input
                 type="text"
                 value={preferredDate}
                 onChange={(e) => setPreferredDate(e.target.value)}
-                placeholder="tomorrow or DD-MM-YYYY"
+                placeholder={ui.actions.preferredDatePlaceholder}
                 disabled={busy}
               />
             </label>
             <label className="field-label">
-              Administrative Visit Reason
+              {ui.actions.visitReasonInputLabel}
               <input
                 type="text"
                 value={visitReason}
@@ -497,9 +515,10 @@ export function StageActionPanel({
             </label>
           </div>
 
-          <div className="dept-row" role="group" aria-label="Hospital departments">
+          <div className="dept-row" role="group" aria-label={ui.actions.deptGroupAria}>
             {DEPARTMENTS.map((dept) => {
               const selected = collected.specialty === dept;
+              const deptLabel = localizeDepartmentName(dept, locale);
               return (
                 <button
                   key={dept}
@@ -508,12 +527,17 @@ export function StageActionPanel({
                   disabled={bookingControlsDisabled}
                   onClick={() =>
                     onSendTurn({
-                      message: `I would like ${dept} ${preferredDate ? `on ${preferredDate}` : ""} for ${visitReason}`,
+                      message: ui.actions.selectDeptTurnMessage(
+                        deptLabel,
+                        dept,
+                        preferredDate,
+                        visitReason,
+                      ),
                       input_channel: "text",
                     })
                   }
                 >
-                  {dept}
+                  {deptLabel}
                 </button>
               );
             })}
@@ -522,32 +546,37 @@ export function StageActionPanel({
           {availableSlots.length > 0 && (
             <div className="slots-section">
               <h3 className="sub-heading">
-                Live PostgreSQL Availability ({availableSlots.length} open slots · Asia/Kolkata)
+                {ui.actions.availableSlotsHeading(availableSlots.length)}
               </h3>
               <div className="slots-grid">
-                {availableSlots.map((slot) => (
-                  <div key={slot.schedule_slot_id} className="slot-card">
-                    <div className="slot-time">{slot.display_label_ist}</div>
-                    <div className="slot-provider">{slot.provider_name}</div>
-                    <div className="slot-clinic">
-                      {slot.specialty} · {slot.clinic_name}
+                {availableSlots.map((slot) => {
+                  const slotIst = formatIstDateAndTime(slot.slot_start_ist);
+                  const slotEnd = formatIstTimeOnly(slot.slot_end_ist);
+                  const displayIst = `${slotIst.date} · ${slotIst.time}${slotEnd ? ` – ${slotEnd}` : ""}`;
+                  return (
+                    <div key={slot.schedule_slot_id} className="slot-card">
+                      <div className="slot-time">{displayIst}</div>
+                      <div className="slot-provider">{slot.provider_name}</div>
+                      <div className="slot-clinic">
+                        {localizeDepartmentName(slot.specialty, locale)} · {slot.clinic_name}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={bookingControlsDisabled}
+                        onClick={() =>
+                          onSendTurn({
+                            message: ui.actions.selectSlotTurnMessage(displayIst),
+                            input_channel: "text",
+                            selected_schedule_slot_id: slot.schedule_slot_id,
+                          })
+                        }
+                      >
+                        {ui.actions.selectSlotBtn}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={bookingControlsDisabled}
-                      onClick={() =>
-                        onSendTurn({
-                          message: `Select slot ${slot.display_label_ist}`,
-                          input_channel: "text",
-                          selected_schedule_slot_id: slot.schedule_slot_id,
-                        })
-                      }
-                    >
-                      Select This Slot
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -587,20 +616,23 @@ export function StageActionPanel({
         );
         return (
           <div className="stage-box handoff-card">
-            <div className="confirm-title">Human Assistance Handoff</div>
+            <div className="confirm-title">{ui.actions.handoffTitle}</div>
             <p>{handoffCopy.summary}</p>
             <dl className="summary-grid">
               <div className="summary-row">
-                <dt>Delivery State</dt>
+                <dt>{ui.actions.handoffDeliveryStateLabel}</dt>
                 <dd>{handoffCopy.label}</dd>
               </div>
               <div className="summary-row">
-                <dt>Queue Label</dt>
-                <dd>{handoffResult.destination_queue ?? "Reception"} (demo label)</dd>
+                <dt>{ui.actions.handoffQueueLabel}</dt>
+                <dd>
+                  {localizeHandoffQueueName(handoffResult.destination_queue, locale)}{" "}
+                  {ui.actions.handoffDemoNote}
+                </dd>
               </div>
               {handoffResult.ticket_id && (
                 <div className="summary-row">
-                  <dt>Ticket ID</dt>
+                  <dt>{ui.actions.handoffTicketLabel}</dt>
                   <dd>
                     <code>{handoffResult.ticket_id}</code>
                   </dd>

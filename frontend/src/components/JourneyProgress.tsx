@@ -1,18 +1,13 @@
 import type { WorkflowStage } from "../types/api";
+import { getUiCopy } from "../utils/i18n.ts";
+import type { SpeechLocale } from "../utils/voiceController.ts";
 
 interface JourneyProgressProps {
   workflowStage: WorkflowStage | null;
   consentStatus: string;
   isLockedClinical: boolean;
+  locale?: SpeechLocale;
 }
-
-const STANDARD_STEPS: Array<{ key: string; label: string }> = [
-  { key: "CONSENT", label: "Consent" },
-  { key: "REGISTRATION", label: "Registration" },
-  { key: "DEPARTMENT_SELECTION", label: "Department" },
-  { key: "SLOT_SELECTION", label: "Slot Selection" },
-  { key: "VERIFIED_BOOKING", label: "Verified Booking" },
-];
 
 function resolveActiveIndex(stage: WorkflowStage | null): number {
   switch (stage) {
@@ -38,29 +33,35 @@ export function JourneyProgress({
   workflowStage,
   consentStatus,
   isLockedClinical,
+  locale = "en-IN",
 }: JourneyProgressProps) {
+  const ui = getUiCopy(locale);
   const activeIdx = resolveActiveIndex(workflowStage);
+  const stageLabel = workflowStage
+    ? ui.journey.stageNames[workflowStage] ?? workflowStage
+    : ui.journey.stageNames.NOT_STARTED;
+  const consentLabel = ui.journey.consentValues[consentStatus] ?? consentStatus;
 
   return (
-    <section className="card journey-card" aria-label="Patient journey progress">
+    <section className="card journey-card" aria-label={ui.journey.heading}>
       <div className="journey-header">
         <div>
-          <h2 className="section-heading">Patient Journey</h2>
+          <h2 className="section-heading">{ui.journey.heading}</h2>
           <p className="muted-caption">
-            Stage: <strong>{workflowStage ?? "NOT STARTED"}</strong> · Consent:{" "}
-            <strong>{consentStatus}</strong>
+            {ui.journey.stepLabel}: <strong>{stageLabel}</strong> · {ui.journey.consentLabel}:{" "}
+            <strong>{consentLabel}</strong>
           </p>
         </div>
         {isLockedClinical && (
-          <span className="badge badge-danger">Clinical Safety Lock Active</span>
+          <span className="badge badge-danger">{ui.journey.lockActive}</span>
         )}
         {!isLockedClinical && workflowStage === "HANDOFF" && (
-          <span className="badge badge-warn">Human Assistance Queued</span>
+          <span className="badge badge-warn">{ui.journey.handoffQueued}</span>
         )}
       </div>
 
       <ol className="journey-steps">
-        {STANDARD_STEPS.map((step, index) => {
+        {ui.journey.steps.map((step, index) => {
           const isCompleted = activeIdx > index || (activeIdx === 4 && index === 4);
           const isCurrent = activeIdx === index && workflowStage !== "VERIFIED_BOOKING";
           const stateClass = isCompleted

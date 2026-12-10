@@ -120,6 +120,10 @@ def test_live_multilingual_verified_booking_and_emergency_lock(
             assert r_consent.status_code == 200
             assert r_consent.json()["response_language"] == locale
             assert r_consent.json()["session_state"]["consent_status"] == "granted"
+            if locale == "hi-IN":
+                assert "सहमति" in r_consent.json()["assistant_message"] or "नाम" in r_consent.json()["assistant_message"]
+            elif locale == "kn-IN":
+                assert "ಹೆಸರು" in r_consent.json()["assistant_message"] or "ಸಮ್ಮತಿ" in r_consent.json()["assistant_message"]
 
             # 2. Local demographic collection (preserving native name verbatim & ISO DOB)
             r_demo = client.post(
@@ -139,6 +143,12 @@ def test_live_multilingual_verified_booking_and_emergency_lock(
             assert demo_body["session_state"]["workflow_stage"] == "REGISTRATION_CONFIRMATION"
             reg_conf = demo_body["pending_confirmation"]
             assert reg_conf and reg_conf["confirmation_token"]
+            if locale == "hi-IN":
+                assert "पुष्टि" in demo_body["assistant_message"]
+                assert "synthetic" not in demo_body["assistant_message"].lower()
+            elif locale == "kn-IN":
+                assert "ದೃಢೀಕರಿಸಿ" in demo_body["assistant_message"]
+                assert "synthetic" not in demo_body["assistant_message"].lower()
 
             # 3. Explicit registration confirmation
             r_reg_confirm = client.post(
@@ -155,6 +165,13 @@ def test_live_multilingual_verified_booking_and_emergency_lock(
             )
             assert r_reg_confirm.status_code == 200
             reg_body = r_reg_confirm.json()
+            assert reg_body["response_language"] == locale
+            if locale == "hi-IN":
+                assert "पंजीकरण" in reg_body["assistant_message"]
+                assert "synthetic" not in reg_body["assistant_message"].lower()
+            elif locale == "kn-IN":
+                assert "ನೋಂದಣಿ" in reg_body["assistant_message"]
+                assert "synthetic" not in reg_body["assistant_message"].lower()
             pid = reg_body["session_state"]["patient_id"]
             assert pid is not None
             created_patients.append(pid)
@@ -171,7 +188,14 @@ def test_live_multilingual_verified_booking_and_emergency_lock(
                 },
             )
             assert r_dept.status_code == 200
-            slots = r_dept.json()["available_slots"]
+            dept_body = r_dept.json()
+            if locale == "hi-IN":
+                assert "स्लॉट" in dept_body["assistant_message"] or "विभाग" in dept_body["assistant_message"]
+                assert "Asia/Kolkata" not in dept_body["assistant_message"]
+            elif locale == "kn-IN":
+                assert "ಸ್ಲಾಟ್" in dept_body["assistant_message"] or "ವಿಭಾಗ" in dept_body["assistant_message"]
+                assert "Asia/Kolkata" not in dept_body["assistant_message"]
+            slots = dept_body["available_slots"]
             assert len(slots) >= 1, f"Expected open Cardiology slots for {locale}"
             chosen_slot_id = slots[0]["schedule_slot_id"]
 
@@ -188,8 +212,15 @@ def test_live_multilingual_verified_booking_and_emergency_lock(
                 },
             )
             assert r_slot.status_code == 200
-            book_conf = r_slot.json()["pending_confirmation"]
+            slot_body = r_slot.json()
+            book_conf = slot_body["pending_confirmation"]
             assert book_conf and book_conf["confirmation_token"]
+            if locale == "hi-IN":
+                assert "पुष्टि" in slot_body["assistant_message"]
+                assert "synthetic" not in slot_body["assistant_message"].lower()
+            elif locale == "kn-IN":
+                assert "ದೃಢೀಕರಿಸಿ" in slot_body["assistant_message"]
+                assert "synthetic" not in slot_body["assistant_message"].lower()
 
             # 6. Explicit click confirmation -> atomic DB commit & post-commit verification
             r_book = client.post(
@@ -206,6 +237,16 @@ def test_live_multilingual_verified_booking_and_emergency_lock(
             )
             assert r_book.status_code == 200
             book_body = r_book.json()
+            assert book_body["response_language"] == locale
+            if locale == "hi-IN":
+                assert "अपॉइंटमेंट" in book_body["assistant_message"] and "सत्यापित" in book_body["assistant_message"]
+                assert "synthetic" not in book_body["assistant_message"].lower()
+            elif locale == "kn-IN":
+                assert "ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್" in book_body["assistant_message"] and (
+                    "ದೃಢೀಕರಿಸಲ್ಪಟ್ಟಿದೆ" in book_body["assistant_message"]
+                    or "ಪರಿಶೀಲಿಸಲ್ಪಟ್ಟಿದೆ" in book_body["assistant_message"]
+                )
+                assert "synthetic" not in book_body["assistant_message"].lower()
             b_status = book_body["booking_verification_status"]
             assert b_status["verified_post_commit"] is True
             assert b_status["status"] == "verified"

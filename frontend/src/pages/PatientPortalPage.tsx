@@ -60,6 +60,7 @@ import {
 import {
   getLanguageSwitchNotice,
   getMissingNativeVoiceNotice,
+  getUiCopy,
 } from "../utils/i18n.ts";
 import {
   buildProactiveSpokenReply,
@@ -94,7 +95,13 @@ function mapFsmToStage(fsm: string, collected: Record<string, unknown>): Workflo
   }
 }
 
-export function PatientPortalPage() {
+export function PatientPortalPage({
+  locale: externalLocale,
+  onLocaleChange: externalOnLocaleChange,
+}: {
+  locale?: SpeechLocale;
+  onLocaleChange?: (next: SpeechLocale) => void;
+} = {}) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
@@ -133,7 +140,16 @@ export function PatientPortalPage() {
   const capabilities = probeSpeechCapabilities();
   const recognitionSupported = capabilities.recognitionSupported;
   const ttsSupported = isSpeechSynthesisSupported();
-  const [speechLocale, setSpeechLocale] = useState<SpeechLocale>("en-IN");
+  const [internalSpeechLocale, setInternalSpeechLocale] = useState<SpeechLocale>("en-IN");
+  const speechLocale = externalLocale ?? internalSpeechLocale;
+  const setSpeechLocale = useCallback(
+    (next: SpeechLocale) => {
+      setInternalSpeechLocale(next);
+      externalOnLocaleChange?.(next);
+    },
+    [externalOnLocaleChange],
+  );
+  const ui = getUiCopy(speechLocale);
   const [voiceMode, setVoiceMode] = useState<VoiceMode>("manual");
   const [smartConversationActive, setSmartConversationActive] = useState(false);
   const [machineState, setMachineState] = useState<VoiceMachineState>(() =>
@@ -371,9 +387,7 @@ export function PatientPortalPage() {
               options?.onFinished?.();
             },
             onFallback: () => {
-              playBrowserFallback(
-                "Smallest.ai voice stream unavailable; switched cleanly to browser voice.",
-              );
+              playBrowserFallback(getUiCopy(speechLocaleRef.current).notices.smallAiFallback);
             },
           },
         );
@@ -535,9 +549,14 @@ export function PatientPortalPage() {
       .then(async (rec) => {
         if (!active) return;
         const opId = applyRecoveredState(rec, stored.sessionToken, stored.lastOperationId);
+        const recUi = getUiCopy(speechLocaleRef.current);
+        const friendlyState =
+          recUi.journey.stageNames[
+            rec.session.fsm_state as keyof typeof recUi.journey.stageNames
+          ] ?? recUi.session.activeFallback;
         appendMessage({
           role: "system",
-          text: `Session recovered after page refresh (state: ${rec.session.fsm_state}, checkpoint #${rec.session.last_checkpoint_seq}).`,
+          text: recUi.notices.manualRecovered(friendlyState),
         });
 
         if (opId) {
@@ -551,7 +570,7 @@ export function PatientPortalPage() {
             setBookingResult(op);
             appendMessage({
               role: "system",
-              text: `Reconciled operation ${opId.slice(0, 8)}…: ${op.status} (verified_post_commit=${op.verified_post_commit}).`,
+              text: recUi.notices.statusUpdated(op.verified_post_commit ? recUi.receipt.verifiedSeal : op.status),
             });
           } catch {
             // Non-booking operation IDs (e.g. registration) are safely ignored here.
@@ -650,17 +669,18 @@ export function PatientPortalPage() {
           );
           if (cancelled || seq !== recoveryPollSeqRef.current) return;
           setBookingResult(updated);
+          const pollUi = getUiCopy(speechLocaleRef.current);
           if (updated.verified_post_commit && updated.status === "verified") {
             appendMessage({
               role: "system",
-              text: `Recovery completed: Appointment ${updated.appointment_id ?? opId} verified in PostgreSQL.`,
+              text: pollUi.notices.statusUpdated(pollUi.receipt.verifiedSeal),
             });
             return;
           }
           if (updated.requires_staff_escalation || updated.recovery_status === "escalated") {
             appendMessage({
               role: "system",
-              text: `Operation ${opId.slice(0, 8)}… escalated for human assistance.`,
+              text: pollUi.notices.statusUpdated(pollUi.journey.handoffQueued),
             });
             return;
           }
@@ -726,7 +746,7 @@ export function PatientPortalPage() {
     });
     appendMessage({
       role: "system",
-      text: `Secure synthetic session created (${created.session_id.slice(0, 8)}…).`,
+      text: getUiCopy(speechLocaleRef.current).notices.sessionStarted,
     });
     return { id: created.session_id, token: created.session_token };
   }, [appendMessage, sessionId, sessionToken]);
@@ -737,7 +757,7 @@ export function PatientPortalPage() {
       setEmergencyAlert(err.emergencyGuidance);
       setIsLockedClinical(true);
     }
-    const classified = classifyTurnFailure(err, opId);
+    const classified = classifyTurnFailure(err, opId, speechLocaleRef.current);
     setErrorBanner(classified.bannerMessage);
     setStageError(classified.bannerMessage);
     appendMessage({
@@ -1106,8 +1126,11 @@ export function PatientPortalPage() {
 
       if (update.hasNewFinal) {
         latencyTrackerRef.current.markFinalResult();
+        const curLocale = speechLocaleRef.current;
+        const curUi = getUiCopy(curLocale);
         const prepared = prepareVoiceTranscript(update.draftText, {
           expectedField: expectedFieldRef.current,
+          locale: curLocale,
         });
         if (prepared.normalizedText !== update.draftText) {
           activeTracker.rebaseCleanDraft(prepared.normalizedText);
@@ -1122,9 +1145,7 @@ export function PatientPortalPage() {
           if (prepared.phoneIssueDetected) {
             failedPhoneVoiceAttemptsRef.current += 1;
             const structuredHint =
-              failedPhoneVoiceAttemptsRef.current >= 2
-                ? " You can also enter your 10-digit number directly in the Synthetic Phone box above."
-                : "";
+              failedPhoneVoiceAttemptsRef.current >= 2 ? curUi.notices.phoneFormHint : "";
             setVoiceNotice(`${prepared.clarificationNotice}${structuredHint}`);
           } else {
             setVoiceNotice(prepared.clarificationNotice);
@@ -1135,7 +1156,7 @@ export function PatientPortalPage() {
             failedPhoneVoiceAttemptsRef.current = 0;
           }
           if (prepared.normalizedText !== prepared.originalText) {
-            setVoiceNotice(`Recognized: "${prepared.originalText}" → Normalized for review.`);
+            setVoiceNotice(curUi.notices.recognizedPrefix(prepared.originalText));
           }
           if (
             voiceModeRef.current === "smart" &&
@@ -1408,7 +1429,7 @@ export function PatientPortalPage() {
         stopListening();
         stopSpeaking();
         setMachineState("STOPPED");
-        setVoiceNotice("Voice listening paused automatically while the browser tab was hidden.");
+        setVoiceNotice(getUiCopy(speechLocaleRef.current).notices.tabHiddenPaused);
       }
     };
     document.addEventListener("visibilitychange", onVisChange);
@@ -1463,9 +1484,14 @@ export function PatientPortalPage() {
     try {
       const rec = await careloopApi.recoverSession(manualSessionId, manualToken);
       applyRecoveredState(rec, manualToken);
+      const curUi = getUiCopy(speechLocaleRef.current);
+      const friendlyState =
+        curUi.journey.stageNames[
+          rec.session.fsm_state as keyof typeof curUi.journey.stageNames
+        ] ?? curUi.session.activeFallback;
       appendMessage({
         role: "system",
-        text: `Authenticated and recovered session ${manualSessionId.slice(0, 8)}… (${rec.session.fsm_state}).`,
+        text: curUi.notices.manualRecovered(friendlyState),
       });
     } catch (err) {
       handleError(err);
@@ -1494,9 +1520,12 @@ export function PatientPortalPage() {
           prev?.operationId === op.operation_id ? null : prev,
         );
       }
+      const curUi = getUiCopy(speechLocaleRef.current);
       appendMessage({
         role: "system",
-        text: `Operation ${operationId.slice(0, 8)}… status: ${op.status} (verified_post_commit=${op.verified_post_commit}).`,
+        text: curUi.notices.statusUpdated(
+          op.verified_post_commit ? curUi.receipt.verifiedSeal : op.status,
+        ),
       });
     } catch (err) {
       handleError(err);
@@ -1507,9 +1536,7 @@ export function PatientPortalPage() {
 
   const handleResetSession = () => {
     if (hasUnresolvedBookingOperation(bookingResult, pendingRetry)) {
-      setErrorBanner(
-        "Cannot clear an unresolved booking session before reconciling the pending operation.",
-      );
+      setErrorBanner(getUiCopy(speechLocaleRef.current).notices.clearBlocked);
       return;
     }
     setSmartConversationActive(false);
@@ -1556,11 +1583,9 @@ export function PatientPortalPage() {
 
   return (
     <div className="portal-stack">
-      {/* Synthetic Notice */}
+      {/* Persistent Demo Disclosure */}
       <div className="synthetic-notice" role="note">
-        <strong>Synthetic Demonstration Only:</strong> Enter synthetic patient details only (no real
-        health records or PII). CareLoop AI performs administrative appointment scheduling and
-        deterministic safety screening — not clinical diagnosis.
+        <strong>{ui.hero.demoBadge}</strong> {ui.hero.demoBody}
       </div>
 
       {/* Priority 1: Emergency Guidance Banner (overrides ordinary errors visually) */}
@@ -1569,6 +1594,7 @@ export function PatientPortalPage() {
           emergency={emergencyAlert}
           isLockedClinical={isLockedClinical}
           handoff={handoffResult}
+          locale={speechLocale}
         />
       )}
 
@@ -1576,7 +1602,7 @@ export function PatientPortalPage() {
       {errorBanner && (
         <div className="error-banner" role="alert">
           <div>
-            <strong>Request Notice:</strong> {errorBanner}
+            <strong>{ui.chat.requestNoticeTitle}</strong> {errorBanner}
           </div>
           {pendingRetry && (
             <div className="button-row compact">
@@ -1587,7 +1613,7 @@ export function PatientPortalPage() {
                   disabled={busy}
                   onClick={() => handleCheckOperation(pendingRetry.operationId!)}
                 >
-                  Check Existing Operation Status
+                  {ui.actions.checkOpStatusBtn}
                 </button>
               )}
               <button
@@ -1602,7 +1628,7 @@ export function PatientPortalPage() {
                   })
                 }
               >
-                Retry Same Request
+                {ui.chat.retrySameBtn}
               </button>
             </div>
           )}
@@ -1612,29 +1638,25 @@ export function PatientPortalPage() {
       {/* Hero Welcome & Quick Actions */}
       <section className="welcome-hero">
         <div className="hero-text">
-          <h1>Autonomous Patient Reception &amp; Verified Booking</h1>
-          <p>
-            Start an explicit-consent synthetic intake, browse real hospital slots in{" "}
-            <strong>Asia/Kolkata (IST)</strong>, and confirm appointments backed by PostgreSQL
-            post-commit verification.
-          </p>
+          <h1>{ui.hero.heading}</h1>
+          <p>{ui.hero.subtitle}</p>
         </div>
         <div className="quick-actions">
           <button
             type="button"
             className="btn btn-primary"
             disabled={busy || isLockedClinical || hasUnresolvedOperation}
-            onClick={() => handleQuickAction("I want to book an appointment")}
+            onClick={() => handleQuickAction(ui.hero.quickBookMsg)}
           >
-            Book Appointment
+            {ui.hero.quickBook}
           </button>
           <button
             type="button"
             className="btn btn-secondary"
             disabled={busy || isLockedClinical || hasUnresolvedOperation}
-            onClick={() => handleQuickAction("I want to register as a new patient")}
+            onClick={() => handleQuickAction(ui.hero.quickRegisterMsg)}
           >
-            New Patient Registration
+            {ui.hero.quickRegister}
           </button>
           <button
             type="button"
@@ -1642,15 +1664,15 @@ export function PatientPortalPage() {
             disabled={busy || !sessionId}
             onClick={handleRecoverSession}
           >
-            Resume Session
+            {ui.hero.quickResume}
           </button>
           <button
             type="button"
             className="btn btn-navy-outline"
             disabled={busy || isLockedClinical}
-            onClick={() => handleQuickAction("Connect me to a human receptionist")}
+            onClick={() => handleQuickAction(ui.hero.quickHandoffMsg)}
           >
-            Human Assistance
+            {ui.hero.quickHandoff}
           </button>
         </div>
       </section>
@@ -1664,6 +1686,7 @@ export function PatientPortalPage() {
           "pending"
         }
         isLockedClinical={isLockedClinical}
+        locale={speechLocale}
       />
 
       {/* Main Responsive Two-Column Workspace */}
@@ -1700,42 +1723,33 @@ export function PatientPortalPage() {
             pendingConfirmation={pendingConfirmation}
             bookingResult={bookingResult}
             handoffResult={handoffResult}
+            locale={speechLocale}
           />
 
           {/* Conversation Transcript & Text Composer */}
-          <section
-            className="card chat-card"
-            aria-label="Conversation transcript"
-          >
+          <section className="card chat-card" aria-label={ui.chat.heading}>
             <div className="panel-header-row">
-              <h2 className="section-heading">Reception Conversation</h2>
+              <h2 className="section-heading">{ui.chat.heading}</h2>
               <span className="muted-caption">
-                {busy ? "Processing turn…" : "Connected to /api/v1/conversation/turn"}
+                {busy ? ui.chat.processingText : ui.chat.readyText}
               </span>
             </div>
 
             <div className="chat-log" aria-live="polite">
               {transcript.length === 0 ? (
-                <div className="chat-empty">
-                  Send a message below (e.g., <em>&ldquo;I want to book a Cardiology appointment tomorrow&rdquo;</em>)
-                  or click a quick action above to begin.
-                </div>
+                <div className="chat-empty">{ui.chat.emptyPrompt}</div>
               ) : (
                 transcript.map((item) => (
                   <div key={item.id} className={`chat-bubble bubble-${item.role}`}>
                     <div className="bubble-meta">
                       <span className="bubble-author">
                         {item.role === "patient"
-                          ? "Patient (Synthetic)"
+                          ? ui.chat.patientAuthor
                           : item.role === "assistant"
-                          ? "CareLoop Reception"
-                          : "System"}
+                          ? ui.chat.assistantAuthor
+                          : ui.chat.systemAuthor}
                       </span>
-                      <span>
-                        {item.timestamp}
-                        {item.httpStatus ? ` · HTTP ${item.httpStatus}` : ""}
-                        {item.workflowStage ? ` · ${item.workflowStage}` : ""}
-                      </span>
+                      <span>{item.timestamp}</span>
                     </div>
                     <div className="bubble-text">{item.text}</div>
                   </div>
@@ -1820,9 +1834,9 @@ export function PatientPortalPage() {
                       setInputChannelForDraft("text");
                     }
                   }}
-                  placeholder="Type or dictate your administrative request (editable before sending, max 1000 chars)…"
+                  placeholder={ui.chat.inputPlaceholder}
                   disabled={busy || hasUnresolvedOperation}
-                  aria-label="Patient message input"
+                  aria-label={ui.chat.inputAria}
                 />
                 <button
                   type="button"
@@ -1842,35 +1856,80 @@ export function PatientPortalPage() {
                     Boolean(pendingConfirmation)
                   }
                   aria-pressed={listening}
-                  aria-label={listening ? "Stop microphone" : "Use microphone"}
+                  aria-label={listening ? ui.chat.stopMicBtn : ui.chat.micBtn}
                   onClick={handleToggleListening}
                 >
                   {!recognitionSupported
-                    ? "Mic Unavailable"
+                    ? ui.chat.micUnavailable
                     : listening
-                    ? "Stop Mic"
-                    : "Mic"}
+                    ? ui.chat.stopMicBtn
+                    : ui.chat.micBtn}
                 </button>
                 <button
                   type="submit"
                   className="btn btn-primary"
                   disabled={busy || hasUnresolvedOperation || !draftMessage.trim()}
                 >
-                  {busy ? "Sending…" : "Send"}
+                  {busy ? ui.chat.sendingBtn : ui.chat.sendBtn}
                 </button>
               </div>
               <div className="composer-footer">
                 <span>
-                  {draftMessage.length}/1000 characters · Channel: {inputChannelForDraft}
+                  {draftMessage.length}
+                  {ui.chat.charCountSuffix} ·{" "}
+                  {inputChannelForDraft === "voice"
+                    ? ui.chat.channelVoice
+                    : ui.chat.channelText}
                 </span>
                 <span>
-                  {recognitionSupported
-                    ? "Review or edit speech transcript before clicking Send"
-                    : "Speech recognition unavailable in this browser — use text input"}
+                  {recognitionSupported ? ui.chat.voiceReviewHint : ui.chat.textOnlyHint}
                 </span>
               </div>
             </form>
           </section>
+
+          {/* Collapsible Advanced Technical Diagnostics (hidden from simple patient view by default) */}
+          <details className="card tech-details">
+            <summary>{ui.chat.advancedDiagnosticsTitle}</summary>
+            {lastTurnResponse || bookingResult ? (
+              <dl className="summary-grid compact-tech" style={{ marginTop: "0.75rem" }}>
+                <div className="summary-row">
+                  <dt>{ui.chat.diagLastHttp}</dt>
+                  <dd>
+                    <code>
+                      {[...transcript].reverse().find((m) => m.httpStatus)?.httpStatus ?? "200"}
+                    </code>
+                  </dd>
+                </div>
+                <div className="summary-row">
+                  <dt>{ui.chat.diagWorkflowEnum}</dt>
+                  <dd>
+                    <code>{lastTurnResponse?.session_state.workflow_stage ?? "—"}</code>
+                  </dd>
+                </div>
+                <div className="summary-row">
+                  <dt>{ui.chat.diagEngineRoute}</dt>
+                  <dd>
+                    <code>{lastTurnResponse?.nlu_status ?? "—"}</code>
+                  </dd>
+                </div>
+                {(bookingResult?.operation_id || pendingConfirmation?.operation_id) && (
+                  <div className="summary-row">
+                    <dt>{ui.chat.diagPendingOp}</dt>
+                    <dd>
+                      <code>
+                        {bookingResult?.operation_id ?? pendingConfirmation?.operation_id}
+                      </code>
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            ) : (
+              <p className="muted-copy" style={{ marginTop: "0.5rem" }}>
+                {ui.chat.advancedDiagnosticsEmpty}
+              </p>
+            )}
+          </details>
         </div>
 
         <RecoveryAndSessionDrawer
@@ -1882,6 +1941,7 @@ export function PatientPortalPage() {
           onOperationIdChange={setOperationIdInput}
           hasUnresolvedOperation={hasUnresolvedOperation}
           busy={busy}
+          locale={speechLocale}
           onRefreshStatus={handleRefreshStatus}
           onRecoverSession={handleRecoverSession}
           onResumeManual={handleResumeManual}

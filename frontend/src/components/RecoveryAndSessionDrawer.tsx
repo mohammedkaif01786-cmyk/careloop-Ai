@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { SessionRecoverResponse, SessionStatusResponse } from "../types/api";
+import { getUiCopy } from "../utils/i18n.ts";
+import type { SpeechLocale } from "../utils/voiceController.ts";
 
 interface RecoveryAndSessionDrawerProps {
   sessionId: string | null;
@@ -10,6 +12,7 @@ interface RecoveryAndSessionDrawerProps {
   onOperationIdChange: (val: string) => void;
   hasUnresolvedOperation?: boolean;
   busy: boolean;
+  locale?: SpeechLocale;
   onRefreshStatus: () => Promise<void>;
   onRecoverSession: () => Promise<void>;
   onResumeManual: (sessionId: string, sessionToken: string) => Promise<void>;
@@ -26,6 +29,7 @@ export function RecoveryAndSessionDrawer({
   onOperationIdChange,
   hasUnresolvedOperation = false,
   busy,
+  locale = "en-IN",
   onRefreshStatus,
   onRecoverSession,
   onResumeManual,
@@ -35,6 +39,13 @@ export function RecoveryAndSessionDrawer({
   const [showResumeForm, setShowResumeForm] = useState(false);
   const [manualId, setManualId] = useState("");
   const [manualToken, setManualToken] = useState("");
+  const ui = getUiCopy(locale);
+
+  const friendlyState = sessionStatus?.fsm_state
+    ? ui.journey.stageNames[
+        sessionStatus.fsm_state as keyof typeof ui.journey.stageNames
+      ] ?? ui.session.activeFallback
+    : ui.session.activeFallback;
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,22 +56,22 @@ export function RecoveryAndSessionDrawer({
   };
 
   return (
-    <aside className="card session-panel" aria-label="Session and recovery">
+    <aside className="card session-panel" aria-label={ui.session.heading}>
       <div className="panel-header-row">
-        <h2 className="section-heading">Session &amp; Recovery Ledger</h2>
+        <h2 className="section-heading">{ui.session.heading}</h2>
         <button
           type="button"
           className="btn-link"
           onClick={() => setShowResumeForm((prev) => !prev)}
         >
-          {showResumeForm ? "Close Resume" : "Resume Session ID"}
+          {showResumeForm ? ui.session.closeResumeBtn : ui.session.resumeBtn}
         </button>
       </div>
 
       {showResumeForm && (
         <form onSubmit={handleManualSubmit} className="resume-form">
           <label className="field-label">
-            Existing Session ID (UUID)
+            {ui.session.existingIdLabel}
             <input
               type="text"
               value={manualId}
@@ -70,17 +81,17 @@ export function RecoveryAndSessionDrawer({
             />
           </label>
           <label className="field-label">
-            X-Session-Token
+            {ui.session.tokenLabel}
             <input
               type="password"
               value={manualToken}
               onChange={(e) => setManualToken(e.target.value)}
-              placeholder="Paste session token"
+              placeholder={ui.session.tokenPlaceholder}
               required
             />
           </label>
           <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
-            Authenticate &amp; Recover
+            {ui.session.authRecoverBtn}
           </button>
         </form>
       )}
@@ -89,21 +100,21 @@ export function RecoveryAndSessionDrawer({
         <>
           <dl className="summary-grid">
             <div className="summary-row">
-              <dt>Session ID</dt>
+              <dt>{ui.session.sessionIdLabel}</dt>
               <dd>
-                <code>{sessionId}</code>
+                <code>{sessionId.slice(0, 8)}…</code>
               </dd>
             </div>
             <div className="summary-row">
-              <dt>FSM State</dt>
-              <dd>{sessionStatus?.fsm_state ?? "ACTIVE"}</dd>
+              <dt>{ui.session.stateLabel}</dt>
+              <dd>{friendlyState}</dd>
             </div>
             <div className="summary-row">
-              <dt>Checkpoint Seq</dt>
-              <dd>{sessionStatus?.last_checkpoint_seq ?? 0}</dd>
+              <dt>{ui.session.lastUpdateLabel}</dt>
+              <dd>#{sessionStatus?.last_checkpoint_seq ?? 0}</dd>
             </div>
             <div className="summary-row">
-              <dt>Expires At</dt>
+              <dt>{ui.session.expiresLabel}</dt>
               <dd>{expiresAt ? new Date(expiresAt).toLocaleString() : "—"}</dd>
             </div>
           </dl>
@@ -115,7 +126,7 @@ export function RecoveryAndSessionDrawer({
               disabled={busy}
               onClick={onRefreshStatus}
             >
-              Sync Session
+              {ui.session.syncBtn}
             </button>
             <button
               type="button"
@@ -123,39 +134,36 @@ export function RecoveryAndSessionDrawer({
               disabled={busy}
               onClick={onRecoverSession}
             >
-              Load Ledger
+              {ui.session.loadLedgerBtn}
             </button>
             <button
               type="button"
               className="btn btn-danger-outline btn-sm"
               disabled={busy || hasUnresolvedOperation}
               title={
-                hasUnresolvedOperation
-                  ? "Reconcile the pending booking operation before clearing this session"
-                  : "Clear session credentials stored in this browser tab"
+                hasUnresolvedOperation ? ui.session.clearBlockedTitle : ui.session.clearTitle
               }
               onClick={onResetSession}
             >
-              Clear Tab Session
+              {ui.session.clearBtn}
             </button>
           </div>
 
           {hasUnresolvedOperation && (
             <p className="unresolved-note" role="status">
-              Unresolved booking outcome pending reconciliation. Check operation status above before
-              starting a new booking or clearing this session.
+              {ui.session.unresolvedNote}
             </p>
           )}
 
           <div className="op-lookup">
             <label className="field-label">
-              Reconcile Booking Operation ID
+              {ui.session.lookupLabel}
               <div className="inline-input">
                 <input
                   type="text"
                   value={operationIdInput}
                   onChange={(e) => onOperationIdChange(e.target.value)}
-                  placeholder="Operation UUID"
+                  placeholder={ui.session.lookupPlaceholder}
                   disabled={busy}
                 />
                 <button
@@ -164,38 +172,34 @@ export function RecoveryAndSessionDrawer({
                   disabled={busy || !operationIdInput.trim()}
                   onClick={() => onCheckOperation(operationIdInput.trim())}
                 >
-                  Check
+                  {ui.session.checkBtn}
                 </button>
               </div>
             </label>
           </div>
         </>
       ) : (
-        <p className="muted-copy">
-          No active session in this browser tab. Start a new session or enter an existing Session ID
-          and X-Session-Token.
-        </p>
+        <p className="muted-copy">{ui.session.noActiveSession}</p>
       )}
 
       {recoveryData && recoveryData.recent_events.length > 0 && (
-        <div className="ledger-list">
-          <h3 className="sub-heading">Recent Redacted Checkpoints</h3>
-          <ul>
-            {recoveryData.recent_events.slice(0, 6).map((evt) => (
-              <li key={evt.seq}>
-                <span className="ledger-seq">#{evt.seq}</span>{" "}
-                <strong>{evt.event_type}</strong>
-                {evt.redacted_summary ? ` — ${evt.redacted_summary}` : ""}
-              </li>
-            ))}
-          </ul>
-        </div>
+        <details className="tech-details">
+          <summary>{ui.session.recentUpdatesTitle}</summary>
+          <div className="ledger-list">
+            <ul>
+              {recoveryData.recent_events.slice(0, 6).map((evt) => (
+                <li key={evt.seq}>
+                  <span className="ledger-seq">#{evt.seq}</span>{" "}
+                  <strong>{evt.event_type}</strong>
+                  {evt.redacted_summary ? ` — ${evt.redacted_summary}` : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </details>
       )}
 
-      <p className="storage-disclaimer">
-        Demo credential storage: active session credentials are stored in browser{" "}
-        <code>sessionStorage</code> for tab refresh recovery only (cleared when the tab closes).
-      </p>
+      <p className="storage-disclaimer">{ui.session.storageDisclaimer}</p>
     </aside>
   );
 }
