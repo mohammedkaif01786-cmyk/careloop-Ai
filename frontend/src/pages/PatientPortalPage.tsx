@@ -42,16 +42,23 @@ import {
   reconstructHandoffFromClinicalSafety,
 } from "../utils/safetyAndRecovery.ts";
 import {
+  canUsePulseSttFallback,
   classifyRecognitionRecovery,
   computeAdaptiveGraceMs,
   detachAndAbortRecognition,
+  isMobileSpeechEnvironment,
   isSpeechSynthesisSupported,
   MAX_SMART_RECOVERY_RETRIES,
   MicAudioLevelMonitor,
+  NO_TRANSCRIPT_WATCHDOG_MS,
   probeSpeechCapabilities,
+  PULSE_UPLOAD_TIMEOUT_MS,
+  PulsePcmAudioRecorder,
+  resolveBrowserRecognitionOptions,
   resolveEffectiveVoiceMachineState,
   SmallestAudioTtsPlayer,
   speakSanitizedResponse,
+  stopRecognitionGracefully,
   VoiceLatencyTracker,
   VoiceTranscriptTracker,
   WebSpeechRecognitionProvider,
@@ -174,6 +181,7 @@ export function PatientPortalPage({
     recognitionSupported ? "IDLE" : "ERROR",
   );
   const [listening, setListening] = useState(false);
+  const [pulseTranscribing, setPulseTranscribing] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(true);
@@ -197,12 +205,22 @@ export function PatientPortalPage({
 
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const audioMonitorRef = useRef(new MicAudioLevelMonitor());
+  const pulseRecorderRef = useRef(new PulsePcmAudioRecorder());
   const smallestPlayerRef = useRef(new SmallestAudioTtsPlayer());
   const activeMicSessionIdRef = useRef(0);
   const transcriptTrackerRef = useRef<VoiceTranscriptTracker | null>(null);
   const autoSubmitTimerRef = useRef<number | null>(null);
   const recoveryTimerRef = useRef<number | null>(null);
   const ttsResumeTimerRef = useRef<number | null>(null);
+  const noTranscriptWatchdogRef = useRef<number | null>(null);
+  const gracefulStopTimerRef = useRef<number | null>(null);
+  const pulseYieldTimerRef = useRef<number | null>(null);
+  const pulseUploadAbortRef = useRef<AbortController | null>(null);
+  const pulseActiveRef = useRef(false);
+  const preferPulseSttRef = useRef(false);
+  const hasTranscriptInMicSessionRef = useRef(false);
+  const audioActivityStartedRef = useRef(false);
+  const manualStopRequestedRef = useRef(false);
   const smartRecoveryAttemptsRef = useRef(0);
   const failedPhoneVoiceAttemptsRef = useRef(0);
   const phraseFallbackUsedRef = useRef(false);
@@ -250,6 +268,14 @@ export function PatientPortalPage({
   voiceCapabilitiesRef.current = voiceCapabilities;
   const voiceProviderModeRef = useRef(voiceProviderMode);
   voiceProviderModeRef.current = voiceProviderMode;
+  const pulseSttReady = canUsePulseSttFallback({
+    consentGranted,
+    hasSession: Boolean(sessionId && sessionToken),
+    smallestSttAvailable: Boolean(voiceCapabilities?.smallest_stt_available),
+    supportedLanguages: voiceCapabilities?.supported_languages,
+    locale: speechLocale,
+  });
+  const anySttSupported = recognitionSupported || pulseSttReady;
 
   const cancelPendingAutoSubmit = useCallback(() => {
     if (autoSubmitTimerRef.current !== null) {
@@ -269,15 +295,41 @@ export function PatientPortalPage({
       window.clearTimeout(ttsResumeTimerRef.current);
       ttsResumeTimerRef.current = null;
     }
+    if (noTranscriptWatchdogRef.current !== null) {
+      window.clearTimeout(noTranscriptWatchdogRef.current);
+      noTranscriptWatchdogRef.current = null;
+    }
+    if (gracefulStopTimerRef.current !== null) {
+      window.clearTimeout(gracefulStopTimerRef.current);
+      gracefulStopTimerRef.current = null;
+    }
+    if (pulseYieldTimerRef.current !== null) {
+      window.clearTimeout(pulseYieldTimerRef.current);
+      pulseYieldTimerRef.current = null;
+    }
   }, [cancelPendingAutoSubmit]);
 
   const stopListening = useCallback(() => {
     clearVoiceTimers();
     activeMicSessionIdRef.current += 1;
+    hasTranscriptInMicSessionRef.current = false;
+    audioActivityStartedRef.current = false;
+    manualStopRequestedRef.current = false;
+    pulseActiveRef.current = false;
+    if (pulseUploadAbortRef.current) {
+      try {
+        pulseUploadAbortRef.current.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      pulseUploadAbortRef.current = null;
+    }
+    setPulseTranscribing(false);
     const rec = recognitionRef.current;
     recognitionRef.current = null;
     transcriptTrackerRef.current = null;
     detachAndAbortRecognition(rec);
+    pulseRecorderRef.current.abort();
     audioMonitorRef.current.stop();
     setAudioMeterActive(false);
     setAudioLevel(0);
@@ -1192,12 +1244,299 @@ export function PatientPortalPage({
     void submitVoiceTurnRef.current?.(latestDraft);
   }, [cancelPendingAutoSubmit, listening]);
 
+  const applyPreparedVoiceDraft = useCallback(
+    (
+      rawDraftText: string,
+      opts?: {
+        hasInterim?: boolean;
+        activeTracker?: VoiceTranscriptTracker | null;
+        defaultNotice?: string | null;
+      },
+    ) => {
+      const curLocale = speechLocaleRef.current;
+      const curUi = getUiCopy(curLocale);
+      const prepared = prepareVoiceTranscript(rawDraftText, {
+        expectedField: expectedFieldRef.current,
+        locale: curLocale,
+      });
+      if (opts?.activeTracker && prepared.normalizedText !== rawDraftText) {
+        opts.activeTracker.rebaseCleanDraft(prepared.normalizedText);
+      }
+      // Populate editable draft ONLY — never auto-confirm or bypass explicit confirmation tokens.
+      setDraftMessage(prepared.normalizedText);
+      setInputChannelForDraft("voice");
+      setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
+
+      if (prepared.clarificationNotice) {
+        cancelPendingAutoSubmit();
+        if (prepared.phoneIssueDetected) {
+          failedPhoneVoiceAttemptsRef.current += 1;
+          const structuredHint =
+            failedPhoneVoiceAttemptsRef.current >= 2 ? curUi.notices.phoneFormHint : "";
+          setVoiceNotice(`${prepared.clarificationNotice}${structuredHint}`);
+        } else {
+          setVoiceNotice(prepared.clarificationNotice);
+        }
+        setMachineState(listening ? "LISTENING" : "IDLE");
+        return;
+      }
+
+      if (expectedFieldRef.current === "phone") {
+        failedPhoneVoiceAttemptsRef.current = 0;
+      }
+      if (prepared.normalizedText !== prepared.originalText) {
+        setVoiceNotice(curUi.notices.recognizedPrefix(prepared.originalText));
+      } else if (opts?.defaultNotice !== undefined) {
+        setVoiceNotice(opts.defaultNotice);
+      }
+
+      if (
+        voiceModeRef.current === "smart" &&
+        smartWantedRef.current &&
+        !opts?.hasInterim &&
+        prepared.safeForAutoSubmit
+      ) {
+        scheduleSmartAutoSubmit(prepared.normalizedText);
+      } else if (!opts?.hasInterim) {
+        setMachineState(listening ? "LISTENING" : "IDLE");
+      }
+    },
+    [cancelPendingAutoSubmit, listening, scheduleSmartAutoSubmit],
+  );
+
+  const transcribePulseWav = useCallback(
+    async (wavBlob: Blob | null, capturedSessionId: number) => {
+      if (activeMicSessionIdRef.current !== capturedSessionId) return;
+      pulseActiveRef.current = false;
+      setListening(false);
+      setAudioMeterActive(false);
+      setAudioLevel(0);
+      setInterimTranscript("");
+
+      const curLocale = speechLocaleRef.current;
+      const curUi = getUiCopy(curLocale);
+      const activeSid = sessionIdRef.current;
+      const activeTok = sessionTokenRef.current;
+      const caps = voiceCapabilitiesRef.current;
+
+      if (
+        !canUsePulseSttFallback({
+          consentGranted: consentGrantedRef.current,
+          hasSession: Boolean(activeSid && activeTok),
+          smallestSttAvailable: Boolean(caps?.smallest_stt_available),
+          supportedLanguages: caps?.supported_languages,
+          locale: curLocale,
+        }) ||
+        !activeSid ||
+        !activeTok
+      ) {
+        setMachineState("STOPPED");
+        setVoiceNotice(curUi.notices.pulseConsentRequired);
+        return;
+      }
+
+      if (!wavBlob || wavBlob.size < 64) {
+        setMachineState("STOPPED");
+        setVoiceNotice(curUi.notices.speechTooShort);
+        return;
+      }
+
+      const controller = new AbortController();
+      pulseUploadAbortRef.current = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), PULSE_UPLOAD_TIMEOUT_MS);
+      setPulseTranscribing(true);
+      setMachineState("PROCESSING");
+      setVoiceNotice(curUi.notices.pulseTranscribing);
+
+      try {
+        const res = await careloopApi.transcribePulseAudio(
+          { session_id: activeSid, locale: curLocale, audioBlob: wavBlob },
+          activeTok,
+          controller.signal,
+        );
+        if (activeMicSessionIdRef.current !== capturedSessionId) return;
+        latencyTrackerRef.current.markFinalResult();
+
+        const spoken = (res.transcript || "").trim();
+        if (!spoken) {
+          setMachineState("STOPPED");
+          setVoiceNotice(curUi.notices.noTranscriptDetected);
+          return;
+        }
+        const existing = draftMessageRef.current.trim();
+        const combined = existing ? `${existing} ${spoken}`.slice(0, 1000) : spoken.slice(0, 1000);
+        applyPreparedVoiceDraft(combined, {
+          hasInterim: false,
+          defaultNotice: res.requires_emergency_112 ? curUi.notices.speechTooShort : null,
+        });
+      } catch (err) {
+        if (controller.signal.aborted && activeMicSessionIdRef.current !== capturedSessionId) {
+          return;
+        }
+        if (err instanceof ApiClientError) {
+          if (err.status === 401 || err.status === 404) {
+            invalidateExpiredSession(err.message);
+            return;
+          }
+          if (err.status === 403) {
+            setMachineState("STOPPED");
+            setVoiceNotice(curUi.notices.pulseConsentRequired);
+            return;
+          }
+          if (err.status === 503) {
+            setVoiceCapabilities((prev) =>
+              prev ? { ...prev, smallest_stt_available: false, cooldown_active: true } : prev,
+            );
+            preferPulseSttRef.current = false;
+          }
+        }
+        setSmartConversationActive(false);
+        setMachineState("ERROR");
+        setVoiceNotice(curUi.notices.pulseErrorFallback);
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (pulseUploadAbortRef.current === controller) {
+          pulseUploadAbortRef.current = null;
+        }
+        setPulseTranscribing(false);
+      }
+    },
+    [applyPreparedVoiceDraft, invalidateExpiredSession],
+  );
+
+  const startPulseCapture = useCallback(
+    (initialNotice?: string) => {
+      if (
+        pulseActiveRef.current ||
+        recognitionRef.current ||
+        busyRef.current ||
+        speakingRef.current ||
+        isLockedClinicalRef.current ||
+        pendingConfirmationRef.current ||
+        hasUnresolvedOpRef.current
+      ) {
+        return;
+      }
+      const curLocale = speechLocaleRef.current;
+      const curUi = getUiCopy(curLocale);
+      const caps = voiceCapabilitiesRef.current;
+      if (
+        !canUsePulseSttFallback({
+          consentGranted: consentGrantedRef.current,
+          hasSession: Boolean(sessionIdRef.current && sessionTokenRef.current),
+          smallestSttAvailable: Boolean(caps?.smallest_stt_available),
+          supportedLanguages: caps?.supported_languages,
+          locale: curLocale,
+        })
+      ) {
+        setMachineState("STOPPED");
+        setVoiceNotice(curUi.notices.pulseConsentRequired);
+        return;
+      }
+
+      clearVoiceTimers();
+      stopSpeaking();
+      const micSessionId = ++activeMicSessionIdRef.current;
+      pulseActiveRef.current = true;
+      latencyTrackerRef.current.setProviderLabel("Smallest.ai Pulse (Fallback)");
+      latencyTrackerRef.current.markMicRequested();
+      setMachineState("STARTING");
+      setVoiceNotice(initialNotice ?? curUi.notices.pulseRecordingActive);
+
+      void pulseRecorderRef.current
+        .start({
+          autoStopOnSilence: voiceModeRef.current === "smart" && smartWantedRef.current,
+          onLevel: (lvl) => {
+            if (activeMicSessionIdRef.current === micSessionId && pulseActiveRef.current) {
+              setAudioLevel(lvl);
+            }
+          },
+          onSpeechDetected: () => {
+            if (activeMicSessionIdRef.current === micSessionId && pulseActiveRef.current) {
+              latencyTrackerRef.current.markUtteranceBoundary();
+              setMachineState("HEARING_SPEECH");
+            }
+          },
+          onAutoFinish: (wavBlob) => {
+            if (activeMicSessionIdRef.current === micSessionId && pulseActiveRef.current) {
+              void transcribePulseWav(wavBlob, micSessionId);
+            }
+          },
+          onError: (errCode) => {
+            if (activeMicSessionIdRef.current !== micSessionId) return;
+            pulseActiveRef.current = false;
+            setListening(false);
+            setAudioMeterActive(false);
+            setAudioLevel(0);
+            if (errCode === "not-allowed") {
+              setPermissionDenied(true);
+            }
+            setSmartConversationActive(false);
+            setMachineState("ERROR");
+            setVoiceNotice(curUi.notices.pulseErrorFallback);
+          },
+        })
+        .then((started) => {
+          if (activeMicSessionIdRef.current !== micSessionId) {
+            if (started) pulseRecorderRef.current.abort();
+            return;
+          }
+          if (started) {
+            latencyTrackerRef.current.markMicStarted();
+            setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
+            setListening(true);
+            setAudioMeterActive(true);
+            setPermissionDenied(false);
+            setMachineState("LISTENING");
+          } else {
+            pulseActiveRef.current = false;
+          }
+        });
+    },
+    [clearVoiceTimers, stopSpeaking, transcribePulseWav],
+  );
+
+  const fallbackToPulseOrNotify = useCallback(
+    (fallbackReasonNotice: string) => {
+      // Ensure browser SpeechRecognition releases the microphone completely before Pulse captures.
+      stopListening();
+      const curLocale = speechLocaleRef.current;
+      const curUi = getUiCopy(curLocale);
+      const caps = voiceCapabilitiesRef.current;
+      if (
+        canUsePulseSttFallback({
+          consentGranted: consentGrantedRef.current,
+          hasSession: Boolean(sessionIdRef.current && sessionTokenRef.current),
+          smallestSttAvailable: Boolean(caps?.smallest_stt_available),
+          supportedLanguages: caps?.supported_languages,
+          locale: curLocale,
+        })
+      ) {
+        preferPulseSttRef.current = true;
+        setMachineState("STARTING");
+        setVoiceNotice(curUi.notices.pulseSwitchedFallback);
+        const expectedSessionGen = sessionGenerationRef.current;
+        pulseYieldTimerRef.current = window.setTimeout(() => {
+          pulseYieldTimerRef.current = null;
+          if (expectedSessionGen !== sessionGenerationRef.current) return;
+          startPulseCapture(curUi.notices.pulseSwitchedFallback);
+        }, 140);
+        return;
+      }
+      setSmartConversationActive(false);
+      setMachineState("STOPPED");
+      setVoiceNotice(
+        consentGrantedRef.current ? fallbackReasonNotice : curUi.notices.pulseConsentRequired,
+      );
+    },
+    [startPulseCapture, stopListening],
+  );
+
   const startListening = useCallback((opts?: { disablePhraseBiasing?: boolean }) => {
-    if (listening || recognitionRef.current) {
+    if (listening || recognitionRef.current || pulseActiveRef.current) {
       return;
     }
     if (
-      !capabilities.recognitionSupported ||
       busyRef.current ||
       speakingRef.current ||
       isLockedClinicalRef.current ||
@@ -1211,18 +1550,46 @@ export function PatientPortalPage({
       return;
     }
 
+    const curLocale = speechLocaleRef.current;
+    const curUi = getUiCopy(curLocale);
+    const caps = voiceCapabilitiesRef.current;
+    const canPulse = canUsePulseSttFallback({
+      consentGranted: consentGrantedRef.current,
+      hasSession: Boolean(sessionIdRef.current && sessionTokenRef.current),
+      smallestSttAvailable: Boolean(caps?.smallest_stt_available),
+      supportedLanguages: caps?.supported_languages,
+      locale: curLocale,
+    });
+
+    if ((!capabilities.recognitionSupported || preferPulseSttRef.current) && canPulse) {
+      startPulseCapture();
+      return;
+    }
+    if (!capabilities.recognitionSupported) {
+      setMachineState("ERROR");
+      setVoiceNotice(curUi.notices.pulseConsentRequired);
+      return;
+    }
+
     clearVoiceTimers();
     stopSpeaking();
     setVoiceNotice(null);
+    latencyTrackerRef.current.setProviderLabel(capabilities.providerLabel);
 
+    const recOptions = resolveBrowserRecognitionOptions({
+      isMobile: isMobileSpeechEnvironment(),
+    });
     const rec = WebSpeechRecognitionProvider.createRecognition(speechLocaleRef.current, {
-      continuous: true,
-      interimResults: true,
+      continuous: recOptions.continuous,
+      interimResults: recOptions.interimResults,
       enablePhraseBiasing: opts?.disablePhraseBiasing ? false : enablePhraseBiasingRef.current,
     });
     if (!rec) return;
 
     const sessionId = ++activeMicSessionIdRef.current;
+    hasTranscriptInMicSessionRef.current = false;
+    audioActivityStartedRef.current = false;
+    manualStopRequestedRef.current = false;
     const tracker = new VoiceTranscriptTracker(draftMessageRef.current, 1000);
     transcriptTrackerRef.current = tracker;
     latencyTrackerRef.current.markMicRequested();
@@ -1230,6 +1597,18 @@ export function PatientPortalPage({
 
     const isActiveSession = (): boolean =>
       activeMicSessionIdRef.current === sessionId && recognitionRef.current === rec;
+
+    const armNoTranscriptWatchdog = () => {
+      if (noTranscriptWatchdogRef.current !== null) {
+        window.clearTimeout(noTranscriptWatchdogRef.current);
+      }
+      noTranscriptWatchdogRef.current = window.setTimeout(() => {
+        noTranscriptWatchdogRef.current = null;
+        if (!isActiveSession() || hasTranscriptInMicSessionRef.current) return;
+        const curNotice = getUiCopy(speechLocaleRef.current).notices.noTranscriptDetected;
+        fallbackToPulseOrNotify(curNotice);
+      }, NO_TRANSCRIPT_WATCHDOG_MS);
+    };
 
     rec.onstart = () => {
       if (!isActiveSession()) return;
@@ -1239,24 +1618,53 @@ export function PatientPortalPage({
       setPermissionDenied(false);
       setInterimTranscript("");
       setMachineState("LISTENING");
-      void audioMonitorRef.current
-        .start(
-          (lvl) => {
-            if (isActiveSession()) setAudioLevel(lvl);
-          },
-          () => {
-            if (isActiveSession()) setAudioMeterActive(false);
-          },
-        )
-        .then((started) => {
-          if (isActiveSession()) setAudioMeterActive(started);
-        });
+      armNoTranscriptWatchdog();
+      // Never open concurrent WebAudio getUserMedia on mobile/Android during browser SpeechRecognition.
+      if (!recOptions.disableAudioMeterDuringRecognition) {
+        void audioMonitorRef.current
+          .start(
+            (lvl) => {
+              if (isActiveSession()) setAudioLevel(lvl);
+            },
+            () => {
+              if (isActiveSession()) setAudioMeterActive(false);
+            },
+          )
+          .then((started) => {
+            if (isActiveSession()) setAudioMeterActive(started);
+          });
+      }
+    };
+
+    rec.onaudiostart = () => {
+      if (!isActiveSession()) return;
+      audioActivityStartedRef.current = true;
+      if (recOptions.disableAudioMeterDuringRecognition) {
+        setAudioLevel(0.28);
+      }
+    };
+
+    rec.onsoundstart = () => {
+      if (!isActiveSession()) return;
+      audioActivityStartedRef.current = true;
+      if (recOptions.disableAudioMeterDuringRecognition) {
+        setAudioLevel(0.45);
+      }
     };
 
     rec.onspeechstart = () => {
       if (!isActiveSession()) return;
+      audioActivityStartedRef.current = true;
+      if (recOptions.disableAudioMeterDuringRecognition) {
+        setAudioLevel(0.68);
+      }
       latencyTrackerRef.current.markUtteranceBoundary();
       setMachineState("HEARING_SPEECH");
+    };
+
+    rec.onnomatch = () => {
+      if (!isActiveSession()) return;
+      setVoiceNotice(getUiCopy(speechLocaleRef.current).notices.speechNoMatch);
     };
 
     rec.onresult = (ev) => {
@@ -1266,6 +1674,13 @@ export function PatientPortalPage({
       smartRecoveryAttemptsRef.current = 0;
 
       const update = activeTracker.applyRecognitionEvent(ev);
+      if (update.hasAnySpeechInEvent || update.interimText || update.hasNewFinal) {
+        hasTranscriptInMicSessionRef.current = true;
+        if (noTranscriptWatchdogRef.current !== null) {
+          window.clearTimeout(noTranscriptWatchdogRef.current);
+          noTranscriptWatchdogRef.current = null;
+        }
+      }
       if (update.interimText) {
         cancelPendingAutoSubmit();
         latencyTrackerRef.current.markFirstInterim();
@@ -1278,53 +1693,24 @@ export function PatientPortalPage({
 
       if (update.hasNewFinal) {
         latencyTrackerRef.current.markFinalResult();
-        const curLocale = speechLocaleRef.current;
-        const curUi = getUiCopy(curLocale);
-        const prepared = prepareVoiceTranscript(update.draftText, {
-          expectedField: expectedFieldRef.current,
-          locale: curLocale,
+        applyPreparedVoiceDraft(update.draftText, {
+          hasInterim: Boolean(update.interimText),
+          activeTracker,
         });
-        if (prepared.normalizedText !== update.draftText) {
-          activeTracker.rebaseCleanDraft(prepared.normalizedText);
-        }
-        // Populate editable draft ONLY — never auto-confirm or bypass explicit confirmation tokens.
-        setDraftMessage(prepared.normalizedText);
-        setInputChannelForDraft("voice");
-        setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
-
-        if (prepared.clarificationNotice) {
-          cancelPendingAutoSubmit();
-          if (prepared.phoneIssueDetected) {
-            failedPhoneVoiceAttemptsRef.current += 1;
-            const structuredHint =
-              failedPhoneVoiceAttemptsRef.current >= 2 ? curUi.notices.phoneFormHint : "";
-            setVoiceNotice(`${prepared.clarificationNotice}${structuredHint}`);
-          } else {
-            setVoiceNotice(prepared.clarificationNotice);
-          }
-          setMachineState("LISTENING");
-        } else {
-          if (expectedFieldRef.current === "phone") {
-            failedPhoneVoiceAttemptsRef.current = 0;
-          }
-          if (prepared.normalizedText !== prepared.originalText) {
-            setVoiceNotice(curUi.notices.recognizedPrefix(prepared.originalText));
-          }
-          if (
-            voiceModeRef.current === "smart" &&
-            smartWantedRef.current &&
-            !update.interimText
-          ) {
-            scheduleSmartAutoSubmit(prepared.normalizedText);
-          } else if (!update.interimText) {
-            setMachineState("LISTENING");
-          }
-        }
       }
     };
 
     rec.onerror = (ev) => {
       if (!isActiveSession()) return;
+      if (noTranscriptWatchdogRef.current !== null) {
+        window.clearTimeout(noTranscriptWatchdogRef.current);
+        noTranscriptWatchdogRef.current = null;
+      }
+      if (gracefulStopTimerRef.current !== null) {
+        window.clearTimeout(gracefulStopTimerRef.current);
+        gracefulStopTimerRef.current = null;
+      }
+      manualStopRequestedRef.current = false;
       audioMonitorRef.current.stop();
       setAudioMeterActive(false);
       setAudioLevel(0);
@@ -1392,17 +1778,38 @@ export function PatientPortalPage({
         return;
       }
 
-      if ((ev.error ?? "").toLowerCase() === "network" || (ev.error ?? "").toLowerCase() === "audio-capture") {
-        setSmartConversationActive(false);
-        setMachineState("ERROR");
-      } else {
-        setMachineState((ev.error ?? "").toLowerCase() === "aborted" ? "STOPPED" : "ERROR");
+      const errNorm = (ev.error ?? "").toLowerCase();
+      if (
+        (errNorm === "network" ||
+          errNorm === "audio-capture" ||
+          errNorm === "no-speech" ||
+          errNorm === "no-match" ||
+          errNorm === "nomatch") &&
+        safeForFallback
+      ) {
+        fallbackToPulseOrNotify(decision.message);
+        return;
       }
+
+      setMachineState(errNorm === "aborted" ? "STOPPED" : "ERROR");
       setVoiceNotice(decision.message);
     };
 
     rec.onend = () => {
       if (!isActiveSession()) return;
+      if (noTranscriptWatchdogRef.current !== null) {
+        window.clearTimeout(noTranscriptWatchdogRef.current);
+        noTranscriptWatchdogRef.current = null;
+      }
+      if (gracefulStopTimerRef.current !== null) {
+        window.clearTimeout(gracefulStopTimerRef.current);
+        gracefulStopTimerRef.current = null;
+      }
+      const receivedTranscript = hasTranscriptInMicSessionRef.current;
+      const hadAudio = audioActivityStartedRef.current;
+      const wasManualStop = manualStopRequestedRef.current;
+      manualStopRequestedRef.current = false;
+
       audioMonitorRef.current.stop();
       setAudioMeterActive(false);
       setAudioLevel(0);
@@ -1410,6 +1817,17 @@ export function PatientPortalPage({
       transcriptTrackerRef.current = null;
       setListening(false);
       setInterimTranscript("");
+
+      if (wasManualStop) {
+        if (!receivedTranscript && hadAudio) {
+          fallbackToPulseOrNotify(getUiCopy(speechLocaleRef.current).notices.noTranscriptDetected);
+          return;
+        }
+        if (!autoSubmitPendingRef.current && !busyRef.current) {
+          setMachineState("STOPPED");
+        }
+        return;
+      }
 
       if (
         smartWantedRef.current &&
@@ -1422,13 +1840,17 @@ export function PatientPortalPage({
         !hasUnresolvedOpRef.current &&
         !autoSubmitPendingRef.current &&
         !(typeof document !== "undefined" && document.hidden) &&
-        smartRecoveryAttemptsRef.current < MAX_SMART_RECOVERY_RETRIES
+        (receivedTranscript || smartRecoveryAttemptsRef.current < MAX_SMART_RECOVERY_RETRIES)
       ) {
-        smartRecoveryAttemptsRef.current += 1;
+        if (!receivedTranscript) {
+          smartRecoveryAttemptsRef.current += 1;
+        }
         recoveryTimerRef.current = window.setTimeout(() => {
           recoveryTimerRef.current = null;
           startListeningRef.current?.();
         }, 250);
+      } else if (!receivedTranscript && (hadAudio || smartWantedRef.current)) {
+        fallbackToPulseOrNotify(getUiCopy(speechLocaleRef.current).notices.noTranscriptDetected);
       } else if (!autoSubmitPendingRef.current && !busyRef.current) {
         setMachineState("IDLE");
       }
@@ -1439,23 +1861,20 @@ export function PatientPortalPage({
       rec.start();
     } catch {
       if (isActiveSession()) {
-        recognitionRef.current = null;
-        transcriptTrackerRef.current = null;
-        audioMonitorRef.current.stop();
-        setListening(false);
-        setSmartConversationActive(false);
-        setMachineState("ERROR");
-        setVoiceNotice(
+        fallbackToPulseOrNotify(
           "Unable to start browser voice recognition. Please type your request below.",
         );
       }
     }
   }, [
+    applyPreparedVoiceDraft,
     cancelPendingAutoSubmit,
+    capabilities.providerLabel,
     capabilities.recognitionSupported,
     clearVoiceTimers,
+    fallbackToPulseOrNotify,
     listening,
-    scheduleSmartAutoSubmit,
+    startPulseCapture,
     stopSpeaking,
   ]);
 
@@ -1474,13 +1893,46 @@ export function PatientPortalPage({
   };
 
   const handleToggleListening = useCallback(() => {
-    if (listening || recognitionRef.current) {
-      stopListening();
-      setMachineState("STOPPED");
+    if (pulseActiveRef.current) {
+      const wavBlob = pulseRecorderRef.current.stopAndBuildWav();
+      void transcribePulseWav(wavBlob, activeMicSessionIdRef.current);
+      return;
+    }
+    const rec = recognitionRef.current;
+    if (listening || rec) {
+      if (!rec) {
+        stopListening();
+        setMachineState("STOPPED");
+        return;
+      }
+      if (manualStopRequestedRef.current) {
+        stopListening();
+        setMachineState("STOPPED");
+        return;
+      }
+      if (noTranscriptWatchdogRef.current !== null) {
+        window.clearTimeout(noTranscriptWatchdogRef.current);
+        noTranscriptWatchdogRef.current = null;
+      }
+      manualStopRequestedRef.current = true;
+      setMachineState("FINALIZING");
+      const capturedSessionId = activeMicSessionIdRef.current;
+      gracefulStopTimerRef.current = stopRecognitionGracefully(rec, () => {
+        gracefulStopTimerRef.current = null;
+        if (activeMicSessionIdRef.current === capturedSessionId && recognitionRef.current === rec) {
+          const hadNoTranscript = !hasTranscriptInMicSessionRef.current && audioActivityStartedRef.current;
+          if (hadNoTranscript) {
+            fallbackToPulseOrNotify(getUiCopy(speechLocaleRef.current).notices.noTranscriptDetected);
+          } else {
+            stopListening();
+            setMachineState("STOPPED");
+          }
+        }
+      });
       return;
     }
     startListening();
-  }, [listening, startListening, stopListening]);
+  }, [fallbackToPulseOrNotify, listening, startListening, stopListening, transcribePulseWav]);
 
   const handleVoiceModeChange = useCallback(
     (nextMode: VoiceMode) => {
@@ -1503,7 +1955,7 @@ export function PatientPortalPage({
   );
 
   const handleStartConversation = useCallback(() => {
-    if (!capabilities.recognitionSupported) {
+    if (!anySttSupported) {
       setMachineState("ERROR");
       setVoiceNotice("Speech recognition is not supported in this browser; please type below.");
       return;
@@ -1525,7 +1977,7 @@ export function PatientPortalPage({
     setSmartConversationActive(true);
     setVoiceNotice(null);
     startListening();
-  }, [capabilities.recognitionSupported, startListening]);
+  }, [anySttSupported, startListening]);
 
   const handlePauseConversation = useCallback(() => {
     setSmartConversationActive(false);
@@ -1560,7 +2012,7 @@ export function PatientPortalPage({
 
   useEffect(() => {
     if (isLockedClinical || pendingConfirmation || hasUnresolvedOpState) {
-      if (listening || recognitionRef.current || autoSubmitPending) {
+      if (listening || recognitionRef.current || pulseActiveRef.current || autoSubmitPending) {
         stopListening();
       }
     }
@@ -1576,7 +2028,13 @@ export function PatientPortalPage({
   useEffect(() => {
     if (typeof document === "undefined") return undefined;
     const onVisChange = () => {
-      if (document.hidden && (smartWantedRef.current || recognitionRef.current || speakingRef.current)) {
+      if (
+        document.hidden &&
+        (smartWantedRef.current ||
+          recognitionRef.current ||
+          pulseActiveRef.current ||
+          speakingRef.current)
+      ) {
         setSmartConversationActive(false);
         stopListening();
         stopSpeaking();
@@ -2089,9 +2547,9 @@ export function PatientPortalPage({
     hasUnresolvedOperation,
     isLockedClinical,
     hasPendingConfirmation: Boolean(pendingConfirmation),
-    processing: busy,
+    processing: busy || pulseTranscribing,
     speaking,
-    recognitionSupported,
+    recognitionSupported: anySttSupported,
     permissionDenied,
     machineState,
   });
@@ -2321,7 +2779,7 @@ export function PatientPortalPage({
               listening={listening}
               speaking={speaking}
               ttsEnabled={ttsEnabled}
-              busy={busy}
+              busy={busy || pulseTranscribing}
               hasLastAssistantReply={Boolean(lastLiveAssistantReply)}
               interimTranscript={interimTranscript}
               autoSubmitPending={autoSubmitPending}
@@ -2336,6 +2794,7 @@ export function PatientPortalPage({
                 setVoiceProviderMode(mode);
               }}
               activeTtsProviderLabel={activeTtsProviderLabel}
+              pulseSttAvailable={pulseSttReady}
               onStartConversation={handleStartConversation}
               onPauseConversation={handlePauseConversation}
               onEndConversation={handleEndConversation}
@@ -2384,15 +2843,16 @@ export function PatientPortalPage({
                 <button
                   type="button"
                   className={`btn ${
-                    !recognitionSupported
+                    !anySttSupported
                       ? "btn-mic-disabled"
                       : listening
                       ? "btn-listening-active"
                       : "btn-secondary"
                   }`}
                   disabled={
-                    !recognitionSupported ||
+                    !anySttSupported ||
                     busy ||
+                    pulseTranscribing ||
                     speaking ||
                     hasUnresolvedOperation ||
                     isLockedClinical ||
@@ -2402,7 +2862,7 @@ export function PatientPortalPage({
                   aria-label={listening ? ui.chat.stopMicBtn : ui.chat.micBtn}
                   onClick={handleToggleListening}
                 >
-                  {!recognitionSupported
+                  {!anySttSupported
                     ? ui.chat.micUnavailable
                     : listening
                     ? ui.chat.stopMicBtn

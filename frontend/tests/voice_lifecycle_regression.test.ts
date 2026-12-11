@@ -1,21 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  canUsePulseSttFallback,
+  classifyRecognitionRecovery,
+  clearRecognitionHandlers,
   detachAndAbortRecognition,
+  encodePcm16WavBytes,
   extractTranscriptParts,
   formatVoiceStatusLabel,
   getSpeechRecognitionCtor,
+  isMobileSpeechEnvironment,
   isSpeechSynthesisSupported,
   mapRecognitionError,
+  mergeFloat32Chunks,
   pickPreferredEnglishVoice,
+  probeSpeechCapabilities,
+  PULSE_MAX_RECORD_MS,
+  PULSE_TARGET_SAMPLE_RATE,
+  PulsePcmAudioRecorder,
+  resampleFloat32To16k,
+  resolveBrowserRecognitionOptions,
   resolveEffectiveVoiceStatus,
   sanitizeTextForSpeech,
   speakSanitizedResponse,
+  stopRecognitionGracefully,
   VoiceTranscriptTracker,
   type SpeechRecognitionEventLike,
   type SpeechRecognitionInstanceLike,
   type SpeechSynthesisUtteranceLike,
 } from "../src/utils/voiceController.ts";
+import { getUiCopy } from "../src/utils/i18n.ts";
 
 test("unsupported browser detection falls back gracefully to mic_unavailable", () => {
   assert.equal(getSpeechRecognitionCtor({}), null);
@@ -437,4 +451,169 @@ test("detachAndAbortRecognition detaches handlers to drop stale callbacks across
   assert.equal(spoken, true);
   assert.equal(micStoppedBeforeSpeak, true);
   assert.equal(activeRec, null);
+});
+
+test("Phase 1 mobile browser STT disables concurrent audio meter, uses continuous=false, and supports graceful stop", () => {
+  const androidUa =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+  const desktopUa =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+  assert.equal(isMobileSpeechEnvironment({ navigator: { userAgent: androidUa } }), true);
+  assert.equal(isMobileSpeechEnvironment({ navigator: { userAgent: desktopUa } }), false);
+
+  const mobileOpts = resolveBrowserRecognitionOptions({ isMobile: true });
+  assert.deepEqual(mobileOpts, {
+    continuous: false,
+    interimResults: true,
+    disableAudioMeterDuringRecognition: true,
+  });
+
+  const desktopOpts = resolveBrowserRecognitionOptions({ isMobile: false });
+  assert.deepEqual(desktopOpts, {
+    continuous: true,
+    interimResults: true,
+    disableAudioMeterDuringRecognition: false,
+  });
+
+  class FakeRec implements SpeechRecognitionInstanceLike {
+    lang = "en-IN";
+    continuous = true;
+    interimResults = true;
+    onstart: (() => void) | null = () => {};
+    onaudiostart: (() => void) | null = () => {};
+    onsoundstart: (() => void) | null = () => {};
+    onspeechstart: (() => void) | null = () => {};
+    onspeechend: (() => void) | null = () => {};
+    onresult: ((ev: SpeechRecognitionEventLike) => void) | null = () => {};
+    onnomatch: (() => void) | null = () => {};
+    onerror: (() => void) | null = () => {};
+    onend: (() => void) | null = () => {};
+    calls: string[] = [];
+    start() {
+      this.calls.push("start");
+    }
+    stop() {
+      this.calls.push("stop");
+    }
+    abort() {
+      this.calls.push("abort");
+    }
+  }
+
+  const mobileCaps = probeSpeechCapabilities({
+    SpeechRecognition: FakeRec,
+    navigator: { userAgent: androidUa },
+  });
+  assert.equal(mobileCaps.recognitionSupported, true);
+  assert.equal(mobileCaps.continuousSupported, false);
+
+  const desktopCaps = probeSpeechCapabilities({
+    SpeechRecognition: FakeRec,
+    navigator: { userAgent: desktopUa },
+  });
+  assert.equal(desktopCaps.continuousSupported, true);
+
+  const rec = new FakeRec();
+  let stoppedFallback = false;
+  stopRecognitionGracefully(rec, () => {
+    stoppedFallback = true;
+  });
+  assert.deepEqual(rec.calls, ["stop"]);
+  assert.equal(stoppedFallback, false);
+  // Handlers stay attached during stop() so pending final results flush cleanly
+  assert.ok(rec.onresult !== null && rec.onend !== null);
+
+  clearRecognitionHandlers(rec);
+  assert.equal(rec.onaudiostart, null);
+  assert.equal(rec.onsoundstart, null);
+  assert.equal(rec.onnomatch, null);
+  assert.equal(rec.onresult, null);
+
+  const noMatch = mapRecognitionError("no-match");
+  assert.equal(noMatch.permissionDenied, false);
+  assert.match(noMatch.message, /unclear/i);
+  assert.equal(classifyRecognitionRecovery("nomatch", 0, "smart").shouldRetry, true);
+
+  for (const loc of ["en-IN", "hi-IN", "kn-IN"] as const) {
+    const copy = getUiCopy(loc);
+    assert.ok(copy.notices.noTranscriptDetected.length > 10);
+    assert.ok(copy.notices.speechNoMatch.length > 10);
+  }
+});
+
+test("Phase 2 Smallest.ai Pulse STT fallback enforces consent, resamples bounded WAV, and localizes notices", async () => {
+  // Consent + active session + capability + supported locale gating
+  assert.equal(
+    canUsePulseSttFallback({
+      consentGranted: false,
+      hasSession: true,
+      smallestSttAvailable: true,
+      supportedLanguages: ["en-IN", "hi-IN", "kn-IN"],
+      locale: "en-IN",
+    }),
+    false,
+  );
+  assert.equal(
+    canUsePulseSttFallback({
+      consentGranted: true,
+      hasSession: false,
+      smallestSttAvailable: true,
+      locale: "hi-IN",
+    }),
+    false,
+  );
+  assert.equal(
+    canUsePulseSttFallback({
+      consentGranted: true,
+      hasSession: true,
+      smallestSttAvailable: false,
+      locale: "kn-IN",
+    }),
+    false,
+  );
+  assert.equal(
+    canUsePulseSttFallback({
+      consentGranted: true,
+      hasSession: true,
+      smallestSttAvailable: true,
+      supportedLanguages: ["en-IN", "hi-IN", "kn-IN"],
+      locale: "hi-IN",
+    }),
+    true,
+  );
+
+  // Resampling 48 kHz -> 16 kHz mono WAV stays bounded under backend 2 MB limit
+  const oneSec48k = new Float32Array(48000).fill(0.25);
+  const resampled = resampleFloat32To16k(oneSec48k, 48000, PULSE_TARGET_SAMPLE_RATE);
+  assert.equal(resampled.length, 16000);
+
+  const maxSamples = Math.floor((PULSE_TARGET_SAMPLE_RATE * PULSE_MAX_RECORD_MS) / 1000);
+  const overLimit = [new Float32Array(maxSamples), new Float32Array(32000)];
+  const merged = mergeFloat32Chunks(overLimit, maxSamples);
+  assert.equal(merged.length, maxSamples);
+  const wavBytes = encodePcm16WavBytes(merged, PULSE_TARGET_SAMPLE_RATE);
+  assert.equal(String.fromCharCode(...wavBytes.slice(0, 4)), "RIFF");
+  assert.ok(wavBytes.byteLength < 2 * 1024 * 1024);
+
+  // Recorder fails softly in headless/unsupported environment without leaking tracks
+  let errCode = "";
+  const rec = new PulsePcmAudioRecorder();
+  const started = await rec.start({
+    onError: (c) => {
+      errCode = c;
+    },
+  });
+  assert.equal(started, false);
+  assert.equal(errCode, "mic-unavailable");
+  assert.equal(rec.stopAndBuildWav(), null);
+
+  for (const loc of ["en-IN", "hi-IN", "kn-IN"] as const) {
+    const copy = getUiCopy(loc);
+    assert.ok(copy.notices.pulseSwitchedFallback.length > 10);
+    assert.ok(copy.notices.pulseRecordingActive.length > 10);
+    assert.ok(copy.notices.pulseTranscribing.length > 10);
+    assert.ok(copy.notices.pulseConsentRequired.length > 10);
+    assert.ok(copy.notices.pulseErrorFallback.length > 10);
+  }
 });

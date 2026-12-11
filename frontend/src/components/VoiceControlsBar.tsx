@@ -43,6 +43,7 @@ interface VoiceControlsBarProps {
   voiceProviderMode?: VoiceProviderMode;
   onVoiceProviderModeChange?: (mode: VoiceProviderMode) => void;
   activeTtsProviderLabel?: string | null;
+  pulseSttAvailable?: boolean;
   onStartConversation: () => void;
   onPauseConversation: () => void;
   onEndConversation: () => void;
@@ -91,6 +92,7 @@ export function VoiceControlsBar({
   voiceProviderMode = "auto",
   onVoiceProviderModeChange,
   activeTtsProviderLabel,
+  pulseSttAvailable = false,
   onStartConversation,
   onPauseConversation,
   onEndConversation,
@@ -105,14 +107,15 @@ export function VoiceControlsBar({
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const ui = getUiCopy(locale);
 
+  const sttSupported = capabilities.recognitionSupported || Boolean(pulseSttAvailable);
   const stateLabel = formatVoiceMachineStateLabel(machineState, locale);
   const stateCss = machineState.toLowerCase();
   const safetyBlocked =
     isLockedClinical || hasPendingConfirmation || hasUnresolvedOperation;
   const manualMicDisabled =
-    !capabilities.recognitionSupported || busy || speaking || safetyBlocked;
+    !sttSupported || busy || speaking || safetyBlocked;
   const smartCanStart =
-    capabilities.recognitionSupported && consentGranted && !safetyBlocked && !busy;
+    sttSupported && consentGranted && !safetyBlocked && !busy;
 
   const meterPercent = audioMeterActive
     ? Math.min(100, Math.max(4, Math.round(audioLevel * 100)))
@@ -148,7 +151,7 @@ export function VoiceControlsBar({
               type="button"
               className={`voice-mode-btn ${voiceMode === "smart" ? "active" : ""}`}
               onClick={() => onVoiceModeChange("smart")}
-              disabled={busy || !capabilities.recognitionSupported}
+              disabled={busy || !sttSupported}
               title={!consentGranted ? ui.voice.smartLockedTitle : ui.voice.smartReadyTitle}
             >
               {ui.voice.smartMode}
@@ -216,7 +219,7 @@ export function VoiceControlsBar({
               aria-label={listening ? ui.voice.stopListening : ui.voice.startVoice}
               onClick={onToggleManualListening}
             >
-              {!capabilities.recognitionSupported
+              {!sttSupported
                 ? ui.voice.micUnavailable
                 : listening
                 ? ui.voice.stopListening
@@ -226,7 +229,7 @@ export function VoiceControlsBar({
 
           {(ttsSupported || voiceCapabilities?.smallest_tts_available) && (
             <>
-              {speaking && capabilities.recognitionSupported && !safetyBlocked && (
+              {speaking && sttSupported && !safetyBlocked && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -396,7 +399,7 @@ export function VoiceControlsBar({
           <div className="diag-grid">
             <div>
               <span className="diag-key">{ui.voice.diagEngine}</span>{" "}
-              <strong>{capabilities.providerLabel}</strong>
+              <strong>{latencyMetrics.providerLabel || capabilities.providerLabel}</strong>
             </div>
             <div>
               <span className="diag-key">{ui.voice.diagOnDevice}</span>{" "}

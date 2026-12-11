@@ -485,6 +485,13 @@ export interface PatientPortalUiCopy {
     uncertainPhone: string;
     recognizedPrefix: (raw: string) => string;
     phoneFormHint: string;
+    noTranscriptDetected: string;
+    speechNoMatch: string;
+    pulseSwitchedFallback: string;
+    pulseRecordingActive: string;
+    pulseTranscribing: string;
+    pulseConsentRequired: string;
+    pulseErrorFallback: string;
   };
   lifecycle: {
     currentlyBookingFor: string;
@@ -857,6 +864,18 @@ const EN_UI: PatientPortalUiCopy = {
     uncertainPhone: "Converted spoken number words for review — please check the mobile digits below.",
     recognizedPrefix: (raw) => `Heard "${raw}" — formatted for review.`,
     phoneFormHint: " You can also enter your 10-digit number in the Mobile Number field above.",
+    noTranscriptDetected:
+      "Browser recognition heard no text on this device. Tap Speak to try again or type your message below.",
+    speechNoMatch: "Speech was unclear to browser recognition. Please repeat clearly or type below.",
+    pulseSwitchedFallback:
+      "Switched to Smallest.ai Pulse backup recognition (no audio saved). Speak clearly, then tap Stop Listening.",
+    pulseRecordingActive:
+      "Listening with Smallest.ai Pulse backup (no audio saved). Tap Stop Listening when done.",
+    pulseTranscribing: "Transcribing speech via Smallest.ai Pulse… Please review text before sending.",
+    pulseConsentRequired:
+      "Browser speech returned no text. Grant consent above to enable encrypted Smallest.ai Pulse backup, or type below.",
+    pulseErrorFallback:
+      "Backup voice transcription could not complete right now. Please type below or tap Speak again.",
   },
   lifecycle: {
     currentlyBookingFor: "Currently assisting",
@@ -1261,6 +1280,18 @@ const HI_UI: PatientPortalUiCopy = {
     uncertainPhone: "बोले गए अंक बदले गए हैं — कृपया भेजने से पहले नीचे मोबाइल नंबर जांचें।",
     recognizedPrefix: (raw) => `"${raw}" को जांच के लिए व्यवस्थित किया गया।`,
     phoneFormHint: " आप ऊपर मोबाइल नंबर बॉक्स में भी सीधे 10 अंक लिख सकते हैं।",
+    noTranscriptDetected:
+      "इस डिवाइस पर ब्राउज़र वॉइस पहचान से कोई पाठ नहीं मिला। कृपया फिर से बोलें या नीचे लिखें।",
+    speechNoMatch: "आवाज़ स्पष्ट नहीं समझी जा सकी। कृपया साफ़ बोलें या नीचे लिखें।",
+    pulseSwitchedFallback:
+      "Smallest.ai Pulse बैकअप वॉइस पहचान चालू की गई (ऑडियो सेव नहीं होता)। बोलने के बाद 'सुनना बंद करें' दबाएं।",
+    pulseRecordingActive:
+      "Smallest.ai Pulse बैकअप से सुन रहा हूँ (ऑडियो सेव नहीं होता)। बोलने के बाद बंद करें दबाएं।",
+    pulseTranscribing: "Smallest.ai Pulse से आवाज़ को पाठ में बदला जा रहा है… भेजने से पहले जांचें।",
+    pulseConsentRequired:
+      "ब्राउज़र वॉइस से पाठ नहीं मिला। बैकअप वॉइस पहचान के लिए पहले ऊपर सहमति दें या नीचे लिखें।",
+    pulseErrorFallback:
+      "बैकअप वॉइस पहचान अभी पूरा नहीं हो सकी। कृपया नीचे लिखें या फिर से प्रयास करें।",
   },
   lifecycle: {
     currentlyBookingFor: "वर्तमान मरीज़",
@@ -1665,6 +1696,18 @@ const KN_UI: PatientPortalUiCopy = {
     uncertainPhone: "ಧ್ವನಿಯ ಅಂಕೆಗಳನ್ನು ಪರಿವರ್ತಿಸಲಾಗಿದೆ — ಕಳುಹಿಸುವ ಮೊದಲು ದಯವಿಟ್ಟು ಕೆಳಗೆ ಮೊಬೈಲ್ ಸಂಖ್ಯೆಯನ್ನು ಪರಿಶೀಲಿಸಿ.",
     recognizedPrefix: (raw) => `"${raw}" ಅನ್ನು ಪರಿಶೀಲನೆಗಾಗಿ ಸರಿಪಡಿಸಲಾಗಿದೆ.`,
     phoneFormHint: " ನೀವು ಮೇಲಿನ ಮೊಬೈಲ್ ಸಂಖ್ಯೆ ಬಾಕ್ಸ್‌ನಲ್ಲಿಯೂ ನೇರವಾಗಿ 10 ಅಂಕೆಗಳನ್ನು ನಮೂದಿಸಬಹುದು.",
+    noTranscriptDetected:
+      "ಈ ಸಾಧನದಲ್ಲಿ ಬ್ರೌಸರ್ ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆಯಿಂದ ಯಾವುದೇ ಪಠ್ಯ ಬರಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಮಾತನಾಡಿ ಅಥವಾ ಕೆಳಗೆ ಟೈಪ್ ಮಾಡಿ.",
+    speechNoMatch: "ಮಾತು ಸ್ಪಷ್ಟವಾಗಿ ಗುರುತಿಸಲಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಸ್ಪಷ್ಟವಾಗಿ ಹೇಳಿ ಅಥವಾ ಕೆಳಗೆ ಟೈಪ್ ಮಾಡಿ.",
+    pulseSwitchedFallback:
+      "Smallest.ai Pulse ಬ್ಯಾಕಪ್ ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆಗೆ ಬದಲಾಯಿಸಲಾಗಿದೆ (ಆಡಿಯೋ ಉಳಿಸಲಾಗುವುದಿಲ್ಲ). ಮಾತನಾಡಿದ ನಂತರ ನಿಲ್ಲಿಸಿ ಒತ್ತಿ.",
+    pulseRecordingActive:
+      "Smallest.ai Pulse ಬ್ಯಾಕಪ್‌ನಲ್ಲಿ ಕೇಳಲಾಗುತ್ತಿದೆ (ಆಡಿಯೋ ಉಳಿಸಲಾಗುವುದಿಲ್ಲ). ಮುಗಿದ ಮೇಲೆ ನಿಲ್ಲಿಸಿ ಒತ್ತಿ.",
+    pulseTranscribing: "Smallest.ai Pulse ಮೂಲಕ ಪಠ್ಯಕ್ಕೆ ಪರಿವರ್ತಿಸಲಾಗುತ್ತಿದೆ… ಕಳುಹಿಸುವ ಮೊದಲು ಪರಿಶೀಲಿಸಿ.",
+    pulseConsentRequired:
+      "ಬ್ರೌಸರ್ ಧ್ವನಿಯಿಂದ ಪಠ್ಯ ಸಿಗಲಿಲ್ಲ. ಬ್ಯಾಕಪ್ ಧ್ವನಿ ಬಳಸಲು ಮೊದಲು ಸಮ್ಮತಿ ನೀಡಿ ಅಥವಾ ಕೆಳಗೆ ಟೈಪ್ ಮಾಡಿ.",
+    pulseErrorFallback:
+      "ಬ್ಯಾಕಪ್ ಧ್ವನಿ ಗುರುತಿಸುವಿಕೆ ಈಗ ಪೂರ್ಣಗೊಳಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಕೆಳಗೆ ಟೈಪ್ ಮಾಡಿ.",
   },
   lifecycle: {
     currentlyBookingFor: "ಪ್ರಸ್ತುತ ಸೇವೆ ಪಡೆಯುತ್ತಿರುವವರು",

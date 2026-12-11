@@ -17,6 +17,16 @@ export type SilenceGracePreset = "fast" | "balanced" | "patient";
 
 import { getUiCopy } from "./i18n.ts";
 
+export const NO_TRANSCRIPT_WATCHDOG_MS = 5000;
+export const GRACEFUL_STOP_TIMEOUT_MS = 450;
+export const PULSE_TARGET_SAMPLE_RATE = 16000;
+export const PULSE_MAX_RECORD_MS = 12000;
+export const PULSE_MIN_RECORD_MS = 250;
+export const PULSE_UPLOAD_TIMEOUT_MS = 12000;
+export const PULSE_SPEECH_RMS_THRESHOLD = 0.035;
+export const PULSE_SILENCE_RMS_THRESHOLD = 0.02;
+export const PULSE_SMART_SILENCE_MS = 1350;
+
 export const SILENCE_GRACE_MS: Record<SilenceGracePreset, number> = {
   fast: 700,
   balanced: 1100,
@@ -100,8 +110,11 @@ export interface SpeechRecognitionInstanceLike {
   phrases?: unknown;
   processLocally?: boolean;
   onstart: (() => void) | null;
+  onaudiostart?: (() => void) | null;
+  onsoundstart?: (() => void) | null;
   onend: (() => void) | null;
   onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onnomatch?: ((ev?: SpeechRecognitionEventLike) => void) | null;
   onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
   onspeechstart?: (() => void) | null;
   onspeechend?: (() => void) | null;
@@ -151,9 +164,41 @@ export interface BrowserSpeechEnv {
   AudioContext?: new () => AudioContext;
   webkitAudioContext?: new () => AudioContext;
   navigator?: {
+    userAgent?: string;
+    maxTouchPoints?: number;
     mediaDevices?: {
       getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
     };
+  };
+}
+
+export function isMobileSpeechEnvironment(
+  env: BrowserSpeechEnv | undefined = typeof window !== "undefined"
+    ? (window as unknown as BrowserSpeechEnv)
+    : undefined,
+): boolean {
+  const nav =
+    env?.navigator ??
+    (typeof navigator !== "undefined" ? (navigator as BrowserSpeechEnv["navigator"]) : undefined);
+  const ua = nav?.userAgent ?? "";
+  if (!ua) return false;
+  return /\b(Android|Mobile|iPhone|iPad|iPod|CriOS)\b/i.test(ua);
+}
+
+export function resolveBrowserRecognitionOptions(params: {
+  isMobile?: boolean;
+  continuous?: boolean;
+  interimResults?: boolean;
+} = {}): {
+  continuous: boolean;
+  interimResults: boolean;
+  disableAudioMeterDuringRecognition: boolean;
+} {
+  const isMobile = Boolean(params.isMobile);
+  return {
+    continuous: isMobile ? false : (params.continuous ?? true),
+    interimResults: params.interimResults ?? true,
+    disableAudioMeterDuringRecognition: isMobile,
   };
 }
 
@@ -230,10 +275,12 @@ export function probeSpeechCapabilities(
     env?.navigator?.mediaDevices && typeof env.navigator.mediaDevices.getUserMedia === "function",
   );
 
+  const isMobile = isMobileSpeechEnvironment(env);
+
   return {
     recognitionSupported,
     providerLabel,
-    continuousSupported: recognitionSupported,
+    continuousSupported: recognitionSupported && !isMobile,
     interimResultsSupported: recognitionSupported,
     grammarHintsSupported: false,
     phraseBiasingSupported,
@@ -597,7 +644,7 @@ export function classifyRecognitionRecovery(
   }
 
   if (mode === "smart" && attemptCount < MAX_SMART_RECOVERY_RETRIES) {
-    if (normalized === "no-speech") {
+    if (normalized === "no-speech" || normalized === "no-match" || normalized === "nomatch") {
       return {
         shouldRetry: true,
         delayMs: attemptCount === 0 ? 300 : 800,
@@ -745,19 +792,46 @@ export class VoiceTranscriptTracker {
   }
 }
 
-export function detachAndAbortRecognition(rec: SpeechRecognitionInstanceLike | null): void {
+export function clearRecognitionHandlers(rec: SpeechRecognitionInstanceLike | null): void {
   if (!rec) return;
   rec.onstart = null;
+  rec.onaudiostart = null;
+  rec.onsoundstart = null;
   rec.onresult = null;
+  rec.onnomatch = null;
   rec.onerror = null;
   rec.onend = null;
   rec.onspeechstart = null;
   rec.onspeechend = null;
+}
+
+export function detachAndAbortRecognition(rec: SpeechRecognitionInstanceLike | null): void {
+  if (!rec) return;
+  clearRecognitionHandlers(rec);
   try {
     rec.abort();
   } catch {
     // Ignore browser abort errors
   }
+}
+
+export function stopRecognitionGracefully(
+  rec: SpeechRecognitionInstanceLike | null,
+  onTimeout: () => void,
+  timeoutMs = GRACEFUL_STOP_TIMEOUT_MS,
+): number | null {
+  if (!rec) return null;
+  try {
+    rec.stop();
+  } catch {
+    detachAndAbortRecognition(rec);
+    onTimeout();
+    return null;
+  }
+  if (typeof window === "undefined") return null;
+  return window.setTimeout(() => {
+    onTimeout();
+  }, timeoutMs);
 }
 
 export function mapRecognitionError(errorCode?: string): {
@@ -776,6 +850,12 @@ export function mapRecognitionError(errorCode?: string): {
       return {
         permissionDenied: false,
         message: "No speech detected. Click Start Voice to try again, or type below.",
+      };
+    case "no-match":
+    case "nomatch":
+      return {
+        permissionDenied: false,
+        message: "Speech was unclear to browser recognition. Please repeat clearly or type below.",
       };
     case "audio-capture":
       return {
@@ -1166,6 +1246,278 @@ export class SmallestAudioTtsPlayer {
         callbacks.onEnd?.();
       }
       return false;
+    }
+  }
+}
+
+/**
+ * Resample mono Float32 PCM audio from sourceRate to 16 kHz via linear interpolation
+ * and cap sample count cleanly so Pulse STT uploads stay compact and under 2 MB.
+ */
+export function resampleFloat32To16k(
+  samples: Float32Array,
+  sourceRate: number,
+  targetRate = PULSE_TARGET_SAMPLE_RATE,
+): Float32Array {
+  if (!samples.length || sourceRate <= 0) {
+    return new Float32Array(0);
+  }
+  if (sourceRate === targetRate) {
+    return samples;
+  }
+  const ratio = sourceRate / targetRate;
+  const outLength = Math.max(1, Math.floor(samples.length / ratio));
+  const out = new Float32Array(outLength);
+  for (let i = 0; i < outLength; i += 1) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = samples[idx] ?? 0;
+    const s1 = samples[Math.min(samples.length - 1, idx + 1)] ?? s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
+}
+
+export function mergeFloat32Chunks(chunks: Float32Array[], maxSamples: number): Float32Array {
+  let total = 0;
+  for (const c of chunks) {
+    total += c.length;
+  }
+  const capped = Math.min(total, maxSamples);
+  const out = new Float32Array(capped);
+  let offset = 0;
+  for (const c of chunks) {
+    if (offset >= capped) break;
+    const copyLen = Math.min(c.length, capped - offset);
+    out.set(c.subarray(0, copyLen), offset);
+    offset += copyLen;
+  }
+  return out;
+}
+
+export function canUsePulseSttFallback(params: {
+  consentGranted: boolean;
+  hasSession: boolean;
+  smallestSttAvailable: boolean;
+  supportedLanguages?: string[];
+  locale: SpeechLocale;
+}): boolean {
+  if (!params.consentGranted || !params.hasSession || !params.smallestSttAvailable) {
+    return false;
+  }
+  const supported = params.supportedLanguages?.length
+    ? params.supportedLanguages
+    : ["en-IN", "hi-IN", "kn-IN"];
+  return supported.includes(params.locale);
+}
+
+/**
+ * Ephemeral, bounded WebAudio PCM-16 WAV recorder for Smallest.ai Pulse STT fallback.
+ * Never persists raw audio to disk/storage and immediately releases all tracks on stop/abort.
+ */
+export class PulsePcmAudioRecorder {
+  private stream: MediaStream | null = null;
+  private audioCtx: AudioContext | null = null;
+  private processor: ScriptProcessorNode | null = null;
+  private muteGain: GainNode | null = null;
+  private chunks: Float32Array[] = [];
+  private sampleRate = 48000;
+  private collectedSourceSamples = 0;
+  private maxTimerId: number | null = null;
+  private active = false;
+  private lastLevelEmitAt = 0;
+  private speechDetected = false;
+  private lastSpeechAt = 0;
+
+  async start(options: {
+    autoStopOnSilence?: boolean;
+    silenceGraceMs?: number;
+    maxDurationMs?: number;
+    onLevel?: (level: number) => void;
+    onSpeechDetected?: () => void;
+    onAutoFinish?: (wavBlob: Blob | null) => void;
+    onError?: (code: string) => void;
+  } = {}): Promise<boolean> {
+    this.abort();
+    if (
+      typeof window === "undefined" ||
+      !navigator?.mediaDevices?.getUserMedia ||
+      !(window.AudioContext || (window as unknown as BrowserSpeechEnv).webkitAudioContext)
+    ) {
+      options.onError?.("mic-unavailable");
+      return false;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      const Ctor =
+        window.AudioContext || (window as unknown as BrowserSpeechEnv).webkitAudioContext!;
+      const ctx = new Ctor();
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const muteGain = ctx.createGain();
+      muteGain.gain.value = 0;
+
+      this.stream = stream;
+      this.audioCtx = ctx;
+      this.processor = processor;
+      this.muteGain = muteGain;
+      this.sampleRate = ctx.sampleRate || 48000;
+      this.chunks = [];
+      this.collectedSourceSamples = 0;
+      this.active = true;
+      this.speechDetected = false;
+      this.lastSpeechAt = performance.now();
+
+      const maxDurationMs = Math.min(PULSE_MAX_RECORD_MS, options.maxDurationMs ?? PULSE_MAX_RECORD_MS);
+      const maxSourceSamples = Math.floor((this.sampleRate * maxDurationMs) / 1000);
+      const silenceWaitMs = options.silenceGraceMs ?? PULSE_SMART_SILENCE_MS;
+
+      processor.onaudioprocess = (ev) => {
+        if (!this.active) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        if (!input || input.length === 0) return;
+
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i += 1) {
+          sumSq += input[i] * input[i];
+        }
+        const rms = Math.sqrt(sumSq / input.length);
+        const now = performance.now();
+        if (now - this.lastLevelEmitAt >= 65) {
+          this.lastLevelEmitAt = now;
+          options.onLevel?.(Number(Math.min(1, Math.max(0, rms * 4.5)).toFixed(2)));
+        }
+
+        if (rms >= PULSE_SPEECH_RMS_THRESHOLD) {
+          if (!this.speechDetected) {
+            this.speechDetected = true;
+            options.onSpeechDetected?.();
+          }
+          this.lastSpeechAt = now;
+        } else if (
+          options.autoStopOnSilence &&
+          this.speechDetected &&
+          rms < PULSE_SILENCE_RMS_THRESHOLD &&
+          now - this.lastSpeechAt >= silenceWaitMs
+        ) {
+          const blob = this.stopAndBuildWav();
+          options.onAutoFinish?.(blob);
+          return;
+        }
+
+        const remaining = maxSourceSamples - this.collectedSourceSamples;
+        if (remaining > 0) {
+          const slice = input.subarray(0, Math.min(input.length, remaining));
+          this.chunks.push(new Float32Array(slice));
+          this.collectedSourceSamples += slice.length;
+        }
+        if (this.collectedSourceSamples >= maxSourceSamples) {
+          const blob = this.stopAndBuildWav();
+          options.onAutoFinish?.(blob);
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(muteGain);
+      muteGain.connect(ctx.destination);
+
+      this.maxTimerId = window.setTimeout(() => {
+        if (this.active) {
+          const blob = this.stopAndBuildWav();
+          options.onAutoFinish?.(blob);
+        }
+      }, maxDurationMs + 150);
+
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.name : "";
+      this.abort();
+      options.onError?.(msg === "NotAllowedError" ? "not-allowed" : "audio-capture");
+      return false;
+    }
+  }
+
+  stopAndBuildWav(): Blob | null {
+    if (!this.active && this.chunks.length === 0) {
+      this.cleanupHardware();
+      return null;
+    }
+    this.active = false;
+    const capturedChunks = this.chunks;
+    const sourceRate = this.sampleRate;
+    const totalSamples = this.collectedSourceSamples;
+    this.chunks = [];
+    this.collectedSourceSamples = 0;
+    this.cleanupHardware();
+
+    const durationMs = (totalSamples / Math.max(1, sourceRate)) * 1000;
+    if (durationMs < PULSE_MIN_RECORD_MS || capturedChunks.length === 0) {
+      return null;
+    }
+    const max16k = Math.floor((PULSE_TARGET_SAMPLE_RATE * PULSE_MAX_RECORD_MS) / 1000);
+    const merged = mergeFloat32Chunks(capturedChunks, totalSamples);
+    const resampled = resampleFloat32To16k(merged, sourceRate, PULSE_TARGET_SAMPLE_RATE);
+    const bounded = resampled.length > max16k ? resampled.subarray(0, max16k) : resampled;
+    const wavBytes = encodePcm16WavBytes(bounded, PULSE_TARGET_SAMPLE_RATE);
+    return new Blob([wavBytes.buffer as ArrayBuffer], { type: "audio/wav" });
+  }
+
+  abort(): void {
+    this.active = false;
+    this.chunks = [];
+    this.collectedSourceSamples = 0;
+    this.cleanupHardware();
+  }
+
+  private cleanupHardware(): void {
+    if (this.maxTimerId !== null && typeof window !== "undefined") {
+      window.clearTimeout(this.maxTimerId);
+      this.maxTimerId = null;
+    }
+    if (this.processor) {
+      try {
+        this.processor.onaudioprocess = null;
+        this.processor.disconnect();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.processor = null;
+    }
+    if (this.muteGain) {
+      try {
+        this.muteGain.disconnect();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.muteGain = null;
+    }
+    if (this.stream) {
+      try {
+        this.stream.getTracks().forEach((track) => track.stop());
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.stream = null;
+    }
+    if (this.audioCtx) {
+      try {
+        void this.audioCtx.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.audioCtx = null;
     }
   }
 }

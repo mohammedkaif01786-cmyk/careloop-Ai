@@ -212,6 +212,57 @@ def test_smallest_tts_sanitization_cooldown_and_stt_consent_guard(monkeypatch) -
         content=b"RIFF" + b"\x00" * 120,
     )
     assert r_stt.status_code == 403 and r_stt.json()["detail"]["error"] == "consent_required_for_external_audio"
+
+    # Clinically locked session rejects external STT (409)
+    monkeypatch.setattr(
+        voice_api,
+        "validate_session_ownership",
+        lambda sid, tok: {"id": sid, "consent_status": "granted", "is_locked_clinical": True},
+    )
+    r_locked = client.post(
+        f"/api/v1/voice/stt?session_id={uuid4()}&locale=en-IN",
+        headers={"X-Session-Token": "tok", "Content-Type": "audio/wav"},
+        content=b"RIFF" + b"\x00" * 120,
+    )
+    assert r_locked.status_code == 409 and r_locked.json()["detail"]["error"] == "clinical_lock_active"
+
+    # Consented unlocked session transcribes audio & flags 112 safety pre-screen without leaking API key
+    monkeypatch.setattr(
+        voice_api,
+        "validate_session_ownership",
+        lambda sid, tok: {"id": sid, "consent_status": "granted", "is_locked_clinical": False},
+    )
+    monkeypatch.setattr(
+        voice_api,
+        "transcribe_smallest_pulse",
+        lambda *, audio_bytes, locale, content_type: {
+            "transcript": "I have severe chest pain",
+            "language": locale,
+            "provider": "smallest_ai",
+            "model": "pulse",
+            "latency_ms": 42.0,
+        },
+    )
+    r_ok = client.post(
+        f"/api/v1/voice/stt?session_id={uuid4()}&locale=kn-IN",
+        headers={"X-Session-Token": "tok", "Content-Type": "audio/wav"},
+        content=b"RIFF" + b"\x00" * 200,
+    )
+    assert r_ok.status_code == 200
+    body = r_ok.json()
+    assert body["transcript"] == "I have severe chest pain"
+    assert body["language"] == "kn-IN"
+    assert body["requires_emergency_112"] is True
+    assert "sm-test-key-123456" not in json.dumps(body)
+
+    # Size & empty audio guards
+    with pytest.raises(HTTPException) as exc_short:
+        voice_provider_service.transcribe_smallest_pulse(audio_bytes=b"123", locale="en-IN")
+    assert exc_short.value.status_code == 422
+
+    with pytest.raises(HTTPException) as exc_big:
+        voice_provider_service.transcribe_smallest_pulse(audio_bytes=b"\x00" * (2 * 1024 * 1024 + 1), locale="en-IN")
+    assert exc_big.value.status_code == 413
     get_settings.cache_clear()
 
 
