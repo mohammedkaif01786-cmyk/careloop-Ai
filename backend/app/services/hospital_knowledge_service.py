@@ -360,8 +360,68 @@ def resolve_hospital_knowledge(
     clinic_id: Optional[str] = None,
     preferred_language: str = "en-IN",
     run_clinical_safety_screen: bool = True,
+    session_ref: Optional[str] = None,
+    is_demo_scenario: bool = False,
 ) -> KnowledgeQueryResponse:
     """Deterministically resolve a hospital information query against the synthetic demo KB."""
+    import time as _time
+    from uuid import UUID as _UUID
+
+    t0 = _time.perf_counter()
+    res = _resolve_hospital_knowledge_core(
+        query,
+        clinic_id=clinic_id,
+        preferred_language=preferred_language,
+        run_clinical_safety_screen=run_clinical_safety_screen,
+    )
+    elapsed_ms = max(0, int(round((_time.perf_counter() - t0) * 1000)))
+    try:
+        from app.schemas.operational_analytics import OperationalEventInput
+        from app.services.operational_analytics_service import record_operational_event
+
+        cid_uuid = None
+        for candidate_cid in (res.metadata.clinic_id, clinic_id):
+            if candidate_cid:
+                try:
+                    cid_uuid = _UUID(str(candidate_cid))
+                    break
+                except Exception:
+                    continue
+        outcome_map = {
+            "answered": "answered",
+            "clarification_needed": "clarification_needed",
+            "unknown_escalated": "unknown_escalated",
+            "clinical_safety_blocked": "clinical_safety_blocked",
+        }
+        mapped_outcome = outcome_map.get(res.metadata.status, "unknown_escalated")
+        lang_norm = normalize_language_code(preferred_language)
+        if lang_norm not in {"en-IN", "hi-IN", "kn-IN"}:
+            lang_norm = "en-IN"
+        record_operational_event(
+            OperationalEventInput(
+                event_category="knowledge_query",
+                clinic_id=cid_uuid,
+                session_ref=(session_ref or "KB-PUBLIC")[:40],
+                department=(res.metadata.department or "Reception")[:48],
+                language_code=lang_norm,  # type: ignore[arg-type]
+                provider_id="internal",
+                outcome=mapped_outcome,  # type: ignore[arg-type]
+                duration_ms=elapsed_ms,
+                is_demo_scenario=is_demo_scenario,
+            )
+        )
+    except Exception:
+        pass
+    return res
+
+
+def _resolve_hospital_knowledge_core(
+    query: str,
+    *,
+    clinic_id: Optional[str] = None,
+    preferred_language: str = "en-IN",
+    run_clinical_safety_screen: bool = True,
+) -> KnowledgeQueryResponse:
     kb = load_knowledge_base()
     lang = normalize_language_code(preferred_language)
     raw = (query or "").strip()

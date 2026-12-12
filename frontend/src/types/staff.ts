@@ -504,3 +504,99 @@ export interface KnowledgeRevisionListResponse {
   revisions: KnowledgeRevisionItem[];
   audit_events: KnowledgeAuditEventItem[];
 }
+
+export interface OperationalMetricDefinition {
+  metric_key: string;
+  label: string;
+  numerator: string;
+  denominator: string;
+  time_boundary: string;
+  inclusion_criteria: string;
+  sample_count: number;
+}
+
+export interface DailyOperationalTrendPoint {
+  date_ist: string;
+  total_unique_operations: number;
+  verified_operations: number;
+  failed_or_rejected_operations: number;
+  recovered_operations: number;
+}
+
+export interface ProviderPerformanceItem {
+  provider_id: string;
+  total_events: number;
+  success_events: number;
+  fallback_or_error_events: number;
+  avg_latency_ms?: number | null;
+  p95_latency_ms?: number | null;
+  latency_sample_count: number;
+}
+
+export interface AutomationEffectivenessSummary {
+  total_classified_conversations: number;
+  verified_autonomous_completion: number;
+  staff_assisted_completion: number;
+  human_handoff: number;
+  unresolved_request: number;
+  abandoned_or_expired: number;
+  unclassified: number;
+  verified_autonomous_rate?: number | null;
+  methodology_note: string;
+}
+
+export interface OperationalAnalyticsResponse {
+  scope_mode: string;
+  effective_clinic_id?: string | null;
+  date_from_ist: string;
+  date_to_ist: string;
+  timezone_display: string;
+  synthetic_data_notice: string;
+  contains_demo_scenarios: boolean;
+  refreshed_at_ist: string;
+  total_recorded_conversations: number;
+  total_protected_action_requests: number;
+  verified_successful_operations: number;
+  failed_and_rejected_operations: number;
+  pending_and_uncertain_operations: number;
+  recovered_operations: number;
+  verified_operation_success_rate?: number | null;
+  recovery_success_rate?: number | null;
+  booking_requests: number;
+  verified_bookings: number;
+  verified_booking_conversion_rate?: number | null;
+  verified_reschedules: number;
+  verified_cancellations: number;
+  appointment_outcome_distribution: Record<string, number>;
+  handoff_request_volume: number;
+  handoff_status_distribution: Record<string, number>;
+  avg_handoff_ack_seconds?: number | null;
+  handoff_ack_sample_count: number;
+  avg_handoff_resolution_seconds?: number | null;
+  handoff_resolution_sample_count: number;
+  urgent_handoff_sla_breaches: number;
+  callback_request_volume: number;
+  callback_completed_count: number;
+  callback_completion_rate?: number | null;
+  expired_callback_windows: number;
+  callback_status_distribution: Record<string, number>;
+  lab_report_total: number;
+  lab_report_status_distribution: Record<string, number>;
+  knowledge_query_volume: number;
+  knowledge_answered_count: number;
+  knowledge_clarification_count: number;
+  knowledge_escalated_count: number;
+  knowledge_safety_blocked_count: number;
+  knowledge_answer_rate?: number | null;
+  language_usage_distribution: Record<string, number>;
+  provider_performance: ProviderPerformanceItem[];
+  nlu_fallback_count: number;
+  nlu_fallback_rate?: number | null;
+  overall_avg_response_latency_ms?: number | null;
+  overall_p95_response_latency_ms?: number | null;
+  latency_sample_count: number;
+  automation_effectiveness: AutomationEffectivenessSummary;
+  daily_operation_trends: DailyOperationalTrendPoint[];
+  metric_definitions: OperationalMetricDefinition[];
+  unsupported_metrics: string[];
+}

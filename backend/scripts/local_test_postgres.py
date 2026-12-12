@@ -237,9 +237,10 @@ def apply_migrations_and_seed(
     include_010: bool = True,
     include_011: bool = True,
     include_012: bool = True,
+    include_013: bool = True,
     seed: bool = True,
 ) -> dict:
-    """Apply migrations 001-008, seed synthetic data, then apply (and re-apply) 009-012."""
+    """Apply migrations 001-008, seed synthetic data, then apply (and re-apply) 009-013."""
     assert_disposable_local_test_db(test_dsn)
     migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
     m_001_to_008 = [
@@ -250,12 +251,14 @@ def apply_migrations_and_seed(
             or m.name.startswith("010_")
             or m.name.startswith("011_")
             or m.name.startswith("012_")
+            or m.name.startswith("013_")
         )
     ]
     m_009 = MIGRATIONS_DIR / "009_appointment_modifications.sql"
     m_010 = MIGRATIONS_DIR / "010_lab_report_status.sql"
     m_011 = MIGRATIONS_DIR / "011_handoff_callback_management.sql"
     m_012 = MIGRATIONS_DIR / "012_staff_operations_and_knowledge_management.sql"
+    m_013 = MIGRATIONS_DIR / "013_operational_analytics.sql"
 
     with psycopg.connect(test_dsn) as conn:
         assert_disposable_local_test_db(test_dsn, conn)
@@ -283,6 +286,7 @@ def apply_migrations_and_seed(
         (include_010, m_010),
         (include_011, m_011),
         (include_012, m_012),
+        (include_013, m_013),
     ):
         if enabled and mpath.exists():
             with psycopg.connect(test_dsn) as conn:

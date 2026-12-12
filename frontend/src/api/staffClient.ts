@@ -8,6 +8,7 @@ import type {
   KnowledgeRevisionListResponse,
   MonitoredConversationDetailResponse,
   MonitoredConversationListResponse,
+  OperationalAnalyticsResponse,
   ReminderWorkerRunResponse,
   StaffAnalyticsResponse,
   StaffAppointmentItem,
@@ -612,6 +613,23 @@ export const staffApi = {
         token,
         body: JSON.stringify(payload),
       },
+    );
+  },
+  getOperationalAnalytics(
+    token: string,
+    params: {
+      date_from_ist?: string;
+      date_to_ist?: string;
+      clinic_id?: string;
+      department?: string;
+      language_code?: string;
+      provider_id?: string;
+      include_demo_scenarios?: boolean;
+    } = {},
+  ): Promise<OperationalAnalyticsResponse> {
+    return staffRequest<OperationalAnalyticsResponse>(
+      `/staff/analytics/operational${buildQuery(params)}`,
+      { method: "GET", token },
     );
   },
 };

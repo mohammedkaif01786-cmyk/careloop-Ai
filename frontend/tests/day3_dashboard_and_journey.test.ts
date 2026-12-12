@@ -141,6 +141,15 @@ test("Staff RBAC tab visibility, SLA countdown, and null-safe analytics formatti
   assert.equal(hasStaffPermission(phase6Sup, "edit_knowledge_draft"), true);
   assert.equal(hasStaffPermission(phase6Sup, "publish_knowledge"), true);
   assert.equal(hasStaffPermission(phase6Sup, "archive_knowledge"), true);
+
+  // Phase 7 null-safe analytics formatting & view_analytics RBAC gating
+  assert.equal(formatNullSafeMetricPercent(null), "Insufficient data");
+  assert.equal(formatNullSafeMetricPercent(undefined), "Insufficient data");
+  assert.equal(formatNullSafeMetricPercent(0.5), "50.0%");
+  assert.equal(formatNullSafeDurationSeconds(null), "Insufficient data");
+  assert.equal(formatNullSafeDurationSeconds(120), "2.0 min");
+  assert.equal(hasStaffPermission(phase6Recp, "view_analytics"), false);
+  assert.equal(hasStaffPermission(phase6Sup, "view_analytics"), true);
   assert.equal(supTabs.includes("recoveries"), true);
 
   const overdueCd = formatSlaDeadlineCountdown("2026-12-08T12:00:00Z", new Date("2026-12-08T12:05:30Z").getTime());

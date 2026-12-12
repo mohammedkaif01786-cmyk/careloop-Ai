@@ -14,6 +14,7 @@ import type {
   KnowledgeRevisionListResponse,
   MonitoredConversationDetailResponse,
   MonitoredConversationListResponse,
+  OperationalAnalyticsResponse,
   StaffAnalyticsResponse,
   StaffAppointmentItem,
   StaffAuditListResponse,
@@ -86,9 +87,13 @@ export function StaffDashboardPage() {
   const [slaSummary, setSlaSummary] = useState<StaffSlaSummaryResponse | null>(null);
   const [workload, setWorkload] = useState<StaffWorkloadResponse | null>(null);
   const [analytics, setAnalytics] = useState<StaffAnalyticsResponse | null>(null);
+  const [operationalAnalytics, setOperationalAnalytics] =
+    useState<OperationalAnalyticsResponse | null>(null);
   const [analyticsFrom, setAnalyticsFrom] = useState("");
   const [analyticsTo, setAnalyticsTo] = useState("");
-  const [analyticsIncludeTest, setAnalyticsIncludeTest] = useState(false);
+  const [analyticsIncludeTest, setAnalyticsIncludeTest] = useState(true);
+  const [analyticsLangFilter, setAnalyticsLangFilter] = useState("");
+  const [analyticsProvFilter, setAnalyticsProvFilter] = useState("");
   const [auditList, setAuditList] = useState<StaffAuditListResponse | null>(null);
   const [knowledgeCatalog, setKnowledgeCatalog] =
     useState<StaffKnowledgeCatalogResponse | null>(null);
@@ -253,13 +258,23 @@ export function StaffDashboardPage() {
         if (reqId !== loadSeqRef.current) return;
         setWorkload(res);
       } else if (activeTab === "analytics" && hasStaffPermission(freshMe, "view_analytics")) {
-        const res = await staffApi.getAnalytics(token, {
-          date_from: analyticsFrom ? `${analyticsFrom}T00:00:00Z` : undefined,
-          date_to: analyticsTo ? `${analyticsTo}T23:59:59Z` : undefined,
-          include_synthetic_test_records: analyticsIncludeTest,
-        });
+        const [res, opRes] = await Promise.all([
+          staffApi.getAnalytics(token, {
+            date_from: analyticsFrom ? `${analyticsFrom}T00:00:00Z` : undefined,
+            date_to: analyticsTo ? `${analyticsTo}T23:59:59Z` : undefined,
+            include_synthetic_test_records: analyticsIncludeTest,
+          }),
+          staffApi.getOperationalAnalytics(token, {
+            date_from_ist: analyticsFrom || undefined,
+            date_to_ist: analyticsTo || undefined,
+            language_code: analyticsLangFilter || undefined,
+            provider_id: analyticsProvFilter || undefined,
+            include_demo_scenarios: analyticsIncludeTest,
+          }),
+        ]);
         if (reqId !== loadSeqRef.current) return;
         setAnalytics(res);
+        setOperationalAnalytics(opRes);
       } else if (activeTab === "audit" && hasStaffPermission(freshMe, "view_audit_history")) {
         const res = await staffApi.getAudit(token, { limit: 60 });
         if (reqId !== loadSeqRef.current) return;
@@ -311,6 +326,8 @@ export function StaffDashboardPage() {
     activeTab,
     analyticsFrom,
     analyticsIncludeTest,
+    analyticsLangFilter,
+    analyticsProvFilter,
     analyticsTo,
     apptSearch,
     apptSpecialty,
@@ -1683,13 +1700,18 @@ export function StaffDashboardPage() {
         {activeTab === "analytics" && (
           <StaffAnalyticsPanel
             analytics={analytics}
+            operational={operationalAnalytics}
             loading={loading}
             dateFrom={analyticsFrom}
             dateTo={analyticsTo}
             includeTestFixtures={analyticsIncludeTest}
+            languageFilter={analyticsLangFilter}
+            providerFilter={analyticsProvFilter}
             onDateFromChange={setAnalyticsFrom}
             onDateToChange={setAnalyticsTo}
             onToggleTestFixtures={setAnalyticsIncludeTest}
+            onLanguageFilterChange={setAnalyticsLangFilter}
+            onProviderFilterChange={setAnalyticsProvFilter}
             onApplyFilters={() => void refreshActiveTab()}
           />
         )}

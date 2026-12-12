@@ -77,6 +77,7 @@ from app.services.callback_and_routing_service import (
     list_staff_callbacks,
     update_staff_callback,
 )
+from app.schemas.operational_analytics import OperationalAnalyticsResponse
 from app.schemas.staff_ops import (
     KnowledgeArchiveRequest,
     KnowledgeDraftCreateRequest,
@@ -89,6 +90,7 @@ from app.schemas.staff_ops import (
     UnifiedOperationsOverviewResponse,
     UnifiedWorkQueueResponse,
 )
+from app.services.operational_analytics_service import get_operational_analytics
 from app.services.staff_ops_service import (
     archive_kb_revision,
     create_kb_draft,
@@ -853,4 +855,36 @@ def staff_rollback_kb_entry_endpoint(
         entry_key=entry_key,
         target_version=target_version,
         notes=payload.review_notes,
+    )
+
+
+# =============================================================================
+# Phase 7 — Evidence-Based Real Operational Analytics
+# =============================================================================
+
+
+@router.get(
+    "/analytics/operational",
+    response_model=OperationalAnalyticsResponse,
+)
+def staff_operational_analytics_endpoint(
+    date_from_ist: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    date_to_ist: Optional[str] = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    clinic_id: Optional[UUID] = Query(default=None),
+    department: Optional[str] = Query(default=None, max_length=48),
+    language_code: Optional[str] = Query(default=None, pattern=r"^(en-IN|hi-IN|kn-IN)$"),
+    provider_id: Optional[str] = Query(default=None, max_length=32),
+    include_demo_scenarios: bool = Query(default=True),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_analytics")),
+) -> OperationalAnalyticsResponse:
+    """Comprehensive evidence-based operational analytics within bounded Asia/Kolkata boundaries."""
+    return get_operational_analytics(
+        actor=staff,
+        date_from_ist=date_from_ist,
+        date_to_ist=date_to_ist,
+        clinic_id=clinic_id,
+        department=department,
+        language_code=language_code,
+        provider_id=provider_id,
+        include_demo_scenarios=include_demo_scenarios,
     )
