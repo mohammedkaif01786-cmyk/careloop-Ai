@@ -160,6 +160,10 @@ def execute_bounded_worker_sweep(
             )
         finally:
             try:
+                lock_conn.rollback()
+            except Exception:
+                pass
+            try:
                 with lock_conn.cursor() as cur:
                     cur.execute("SELECT pg_advisory_unlock(%s)", (WORKER_SWEEP_ADVISORY_LOCK_ID,))
                 lock_conn.commit()
