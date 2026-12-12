@@ -939,8 +939,8 @@ export function pickPreferredEnglishVoice(
 }
 
 /**
- * Strip technical identifiers (UUIDs, MRNs) and sensitive demographic details before TTS playback
- * while keeping emergency 112 guidance clear and intact.
+ * Strip technical identifiers (UUIDs, MRNs, access codes, tokens) and sensitive demographic details
+ * before TTS playback or Replay while keeping emergency 112 guidance clear and intact.
  */
 export function sanitizeTextForSpeech(text: string): string {
   if (!text || !text.trim()) return "";
@@ -953,10 +953,25 @@ export function sanitizeTextForSpeech(text: string): string {
   );
   // Remove synthetic MRN identifiers (SYN-XXXXXXXX)
   cleaned = cleaned.replace(/\bSYN-[A-Z0-9]{4,}\b/g, "your synthetic record");
-  // Redact email addresses & phone numbers & ISO dates from spoken audio
+  // Remove returning patient access codes (e.g. CL-XXXX-XXXX, ACC-XXXXXXXX, ACCESS-XXXX)
+  cleaned = cleaned.replace(/\b(?:CL|ACC|ACCESS)-[A-Z0-9-]{4,}\b/gi, "your access code");
+  // Remove Bearer/JWT or long opaque session tokens
+  cleaned = cleaned.replace(/\bBearer\s+[A-Za-z0-9._-]{12,}\b/gi, "session credential");
+  cleaned = cleaned.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "session credential");
+  // Redact email addresses, phone numbers (without mangling DD-MM-YYYY appointment timestamps), ISO dates, and explicit DOB dates
   cleaned = cleaned.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "your email");
-  cleaned = cleaned.replace(/\+?\d[\d\s\-]{8,16}\d/g, "your phone number");
+  cleaned = cleaned.replace(/\+?\d[\d\s\-]{8,16}\d/g, (match) => {
+    if (/^\d{1,2}[-/]\d{1,2}[-/](?:19|20)\d{2}\b/.test(match)) {
+      return match;
+    }
+    const digitCount = match.replace(/\D/g, "").length;
+    return digitCount >= 10 ? "your phone number" : match;
+  });
   cleaned = cleaned.replace(/\b\d{4}-\d{2}-\d{2}\b/g, "your date of birth");
+  cleaned = cleaned.replace(
+    /\b(?:dob|date\s+of\s+birth|birth\s+date|born(?:\s+on)?)\s*[:=-]?\s*(?:0?[1-9]|[12]\d|3[01])[-/](?:0?[1-9]|1[0-2])[-/](?:19|20)\d{2}\b/gi,
+    "your date of birth",
+  );
   // Clean up redundant whitespace or parenthetical "(Reference reference code)"
   cleaned = cleaned.replace(/\(Reference\s+reference code\)/gi, "");
   return cleaned.replace(/\s+/g, " ").trim();
@@ -1560,4 +1575,212 @@ export function encodePcm16WavBytes(samples: Float32Array, sampleRate = 16000): 
     offset += 2;
   }
   return new Uint8Array(buf);
+}
+
+export type VerifiedActionKind =
+  | "reschedule_appointment"
+  | "cancel_appointment"
+  | "confirm_callback"
+  | "cancel_callback"
+  | "returning_patient_verified"
+  | "context_switch"
+  | "followup_rebooking";
+
+export interface VerifiedAnnouncementRequest {
+  /** Unique idempotency/event key (e.g. "reschedule:<operation_id>") preventing duplicate speech & transcript entries. */
+  key: string;
+  /** Visible transcript message shown in the conversation log. */
+  transcriptText: string;
+  /** Safe spoken summary (defaults to transcriptText when omitted, always sanitized before TTS/Replay). */
+  spokenText?: string;
+  /** Must be true — unverified, pending, or failed outcomes are never announced as verified. */
+  verified: boolean;
+  /** Restored/historical recovery messages must never be spoken automatically. */
+  historical?: boolean;
+  /** Session generation captured before the async action started. */
+  sessionGeneration: number;
+  /** Optional active patient context ID captured before the async action started. */
+  contextId?: string | null;
+}
+
+export type VerifiedAnnouncementDecision =
+  | { accepted: true; key: string; transcriptText: string; spokenText: string }
+  | {
+      accepted: false;
+      reason:
+        | "unverified"
+        | "historical"
+        | "empty_text"
+        | "stale_session"
+        | "stale_context"
+        | "duplicate";
+    };
+
+/**
+ * Guards verified receptionist announcements so each verified backend action is appended
+ * and spoken at most once per session generation, rejecting stale, historical, or unverified replies.
+ */
+export class VerifiedAnnouncementGuard {
+  private currentSessionGen = 0;
+  private currentContextId: string | null = null;
+  private announcedKeys = new Set<string>();
+
+  syncSession(sessionGeneration: number, contextId?: string | null): void {
+    if (sessionGeneration !== this.currentSessionGen) {
+      this.currentSessionGen = sessionGeneration;
+      this.announcedKeys.clear();
+    }
+    if (contextId !== undefined) {
+      this.currentContextId = contextId ?? null;
+    }
+  }
+
+  reset(nextSessionGeneration: number): void {
+    this.currentSessionGen = nextSessionGeneration;
+    this.currentContextId = null;
+    this.announcedKeys.clear();
+  }
+
+  tryAccept(req: VerifiedAnnouncementRequest): VerifiedAnnouncementDecision {
+    if (!req.verified) {
+      return { accepted: false, reason: "unverified" };
+    }
+    if (req.historical) {
+      return { accepted: false, reason: "historical" };
+    }
+    if (req.sessionGeneration !== this.currentSessionGen) {
+      return { accepted: false, reason: "stale_session" };
+    }
+    if (
+      req.contextId !== undefined &&
+      this.currentContextId !== null &&
+      req.contextId !== this.currentContextId
+    ) {
+      return { accepted: false, reason: "stale_context" };
+    }
+    const cleanTranscript = (req.transcriptText || "").trim();
+    const rawSpoken = (req.spokenText ?? cleanTranscript).trim();
+    const sanitizedSpoken = sanitizeTextForSpeech(rawSpoken);
+    if (!cleanTranscript || !sanitizedSpoken) {
+      return { accepted: false, reason: "empty_text" };
+    }
+    const normKey = req.key.trim();
+    if (!normKey || this.announcedKeys.has(normKey)) {
+      return { accepted: false, reason: "duplicate" };
+    }
+    this.announcedKeys.add(normKey);
+    return {
+      accepted: true,
+      key: normKey,
+      transcriptText: cleanTranscript,
+      spokenText: sanitizedSpoken,
+    };
+  }
+}
+
+/**
+ * Construct explicit, privacy-safe spoken confirmation summaries for verified backend actions
+ * rather than blindly speaking arbitrary identifiers, access codes, or PII.
+ */
+export function buildSafeVerifiedAnnouncementText(params: {
+  kind: VerifiedActionKind;
+  locale?: SpeechLocale;
+  providerName?: string | null;
+  slotLabel?: string | null;
+  clinicName?: string | null;
+  fallbackMessage?: string | null;
+}): string {
+  const locale = params.locale ?? "en-IN";
+  const provider = params.providerName?.trim();
+  const slot = params.slotLabel?.trim();
+  const clinic = params.clinicName?.trim();
+
+  switch (params.kind) {
+    case "reschedule_appointment": {
+      if (locale === "hi-IN") {
+        const parts = ["आपका अपॉइंटमेंट सफलतापूर्वक पुनर्निर्धारित और सत्यापित हो गया है"];
+        if (provider) parts.push(`${provider} के साथ`);
+        if (slot) parts.push(`${slot} के लिए`);
+        return sanitizeTextForSpeech(`${parts.join(" ")}।`);
+      }
+      if (locale === "kn-IN") {
+        const parts = ["ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಯಶಸ್ವಿಯಾಗಿ ಮರುನಿಗದಿ ಮತ್ತು ಪರಿಶೀಲಿಸಲಾಗಿದೆ"];
+        if (provider) parts.push(`${provider} ಅವರೊಂದಿಗೆ`);
+        if (slot) parts.push(`${slot} ಸಮಯಕ್ಕೆ`);
+        return sanitizeTextForSpeech(`${parts.join(" ")}.`);
+      }
+      const parts = ["Your appointment has been rescheduled and verified"];
+      if (provider) parts.push(`with ${provider}`);
+      if (slot) parts.push(`for ${slot}`);
+      return sanitizeTextForSpeech(`${parts.join(" ")}.`);
+    }
+    case "cancel_appointment": {
+      if (locale === "hi-IN") {
+        return sanitizeTextForSpeech(
+          provider
+            ? `${provider} के साथ आपका अपॉइंटमेंट रद्द और सत्यापित कर दिया गया है। पिछला स्लॉट खाली कर दिया गया है।`
+            : "आपका अपॉइंटमेंट रद्द और सत्यापित कर दिया गया है। पिछला स्लॉट खाली कर दिया गया है।",
+        );
+      }
+      if (locale === "kn-IN") {
+        return sanitizeTextForSpeech(
+          provider
+            ? `${provider} ಅವರೊಂದಿಗಿನ ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ರದ್ದು ಮತ್ತು ಪರಿಶೀಲಿಸಲಾಗಿದೆ. ಹಿಂದಿನ ಸ್ಲಾಟ್ ಬಿಡುಗಡೆ ಮಾಡಲಾಗಿದೆ.`
+            : "ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ರದ್ದು ಮತ್ತು ಪರಿಶೀಲಿಸಲಾಗಿದೆ. ಹಿಂದಿನ ಸ್ಲಾಟ್ ಬಿಡುಗಡೆ ಮಾಡಲಾಗಿದೆ.",
+        );
+      }
+      const parts = ["Your appointment has been cancelled and verified"];
+      if (provider) parts.push(`with ${provider}`);
+      return sanitizeTextForSpeech(`${parts.join(" ")}. Your previous time slot has been released.`);
+    }
+    case "confirm_callback": {
+      if (locale === "hi-IN") {
+        return sanitizeTextForSpeech(
+          clinic
+            ? `${clinic} के लिए आपका कॉलबैक अनुरोध पुष्टि और दर्ज कर लिया गया है।`
+            : "आपका कॉलबैक अनुरोध पुष्टि और अस्पताल स्टाफ के लिए दर्ज कर लिया गया है।",
+        );
+      }
+      if (locale === "kn-IN") {
+        return sanitizeTextForSpeech(
+          clinic
+            ? `${clinic} ಗಾಗಿ ನಿಮ್ಮ ಕಾಲ್‌ಬ್ಯಾಕ್ ವಿನಂತಿಯನ್ನು ದೃಢೀಕರಿಸಲಾಗಿದೆ ಮತ್ತು ದಾಖಲಿಸಲಾಗಿದೆ.`
+            : "ನಿಮ್ಮ ಕಾಲ್‌ಬ್ಯಾಕ್ ವಿನಂತಿಯನ್ನು ದೃಢೀಕರಿಸಲಾಗಿದೆ ಮತ್ತು ಆಸ್ಪತ್ರೆ ಸಿಬ್ಬಂದಿಗೆ ಕಳುಹಿಸಲಾಗಿದೆ.",
+        );
+      }
+      const parts = ["Your callback request has been confirmed and queued for hospital staff"];
+      if (clinic) parts.push(`at ${clinic}`);
+      return sanitizeTextForSpeech(`${parts.join(" ")}.`);
+    }
+    case "cancel_callback":
+      if (locale === "hi-IN") return "आपका कॉलबैक अनुरोध रद्द कर दिया गया है।";
+      if (locale === "kn-IN") return "ನಿಮ್ಮ ಕಾಲ್‌ಬ್ಯಾಕ್ ವಿನಂತಿಯನ್ನು ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ.";
+      return "Your callback request has been cancelled.";
+    case "returning_patient_verified":
+    case "context_switch":
+    case "followup_rebooking":
+      return sanitizeTextForSpeech(params.fallbackMessage || "");
+  }
+}
+
+/**
+ * Centralized dispatcher connecting VerifiedAnnouncementGuard to transcript append,
+ * speech playback, and safe hands-free microphone resumption.
+ */
+export function dispatchVerifiedAssistantAnnouncement(params: {
+  guard: VerifiedAnnouncementGuard;
+  request: VerifiedAnnouncementRequest;
+  appendTranscript: (text: string) => void;
+  speak: (text: string, options?: { onFinished?: () => void }) => void;
+  onAfterSpeak?: () => void;
+}): VerifiedAnnouncementDecision {
+  const decision = params.guard.tryAccept(params.request);
+  if (!decision.accepted) {
+    return decision;
+  }
+  params.appendTranscript(decision.transcriptText);
+  params.speak(decision.spokenText, {
+    onFinished: params.onAfterSpeak,
+  });
+  return decision;
 }

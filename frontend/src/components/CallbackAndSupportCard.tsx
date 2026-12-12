@@ -9,12 +9,20 @@ import type {
 } from "../types/api";
 import type { SpeechLocale } from "../utils/voiceController";
 
+export interface CallbackVerifiedEvent {
+  kind: "confirm" | "cancel";
+  key: string;
+  message: string;
+  clinicName?: string | null;
+}
+
 interface CallbackAndSupportCardProps {
   sessionId: string | null;
   sessionToken: string | null;
   locale: SpeechLocale;
   isLockedClinical: boolean;
   onRequestHumanAssistance: () => void;
+  onCallbackVerified?: (event: CallbackVerifiedEvent) => void;
 }
 
 const DEMO_CLINICS = [
@@ -73,6 +81,7 @@ export function CallbackAndSupportCard({
   locale,
   isLockedClinical,
   onRequestHumanAssistance,
+  onCallbackVerified,
 }: CallbackAndSupportCardProps) {
   const copy = COPY[locale] ?? COPY["en-IN"];
   const [panel, setPanel] = useState<"closed" | "form" | "list">("closed");
@@ -162,6 +171,12 @@ export function CallbackAndSupportCard({
       setReceipt(res);
       setProposal(null);
       if (decision === "confirm" && res.verified_post_commit) {
+        onCallbackVerified?.({
+          kind: "confirm",
+          key: `callback-confirm:${res.operation_id}`,
+          message: res.message,
+          clinicName: proposal.summary.clinic_name,
+        });
         setReason("");
         setPanel("list");
         void loadMyCallbacks();
@@ -349,6 +364,12 @@ export function CallbackAndSupportCard({
                             { session_id: sessionId, confirm_cancel: true },
                             sessionToken,
                           );
+                          onCallbackVerified?.({
+                            kind: "cancel",
+                            key: `callback-cancel:${cb.callback_id}`,
+                            message: `Callback request ${cb.callback_reference} has been cancelled.`,
+                            clinicName: cb.clinic_name,
+                          });
                           void loadMyCallbacks();
                         } finally {
                           setBusy(false);

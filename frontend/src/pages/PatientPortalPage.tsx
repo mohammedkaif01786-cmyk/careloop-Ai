@@ -46,10 +46,12 @@ import {
   reconstructHandoffFromClinicalSafety,
 } from "../utils/safetyAndRecovery.ts";
 import {
+  buildSafeVerifiedAnnouncementText,
   canUsePulseSttFallback,
   classifyRecognitionRecovery,
   computeAdaptiveGraceMs,
   detachAndAbortRecognition,
+  dispatchVerifiedAssistantAnnouncement,
   isMobileSpeechEnvironment,
   isSpeechSynthesisSupported,
   MAX_SMART_RECOVERY_RETRIES,
@@ -60,15 +62,18 @@ import {
   PulsePcmAudioRecorder,
   resolveBrowserRecognitionOptions,
   resolveEffectiveVoiceMachineState,
+  sanitizeTextForSpeech,
   SmallestAudioTtsPlayer,
   speakSanitizedResponse,
   stopRecognitionGracefully,
+  VerifiedAnnouncementGuard,
   VoiceLatencyTracker,
   VoiceTranscriptTracker,
   WebSpeechRecognitionProvider,
   type SilenceGracePreset,
   type SpeechLocale,
   type SpeechRecognitionInstanceLike,
+  type VerifiedActionKind,
   type VoiceLatencySnapshot,
   type VoiceMachineState,
   type VoiceMode,
@@ -217,6 +222,8 @@ export function PatientPortalPage({
   const audioMonitorRef = useRef(new MicAudioLevelMonitor());
   const pulseRecorderRef = useRef(new PulsePcmAudioRecorder());
   const smallestPlayerRef = useRef(new SmallestAudioTtsPlayer());
+  const verifiedAnnouncementGuardRef = useRef(new VerifiedAnnouncementGuard());
+  const speakEpochRef = useRef(0);
   const activeMicSessionIdRef = useRef(0);
   const transcriptTrackerRef = useRef<VoiceTranscriptTracker | null>(null);
   const autoSubmitTimerRef = useRef<number | null>(null);
@@ -390,43 +397,58 @@ export function PatientPortalPage({
         options?.onFinished?.();
         return;
       }
-      setLastLiveAssistantReply(text);
+      const naturalSpeechText = formatDatesForNaturalSpeech(text, speechLocaleRef.current);
+      const sanitizedSpeechText = sanitizeTextForSpeech(naturalSpeechText);
+      if (!sanitizedSpeechText) {
+        options?.onFinished?.();
+        return;
+      }
+      setLastLiveAssistantReply(sanitizedSpeechText);
       const shouldSpeak = Boolean(options?.forceSpeak) || ttsEnabledRef.current;
       if (!shouldSpeak) {
         options?.onFinished?.();
         return;
       }
 
-      const naturalSpeechText = formatDatesForNaturalSpeech(text, speechLocaleRef.current);
+      const speakEpoch = ++speakEpochRef.current;
+      const speakGen = sessionGenerationRef.current;
+      const isCurrentPlayback = (): boolean =>
+        speakEpoch === speakEpochRef.current && speakGen === sessionGenerationRef.current;
 
       const playBrowserFallback = (fallbackReason?: string) => {
+        if (!isCurrentPlayback()) return;
         if (fallbackReason) {
           setVoiceNotice(fallbackReason);
         }
         setActiveTtsProviderLabel("Browser Web Speech");
-        const started = speakSanitizedResponse(naturalSpeechText, speechLocaleRef.current, {
+        const started = speakSanitizedResponse(sanitizedSpeechText, speechLocaleRef.current, {
           rate: voiceRateRef.current,
           stopMicBeforeSpeak: stopListening,
           onNativeVoiceUnavailable: () => {
-            setVoiceNotice(getMissingNativeVoiceNotice(speechLocaleRef.current));
+            if (isCurrentPlayback()) {
+              setVoiceNotice(getMissingNativeVoiceNotice(speechLocaleRef.current));
+            }
           },
           callbacks: {
             onStart: () => {
+              if (!isCurrentPlayback()) return;
               setSpeaking(true);
               latencyTrackerRef.current.markTtsStarted();
               setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
             },
             onEnd: () => {
+              if (!isCurrentPlayback()) return;
               setSpeaking(false);
               options?.onFinished?.();
             },
             onError: () => {
+              if (!isCurrentPlayback()) return;
               setSpeaking(false);
               options?.onFinished?.();
             },
           },
         });
-        if (!started) {
+        if (!started && isCurrentPlayback()) {
           options?.onFinished?.();
         }
       };
@@ -446,7 +468,7 @@ export function PatientPortalPage({
               .synthesizeSpeechAudio(
                 {
                   session_id: activeSid,
-                  text: naturalSpeechText,
+                  text: sanitizedSpeechText,
                   locale: speechLocaleRef.current,
                   speed: voiceRateRef.current,
                 },
@@ -472,6 +494,7 @@ export function PatientPortalPage({
           {
             stopMicBeforeSpeak: stopListening,
             onStart: (voiceId) => {
+              if (!isCurrentPlayback()) return;
               setSpeaking(true);
               setActiveTtsProviderLabel(
                 `Smallest.ai (${caps?.tts_model ?? "lightning-v3.1"} · ${voiceId ?? "chinmayi"})`,
@@ -480,10 +503,12 @@ export function PatientPortalPage({
               setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
             },
             onEnd: () => {
+              if (!isCurrentPlayback()) return;
               setSpeaking(false);
               options?.onFinished?.();
             },
             onFallback: () => {
+              if (!isCurrentPlayback()) return;
               playBrowserFallback(getUiCopy(speechLocaleRef.current).notices.smallAiFallback);
             },
           },
@@ -547,6 +572,92 @@ export function PatientPortalPage({
       ]);
     },
     [],
+  );
+
+  const announceVerifiedAssistantMessage = useCallback(
+    (params: {
+      key: string;
+      kind: VerifiedActionKind;
+      transcriptText: string;
+      verified: boolean;
+      sessionGeneration: number;
+      workflowStage?: WorkflowStage;
+      providerName?: string | null;
+      slotLabel?: string | null;
+      clinicName?: string | null;
+      contextId?: string | null;
+    }) => {
+      verifiedAnnouncementGuardRef.current.syncSession(
+        sessionGenerationRef.current,
+        activeContext?.context_id ?? null,
+      );
+      const safeSpokenText = buildSafeVerifiedAnnouncementText({
+        kind: params.kind,
+        locale: speechLocaleRef.current,
+        providerName: params.providerName,
+        slotLabel: params.slotLabel,
+        clinicName: params.clinicName,
+        fallbackMessage: params.transcriptText,
+      });
+      const expectedGen = params.sessionGeneration;
+      dispatchVerifiedAssistantAnnouncement({
+        guard: verifiedAnnouncementGuardRef.current,
+        request: {
+          key: params.key,
+          transcriptText: params.transcriptText,
+          spokenText: safeSpokenText,
+          verified: params.verified,
+          historical: false,
+          sessionGeneration: expectedGen,
+          contextId: params.contextId,
+        },
+        appendTranscript: (text) => {
+          appendMessage({
+            role: "assistant",
+            text,
+            workflowStage: params.workflowStage,
+          });
+        },
+        speak: (spokenText, opts) => {
+          speakAssistantReply(spokenText, opts);
+        },
+        onAfterSpeak: () => {
+          if (expectedGen !== sessionGenerationRef.current) return;
+          if (
+            smartWantedRef.current &&
+            voiceModeRef.current === "smart" &&
+            consentGrantedRef.current &&
+            !isLockedClinicalRef.current &&
+            !pendingConfirmationRef.current &&
+            !hasUnresolvedOpRef.current &&
+            !busyRef.current &&
+            !(typeof document !== "undefined" && document.hidden)
+          ) {
+            if (ttsResumeTimerRef.current !== null) {
+              window.clearTimeout(ttsResumeTimerRef.current);
+            }
+            ttsResumeTimerRef.current = window.setTimeout(() => {
+              ttsResumeTimerRef.current = null;
+              if (
+                expectedGen === sessionGenerationRef.current &&
+                smartWantedRef.current &&
+                voiceModeRef.current === "smart" &&
+                consentGrantedRef.current &&
+                !isLockedClinicalRef.current &&
+                !pendingConfirmationRef.current &&
+                !hasUnresolvedOpRef.current &&
+                !busyRef.current &&
+                !(typeof document !== "undefined" && document.hidden)
+              ) {
+                smartRecoveryAttemptsRef.current = 0;
+                startListeningRef.current?.();
+              }
+            }, 180);
+          }
+        },
+      });
+    },
+    [activeContext?.context_id, appendMessage, speakAssistantReply],
   );
 
   const syncLifecycleState = useCallback(async (sid: string, tok: string) => {
@@ -687,6 +798,8 @@ export function PatientPortalPage({
   const invalidateExpiredSession = useCallback(
     (bannerMsg: string) => {
       sessionGenerationRef.current += 1;
+    speakEpochRef.current += 1;
+    verifiedAnnouncementGuardRef.current.reset(sessionGenerationRef.current);
       setSmartConversationActive(false);
       stopListening();
       stopSpeaking();
@@ -2243,6 +2356,8 @@ export function PatientPortalPage({
       return;
     }
     sessionGenerationRef.current += 1;
+    speakEpochRef.current += 1;
+    verifiedAnnouncementGuardRef.current.reset(sessionGenerationRef.current);
     setSmartConversationActive(false);
     setVoiceMode("manual");
     stopListening();
@@ -2289,13 +2404,16 @@ export function PatientPortalPage({
         collected_fields: Record<string, unknown>;
         message: string;
       },
+      originSessionGen = sessionGenerationRef.current,
     ) => {
+      if (originSessionGen !== sessionGenerationRef.current) return;
       setActiveContext(res.active_context);
       setPendingConfirmation(null);
       setBookingResult(null);
       setHandoffResult(null);
       setAvailableSlots([]);
       setActiveFollowupId(res.active_context.active_followup_id ?? null);
+      setLastLiveAssistantReply(null);
       setLastTurnResponse((prev) => ({
         assistant_message: res.message,
         session_state: {
@@ -2323,18 +2441,22 @@ export function PatientPortalPage({
         nlu_status: "lifecycle_context_switch",
         active_context: res.active_context,
       }));
-      appendMessage({
-        role: "assistant",
-        text: res.message,
+      announceVerifiedAssistantMessage({
+        key: `context-switch:${res.active_context.context_id}:${res.fsm_state}:${Date.now()}`,
+        kind: "context_switch",
+        transcriptText: res.message,
+        verified: true,
+        sessionGeneration: originSessionGen,
         workflowStage: res.workflow_stage,
       });
       await syncLifecycleState(sid, tok);
     },
-    [appendMessage, emergencyAlert, isLockedClinical, sessionStatus?.consent_status, syncLifecycleState],
+    [announceVerifiedAssistantMessage, emergencyAlert, isLockedClinical, sessionStatus?.consent_status, syncLifecycleState],
   );
 
   const handleBookAnotherSelf = useCallback(async () => {
     if (busy) return;
+    const genAtStart = sessionGenerationRef.current;
     setBusy(true);
     setErrorBanner(null);
     setStageError(null);
@@ -2349,7 +2471,7 @@ export function PatientPortalPage({
         },
         creds.token,
       );
-      await applyContextSwitchResult(creds.id, creds.token, res);
+      await applyContextSwitchResult(creds.id, creds.token, res, genAtStart);
     } catch (err) {
       handleError(err);
     } finally {
@@ -2364,6 +2486,7 @@ export function PatientPortalPage({
       minorGuardianConsent: boolean;
     }) => {
       if (busy) return;
+      const genAtStart = sessionGenerationRef.current;
       setBusy(true);
       setErrorBanner(null);
       setStageError(null);
@@ -2380,7 +2503,7 @@ export function PatientPortalPage({
           },
           creds.token,
         );
-        await applyContextSwitchResult(creds.id, creds.token, res);
+        await applyContextSwitchResult(creds.id, creds.token, res, genAtStart);
       } catch (err) {
         handleError(err);
       } finally {
@@ -2398,6 +2521,7 @@ export function PatientPortalPage({
       minorGuardianConsent?: boolean;
     }) => {
       if (busy) return;
+      const genAtStart = sessionGenerationRef.current;
       setBusy(true);
       setErrorBanner(null);
       setStageError(null);
@@ -2413,6 +2537,7 @@ export function PatientPortalPage({
           },
           creds.token,
         );
+        if (genAtStart !== sessionGenerationRef.current) return;
         setActiveContext(res.active_context);
         setSessionAppointments(res.appointments ?? []);
         setPendingConfirmation(null);
@@ -2420,6 +2545,7 @@ export function PatientPortalPage({
         setHandoffResult(null);
         setAvailableSlots([]);
         setActiveFollowupId(null);
+        setLastLiveAssistantReply(null);
         setLastTurnResponse((prev) => ({
           assistant_message: res.message,
           session_state: {
@@ -2450,9 +2576,12 @@ export function PatientPortalPage({
           active_context: res.active_context,
           session_appointments: res.appointments ?? [],
         }));
-        appendMessage({
-          role: "assistant",
-          text: res.message,
+        announceVerifiedAssistantMessage({
+          key: `returning-verified:${res.active_context.context_id}:${res.active_context.patient_id ?? "none"}`,
+          kind: "returning_patient_verified",
+          transcriptText: res.message,
+          verified: true,
+          sessionGeneration: genAtStart,
           workflowStage: res.workflow_stage,
         });
         await syncLifecycleState(creds.id, creds.token);
@@ -2462,17 +2591,19 @@ export function PatientPortalPage({
         setBusy(false);
       }
     },
-    [appendMessage, busy, emergencyAlert, ensureSession, handleError, isLockedClinical, sessionStatus?.consent_status, syncLifecycleState],
+    [announceVerifiedAssistantMessage, busy, emergencyAlert, ensureSession, handleError, isLockedClinical, sessionStatus?.consent_status, syncLifecycleState],
   );
 
   const handleStartFollowupRebooking = useCallback(
     async (followupId: string) => {
       if (!sessionId || !sessionToken || busy) return;
+      const genAtStart = sessionGenerationRef.current;
       setBusy(true);
       setErrorBanner(null);
       setStageError(null);
       try {
         const res = await careloopApi.startFollowupRebooking(sessionId, followupId, sessionToken);
+        if (genAtStart !== sessionGenerationRef.current) return;
         const slotsToShow = res.slots.length > 0 ? res.slots : res.alternative_slots;
         setActiveFollowupId(followupId);
         setBookingResult(null);
@@ -2509,9 +2640,12 @@ export function PatientPortalPage({
           recovery_pending: false,
           nlu_status: "followup_rebooking_slots",
         }));
-        appendMessage({
-          role: "assistant",
-          text: res.availability_notice,
+        announceVerifiedAssistantMessage({
+          key: `followup-rebook:${followupId}:${slotsToShow.length}`,
+          kind: "followup_rebooking",
+          transcriptText: res.availability_notice,
+          verified: true,
+          sessionGeneration: genAtStart,
           workflowStage: slotsToShow.length > 0 ? "SLOT_SELECTION" : "HANDOFF",
         });
         await syncLifecycleState(sessionId, sessionToken);
@@ -2521,7 +2655,7 @@ export function PatientPortalPage({
         setBusy(false);
       }
     },
-    [appendMessage, busy, handleError, isLockedClinical, sessionId, sessionStatus?.consent_status, sessionToken, syncLifecycleState],
+    [announceVerifiedAssistantMessage, busy, handleError, isLockedClinical, sessionId, sessionStatus?.consent_status, sessionToken, syncLifecycleState],
   );
 
   const handleReportConditionalReady = useCallback(
@@ -2767,6 +2901,16 @@ export function PatientPortalPage({
                 input_channel: "text",
               });
             }}
+            onCallbackVerified={(cbEvent) => {
+              announceVerifiedAssistantMessage({
+                key: cbEvent.key,
+                kind: cbEvent.kind === "confirm" ? "confirm_callback" : "cancel_callback",
+                transcriptText: cbEvent.message,
+                verified: true,
+                sessionGeneration: sessionGenerationRef.current,
+                clinicName: cbEvent.clinicName,
+              });
+            }}
           />
 
           {/* Compact Hospital Information & Reception Services */}
@@ -2797,9 +2941,19 @@ export function PatientPortalPage({
             activeContextId={activeContext?.context_id ?? null}
             isLockedClinical={isLockedClinical}
             onModificationVerified={(modReceipt) => {
-              appendMessage({
-                role: "assistant",
-                text: modReceipt.message,
+              announceVerifiedAssistantMessage({
+                key: `${modReceipt.action_type}:${modReceipt.operation_id}`,
+                kind:
+                  modReceipt.action_type === "reschedule_appointment"
+                    ? "reschedule_appointment"
+                    : "cancel_appointment",
+                transcriptText: modReceipt.message,
+                verified: Boolean(modReceipt.verified_post_commit),
+                sessionGeneration: sessionGenerationRef.current,
+                providerName: modReceipt.provider_name,
+                slotLabel: modReceipt.after_slot_label_ist,
+                clinicName: modReceipt.clinic_name,
+                contextId: activeContext?.context_id ?? null,
               });
             }}
           />
