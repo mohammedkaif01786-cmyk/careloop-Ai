@@ -75,30 +75,63 @@ def validate_dob(dob_val: date) -> date:
 
 
 def normalize_synthetic_phone(raw_phone: str) -> str:
-    """Normalize phone into E.164 format, supporting Indian 10-digit, 0-prefix, 91, and +91 formats."""
-    stripped = re.sub(r"[\s\-().]", "", raw_phone.strip())
+    """Normalize phone into E.164 format, supporting Indian 10-digit, 0-prefix, 91, and +91 formats.
+
+    Rejects invalid, incomplete, or extra-digit numbers without silently truncating or guessing.
+    """
+    cleaned = raw_phone.strip()
+    # Strip trailing sentence punctuation produced by voice transcription (e.g. "9900007722.")
+    cleaned = re.sub(r"[.,!?]+$", "", cleaned).strip()
+    stripped = re.sub(r"[\s\-().]", "", cleaned)
+    had_international_prefix = stripped.startswith("+") or stripped.startswith("00")
     if stripped.startswith("00"):
         stripped = f"+{stripped[2:]}"
     if stripped.startswith("+910") and len(stripped) == 14:
         stripped = f"+91{stripped[4:]}"
-    if not stripped.startswith("+"):
+
+    invalid_detail = {
+        "error": "invalid_phone",
+        "message": "Please provide a valid 10-digit or +91 Indian contact number (for example: 9900007722 or +91 99000 07722).",
+    }
+
+    if had_international_prefix:
+        if stripped.startswith("+91"):
+            if not re.fullmatch(r"\+91[6-9]\d{9}", stripped):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=invalid_detail,
+                )
+        elif stripped.startswith("+1"):
+            if not re.fullmatch(r"\+1\d{10}", stripped):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=invalid_detail,
+                )
+        elif not E164_PATTERN.match(stripped):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=invalid_detail,
+            )
+    else:
         if re.fullmatch(r"0[6-9]\d{9}", stripped):
             stripped = f"+91{stripped[1:]}"
         elif re.fullmatch(r"91[6-9]\d{9}", stripped):
             stripped = f"+{stripped}"
-        elif re.fullmatch(r"\d{10}", stripped):
-            # Default 10-digit synthetic test numbers to +1 if US 555 test range, else +91
-            prefix = "+1" if stripped.startswith("555") else "+91"
-            stripped = f"{prefix}{stripped}"
+        elif re.fullmatch(r"555\d{7}", stripped):
+            # Preserve synthetic US 555 test range
+            stripped = f"+1{stripped}"
+        elif re.fullmatch(r"[6-9]\d{9}", stripped):
+            stripped = f"+91{stripped}"
         else:
-            stripped = f"+{stripped}"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=invalid_detail,
+            )
+
     if not E164_PATTERN.match(stripped):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "error": "invalid_phone",
-                "message": "Please provide a valid 10-digit or +91 Indian contact number (for example: 9900007722 or +91 99000 07722).",
-            },
+            detail=invalid_detail,
         )
     return stripped
 

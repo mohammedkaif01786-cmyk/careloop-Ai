@@ -859,3 +859,42 @@ test("Compact Hindi DOB STT drops, localized protected buttons, Request Journey,
   assert.match(formatDatesForNaturalSpeech("05-06-2007 10:30 AM IST", "hi-IN"), /10:30 सुबह भारतीय समय/);
   assert.match(formatDatesForNaturalSpeech("05-06-2007 10:30 AM IST", "kn-IN"), /10:30 ಬೆಳಿಗ್ಗೆ ಭಾರತೀಯ ಸಮಯ/);
 });
+
+test("Phase 1 intake accuracy: punctuated bare phones, grouped digits, excess/incomplete guards, and proactive prompts", () => {
+  // Trailing sentence punctuation on bare 10-digit Indian mobile numbers in phone context
+  const bareDot = normalizeSpokenPhoneExpressions("9900007722.", { expectedField: "phone" });
+  assert.equal(bareDot.normalizedPhone, "9900007722");
+  assert.equal(bareDot.text, "9900007722");
+  assert.equal(bareDot.incompletePhoneDetected, false);
+  assert.equal(bareDot.excessPhoneDetected, false);
+
+  // Flexible 4+3+3 and spoken digits with trailing period
+  const grouped = normalizeSpokenPhoneExpressions("9900 007 722.", { expectedField: "phone" });
+  assert.equal(grouped.normalizedPhone, "9900007722");
+
+  const spokenDot = normalizeSpokenPhoneExpressions(
+    "nine nine zero zero zero zero seven seven two two.",
+    { expectedField: "phone" },
+  );
+  assert.equal(spokenDot.normalizedPhone, "9900007722");
+
+  // 11-digit excess phone must be flagged, NEVER silently truncated
+  const excess = normalizeSpokenPhoneExpressions("99000077221.", { expectedField: "phone" });
+  assert.equal(excess.normalizedPhone, null);
+  assert.equal(excess.excessPhoneDetected, true);
+
+  // 9-digit incomplete phone must be flagged, NEVER guessed
+  const incomplete = normalizeSpokenPhoneExpressions("990000772.", { expectedField: "phone" });
+  assert.equal(incomplete.normalizedPhone, null);
+  assert.equal(incomplete.incompletePhoneDetected, true);
+
+  // Proactive spoken reply asks ONLY for missing fields (never asks for phone when phone is already collected)
+  const missingNameDobOnly = buildProactiveSpokenReply(
+    makeBaseTurnResponse({
+      missing_fields: ["full_name", "dob"],
+      collected_fields: { phone: "+919900007722" },
+    }),
+  );
+  assert.match(missingNameDobOnly, /full name and date of birth/i);
+  assert.doesNotMatch(missingNameDobOnly, /phone|mobile|synthetic/i);
+});

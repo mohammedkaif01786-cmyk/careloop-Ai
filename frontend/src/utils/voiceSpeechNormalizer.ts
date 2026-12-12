@@ -480,7 +480,12 @@ export function parseSpokenPhoneDigits(
   options: { allowAcousticAliases?: boolean } = {},
 ): ParsedSpokenPhoneResult {
   const cleaned = normalizeUnicodeDigits(rawSeq).trim();
-  const tokens = cleaned.toLowerCase().replace(/-/g, " ").split(/\s+/).filter(Boolean);
+  const tokens = cleaned
+    .toLowerCase()
+    .replace(/-/g, " ")
+    .split(/\s+/)
+    .map((t) => t.replace(/^[.,!?;:()[\]]+|[.,!?;:()[\]]+$/g, ""))
+    .filter(Boolean);
   let hasPlus = cleaned.startsWith("+") || tokens[0] === "plus" || tokens[0] === "प्लस";
   let digits = "";
   let usedAcousticSubstitution = false;
@@ -576,13 +581,16 @@ const PHONE_LABELED_REGEX =
   /(?:^|\b)((?:my\s+)?(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?|फ़ोन(?:\s*नंबर)?|मोबाइल(?:\s*नंबर)?|ಫೋನ್(?:\s*ನಂಬರ್)?|ಮೊಬೈಲ್)\s*(?::|=|\bis\b|\bहै\b|\bಇದೆ\b)?\s*)([^\n,.;|]{3,120})/gi;
 
 function isDigitLikeToken(tok: string, allowAcoustic: boolean): boolean {
-  const lower = tok.toLowerCase();
+  const lower = normalizeUnicodeDigits(tok)
+    .toLowerCase()
+    .replace(/^[.,!?;:()[\]]+|[.,!?;:()[\]]+$/g, "");
+  if (!lower) return false;
   return (
     lower in EXACT_DIGIT_WORDS ||
     lower in MULTIPLIER_WORDS ||
     lower === "plus" ||
     lower === "प्लस" ||
-    /^\+?\d+$/.test(lower) ||
+    /^\+?\d+(?:-\d+)*$/.test(lower) ||
     (allowAcoustic && lower in ACOUSTIC_DIGIT_ALIASES)
   );
 }
@@ -684,10 +692,16 @@ export function normalizeSpokenPhoneExpressions(
       }
     }
 
+    const singleTokenDigits =
+      bestStart !== -1 && bestLen === 1
+        ? normalizeUnicodeDigits(tokens[bestStart]).replace(/\D/g, "")
+        : "";
     const shouldConvertBareRun =
       bestStart !== -1 &&
       options.expectedField !== "dob" &&
-      (isPhoneExpected ? bestLen >= 2 : bestLen >= 7);
+      (isPhoneExpected
+        ? bestLen >= 2 || singleTokenDigits.length >= 7
+        : bestLen >= 7 || singleTokenDigits.length >= 10);
 
     if (shouldConvertBareRun) {
       const slice = tokens.slice(bestStart, bestStart + bestLen);
@@ -990,8 +1004,17 @@ export function buildProactiveSpokenReply(response: ConversationTurnResponse): s
       if (missing[0] === "phone")
         return "Please tell me your ten-digit phone number, one digit at a time.";
     }
+    if (missing.includes("full_name") && missing.includes("dob") && missing.includes("phone")) {
+      return "May I have your full name, date of birth, and mobile number?";
+    }
     if (missing.includes("full_name") && missing.includes("dob")) {
-      return "May I have your full name, date of birth, and synthetic phone number?";
+      return "May I have your full name and date of birth?";
+    }
+    if (missing.includes("dob") && missing.includes("phone")) {
+      return "May I have your date of birth and ten-digit mobile number?";
+    }
+    if (missing.includes("full_name") && missing.includes("phone")) {
+      return "May I have your full name and ten-digit mobile number?";
     }
     return formatDatesForNaturalSpeech(backendMsg, respLang);
   }

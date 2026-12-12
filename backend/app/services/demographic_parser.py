@@ -63,7 +63,7 @@ MONTH_MAP: Dict[str, int] = {
 _MONTH_NAMES_RE = "|".join(sorted(MONTH_MAP.keys(), key=len, reverse=True))
 
 _ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
-_DMY_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})([/-])(\d{1,2})\2(\d{4})(?!\d)")
+_DMY_DATE_RE = re.compile(r"(?<![\d.])(\d{1,2})([/.-])(\d{1,2})\2(\d{4})(?![\d.])")
 _SPACE_DMY_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})\s+(\d{1,2})\s+(\d{4})(?!\d)")
 _NAMED_DMY_RE = re.compile(
     rf"(?<!\w)(\d{{1,2}})(?:st|nd|rd|th|ನೇ)?(?:\s+of)?[\s,.-]+({_MONTH_NAMES_RE})[\s,.-]+(\d{{4}})(?!\d)",
@@ -91,41 +91,98 @@ _MISSING_YEAR_MDY_RE = re.compile(
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 
 _LABELED_PHONE_RE = re.compile(
-    r"\b(?:my\s+)?(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?)"
-    r"\s*(?::|=|\bis\b)?\s*(\+?\d[\d\s\-().]{4,20}\d|\+?\d{3,15})\b",
+    r"(?:^|(?<=\s)|(?<=[,.;:]))(?:my\s+)?(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?|number|फ़ोन(?:\s+नंबर)?|फोन(?:\s+नंबर)?|मोबाइल(?:\s+नंबर)?|नंबर|ಫೋನ್(?:\s+ನಂಬರ್)?|ಮೊಬೈಲ್(?:\s+ನಂಬರ್)?|ನಂಬರ್)"
+    r"\s*(?::|=|\bis\b|है|ಆಗಿದೆ)?\s*(\+?\d[\d\s\-()]{4,24}\d|\+?\d{3,15})(?=[.,!?\s,;]|$)",
     re.IGNORECASE,
 )
 _STANDALONE_PHONE_RE = re.compile(
-    r"(?<![/\d.-])(\+\d[\d\s\-()]{8,18}\d|\b(?:0091|91|0)?[6-9]\d{4}[\s\-]?\d{5}\b|\b\d{3}[\s\-]?\d{3}[\s\-]?\d{4}\b)(?![/\d.-])"
+    r"(?<![/\d+])("
+    r"\+91[\s\-]?0?[6-9](?:[\s\-]?\d){9,13}"
+    r"|\+1[\s\-]?\d(?:[\s\-]?\d){9,12}"
+    r"|\+\d[\d\s\-()]{8,18}\d"
+    r"|(?:0091[\s\-]?|91[\s\-]|0)?[6-9](?:[\s\-]?\d){9,13}"
+    r"|555(?:[\s\-]?\d){7}"
+    r")(?=[.,!?\s,;)]|$)"
 )
+_CLINICAL_MEASUREMENT_RE = re.compile(
+    r"\b(?:bp|blood\s+pressure|sugar|glucose|pulse|heart\s+rate|spo2|oxygen|temp(?:erature)?|mg/dl|mmhg|chest\s+pain|breathing|bleeding|fever|cough)\b",
+    re.IGNORECASE,
+)
+_SPOKEN_PHONE_DIGIT_MAP: Dict[str, str] = {
+    # English
+    "zero": "0", "oh": "0", "o": "0",
+    "one": "1", "two": "2", "three": "3", "four": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+    # Hindi (Devanagari & transliterated)
+    "शून्य": "0", "सिफर": "0", "जीरो": "0", "ज़िरो": "0", "shunya": "0",
+    "एक": "1", "ek": "1", "दो": "2", "do": "2", "तीन": "3", "teen": "3",
+    "चार": "4", "char": "4", "पांच": "5", "पाँच": "5", "paanch": "5", "panch": "5",
+    "छह": "6", "छः": "6", "chhah": "6", "che": "6", "सात": "7", "saat": "7",
+    "आठ": "8", "aath": "8", "नौ": "9", "nau": "9",
+    # Kannada (Native & transliterated)
+    "ಸೊನ್ನೆ": "0", "sonne": "0", "ಒಂದು": "1", "ondu": "1",
+    "ಎರಡು": "2", "eradu": "2", "ಮೂರು": "3", "mooru": "3",
+    "ನಾಲ್ಕು": "4", "nalku": "4", "ಐದು": "5", "aidu": "5",
+    "ಆರು": "6", "aaru": "6", "ಏಳು": "7", "elu": "7",
+    "ಎಂಟು": "8", "entu": "8", "ಒಂಬತ್ತು": "9", "ombattu": "9",
+}
+_SPOKEN_MULTIPLIER_MAP: Dict[str, int] = {
+    "double": 2, "डबल": 2, "ಡಬಲ್": 2,
+    "triple": 3, "ट्रिपल": 3, "ಟ್ರಿಪಲ್": 3,
+}
 
 _NAME_EXPRESSIONS: List[re.Pattern[str]] = [
     re.compile(
         r"\bmy\s+(?:full\s+)?name\s+is\s+"
-        r"([A-Za-z][A-Za-z\s\-'.]{1,60}?)"
-        r"(?=\s*(?:,|;|\||\n|\.|\b(?:dob|date\s+of\s+birth|birth\s+date|born|phone|mobile|contact|tel|email|e-mail|and\s+(?:my|born|dob|phone|email))\b|$))",
+        r"([A-Za-z][A-Za-z\s\-'.]{1,80}?)"
+        r"(?=\s*(?:,|;|\||\n|\b(?:dob|date\s+of\s+birth|birth\s+date|born|phone|mobile|contact|tel|email|e-mail)\b|$))",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:i\s+am|i'm|this\s+is)\s+"
+        r"([A-Za-z][A-Za-z\s\-'.]{1,80}?)"
+        r"(?=\s*(?:,|;|\||\n|\b(?:dob|date\s+of\s+birth|birth\s+date|born|phone|mobile|contact|tel|email|e-mail)\b|$))",
         re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:full\s+name|patient\s+name|name)\s*(?::|=|\bis\b)?\s+"
-        r"([A-Za-z][A-Za-z\s\-'.]{1,60}?)"
-        r"(?=\s*(?:,|;|\||\n|\.|\b(?:dob|date\s+of\s+birth|birth\s+date|born|phone|mobile|contact|tel|email|e-mail)\b|$))",
+        r"([A-Za-z][A-Za-z\s\-'.]{1,80}?)"
+        r"(?=\s*(?:,|;|\||\n|\b(?:dob|date\s+of\s+birth|birth\s+date|born|phone|mobile|contact|tel|email|e-mail)\b|$))",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:mera\s+(?:poora\s+)?naam|nanna\s+hesaru)\s+([A-Za-z][A-Za-z\s\-'.]{1,60}?)"
-        r"(?=\s*(?:\bhai\b|\bide\b|,|;|\||\n|\.|\b(?:dob|phone|mobile|janam)\b|$))",
+        r"\b(?:mera\s+(?:poora\s+)?naam|nanna\s+hesaru)\s+([A-Za-z][A-Za-z\s\-'.]{1,80}?)"
+        r"(?=\s*(?:\bhai\b|\bide\b|,|;|\||\n|\b(?:dob|phone|mobile|janam)\b|$))",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?:मेरा\s+(?:पूरा\s+)?नाम|नाम)\s*(?::|है)?\s*([^\d,;|\n.]{2,60}?)"
-        r"(?=\s*(?:है|हैं|फ़ोन|फोन|मोबाइल|जन्म|ईमेल|,|;|\||\n|\.|$))",
+        r"(?:मेरा\s+(?:पूरा\s+)?नाम|नाम)\s*(?::|है)?\s*([^\d,;|\n]{2,80}?)"
+        r"(?=\s*(?:है|हैं|फ़ोन|फोन|मोबाइल|जन्म|ईमेल|,|;|\||\n|$))",
     ),
     re.compile(
-        r"(?:ನನ್ನ\s+(?:ಪೂರ್ಣ\s+)?ಹೆಸರು|ಹೆಸರು)\s*(?::|ಇದೆ)?\s*([^\d,;|\n.]{2,60}?)"
-        r"(?=\s*(?:ಆಗಿದೆ|ಇದೆ|ಫೋನ್|ಮೊಬೈಲ್|ಹುಟ್ಟಿದ|ಜನ್ಮ|ಇಮೇಲ್|,|;|\||\n|\.|$))",
+        r"(?:ನನ್ನ\s+(?:ಪೂರ್ಣ\s+)?ಹೆಸರು|ಹೆಸರು)\s*(?::|ಇದೆ)?\s*([^\d,;|\n]{2,80}?)"
+        r"(?=\s*(?:ಆಗಿದೆ|ಇದೆ|ಫೋನ್|ಮೊಬೈಲ್|ಹುಟ್ಟಿದ|ಜನ್ಮ|ಇಮೇಲ್|,|;|\||\n|$))",
     ),
 ]
+_NAME_TRAILING_CLAUSE_RE = re.compile(
+    r"\s+(?:"
+    r"(?:and|but|so)\s+(?:i\b|i'm\b|my\b|we\b|want\b|need\b|would\b|looking\b|book\b|booking\b|schedule\b|please\b|for\b|to\b|dob\b|born\b|date\b|phone\b|mobile\b|number\b|call\b|email\b|here\b).*"
+    r"|for\s+(?:cardiology|general\s+medicine|orthopedics|orthopaedics|dermatology|pediatrics|paediatrics|ent|ophthalmology|neurology|gynecology|gynaecology|dental|an?\s+appointment|consultation|checkup|check-up|follow[\s-]?up|doctor|dr\.?)\b.*"
+    r"|(?:i\s+(?:want|need|would\s+like|am\s+looking|have)|want\s+to\s+book|need\s+an?\s+appointment|book\s+an?\s+appointment|looking\s+for)\b.*"
+    r"|(?:please|kindly|thanks|thank\s+you|sir|ma'am|madam)\b.*"
+    r"|(?:और\s+(?:मुझे|मैं|मेरा|मेरी|हमें|अपॉइंटमेंट|डॉक्टर|जन्म|फ़ोन|फोन|नंबर)|कृपया|धन्यवाद|के\s+लिए|अपॉइंटमेंट\s+चाहिए).*"
+    r"|(?:ಮತ್ತು\s+(?:ನನಗೆ|ನಾನು|ನನ್ನ|ಅಪಾಯಿಂಟ್|ಡಾಕ್ಟರ್|ಜನ್ಮ|ಫೋನ್|ನಂಬರ್)|ದಯವಿಟ್ಟು|ಧನ್ಯವಾದ|ಅಪಾಯಿಂಟ್‌?ಮೆಂಟ್\s+ಬೇಕು).*"
+    r")$",
+    re.IGNORECASE,
+)
+_NAME_DANGLING_CONJUNCTION_RE = re.compile(
+    r"(?:\s+|^)(?:and|or|but|with|और|ಮತ್ತು)\s*$",
+    re.IGNORECASE,
+)
+_NAME_NON_NAME_PREFIX_RE = re.compile(
+    r"^(?:calling|looking|here|trying|booking|wanting|needing|having|suffering|feeling|experiencing|going|coming|returning|a\s+patient|new\s+patient|an?\s+appointment|not\s+sure|sure|ok|okay|yes|no)\b",
+    re.IGNORECASE,
+)
 _LABELED_INVALID_NAME_RE = re.compile(
     r"\b(?:my\s+(?:full\s+)?name\s+is|full\s+name|patient\s+name|name)\s*(?::|=|\bis\b)?\s+([^\s,;|\n]+)",
     re.IGNORECASE,
@@ -496,6 +553,88 @@ def _strip_all_date_spans(text: str, *, include_space_dmy: bool = False) -> str:
     return scrubbed
 
 
+def _extract_spoken_phone_candidate(text: str) -> Optional[str]:
+    """Extract a spoken or mixed spoken+numeric phone candidate (EN/HI/KN) without truncating."""
+    if _CLINICAL_MEASUREMENT_RE.search(text):
+        return None
+    tokens = [tok.strip(".,!?;:()[]") for tok in text.split() if tok.strip(".,!?;:()[]")]
+    if not tokens:
+        return None
+
+    best_digits = ""
+    i = 0
+    while i < len(tokens):
+        run_digits: List[str] = []
+        run_spoken_tokens = 0
+        j = i
+        while j < len(tokens):
+            low = tokens[j].lower()
+            if low in _SPOKEN_MULTIPLIER_MAP and j + 1 < len(tokens):
+                nxt = tokens[j + 1].lower()
+                digit_val = _SPOKEN_PHONE_DIGIT_MAP.get(nxt)
+                if digit_val is None and re.fullmatch(r"\d", nxt):
+                    digit_val = nxt
+                if digit_val is not None:
+                    run_digits.append(digit_val * _SPOKEN_MULTIPLIER_MAP[low])
+                    run_spoken_tokens += 2
+                    j += 2
+                    continue
+                break
+            if low in _SPOKEN_PHONE_DIGIT_MAP:
+                run_digits.append(_SPOKEN_PHONE_DIGIT_MAP[low])
+                run_spoken_tokens += 1
+                j += 1
+                continue
+            if re.fullmatch(r"\+?\d+", tokens[j]):
+                run_digits.append(tokens[j])
+                j += 1
+                continue
+            break
+
+        if run_spoken_tokens > 0 and run_digits:
+            joined = "".join(run_digits)
+            if len(re.sub(r"\D", "", joined)) > len(re.sub(r"\D", "", best_digits)):
+                best_digits = joined
+            i = max(j, i + 1)
+        else:
+            i += 1
+
+    digit_count = len(re.sub(r"\D", "", best_digits))
+    if digit_count >= 7:
+        return best_digits
+    return None
+
+
+def _clean_extracted_name(raw_name: str) -> Tuple[Optional[str], bool]:
+    """Strip conversational trailing clauses while preserving legitimate compound names & initials.
+
+    Returns (cleaned_name_or_none, is_incomplete_conjunction).
+    """
+    candidate = " ".join(raw_name.strip().split())
+    # Strip trailing sentence punctuation, preserving single-letter initial periods like "A."
+    candidate = re.sub(r"[,;:!?]+$", "", candidate).strip()
+    if candidate.endswith(".") and not re.search(r"(?:^|\s)[A-Za-z]\.$", candidate):
+        candidate = candidate[:-1].strip()
+
+    # Cut trailing conversational clauses ("and I want an appointment", "please", "for cardiology")
+    candidate = _NAME_TRAILING_CLAUSE_RE.sub("", candidate).strip()
+    candidate = re.sub(r"[,;:!?]+$", "", candidate).strip()
+    if candidate.endswith(".") and not re.search(r"(?:^|\s)[A-Za-z]\.$", candidate):
+        candidate = candidate[:-1].strip()
+
+    # Check for dangling incomplete conjunction ("My name is Maya and")
+    if _NAME_DANGLING_CONJUNCTION_RE.search(candidate):
+        return None, True
+
+    # Strip trailing Hindi/Kannada copulas if left behind
+    candidate = re.sub(r"\s+(?:है|हैं|हूँ|हूं|ಆಗಿದೆ|ಇದೆ)$", "", candidate).strip()
+
+    if not candidate or _NAME_NON_NAME_PREFIX_RE.match(candidate):
+        return None, False
+
+    return candidate, False
+
+
 def extract_local_demographics(
     user_text: str,
     fsm_state: str = "REGISTERING",
@@ -523,10 +662,10 @@ def extract_local_demographics(
         scrubbed = _blank_span(scrubbed, email_m.span())
 
     # 2. DOB parsing in registration context or when explicitly labeled
-    has_dob_cue = bool(re.search(r"\b(?:dob|date\s+of\s+birth|birth\s+date|born|dd[-/]mm[-/]yyyy)\b", raw, re.IGNORECASE))
-    effective_assume_dmy = assume_dmy or bool(re.search(r"\bdd[-/]mm[-/]yyyy\b", raw, re.IGNORECASE))
+    has_dob_cue = bool(re.search(r"\b(?:dob|date\s+of\s+birth|birth\s+date|born|dd[-/.]mm[-/.]yyyy)\b", raw, re.IGNORECASE))
+    effective_assume_dmy = assume_dmy or bool(re.search(r"\bdd[-/.]mm[-/.]yyyy\b", raw, re.IGNORECASE))
     dob_error_span: Optional[Tuple[int, int]] = None
-    if fsm_state in {"REGISTERING", "IDENTIFYING"} or has_dob_cue:
+    if fsm_state in {"REGISTERING", "IDENTIFYING", "CONFIRMING_REGISTRATION"} or has_dob_cue:
         dob_res = parse_dob_indian(raw, assume_dmy=effective_assume_dmy)
         if dob_res.iso_date:
             result.dob = dob_res.iso_date
@@ -551,19 +690,30 @@ def extract_local_demographics(
     # 3. Phone extraction from date-free & email-free text
     phone_candidate: Optional[str] = None
     phone_span: Optional[Tuple[int, int]] = None
+    is_clinical_statement = bool(_CLINICAL_MEASUREMENT_RE.search(scrubbed))
 
     labeled_phone_m = _LABELED_PHONE_RE.search(scrubbed)
     if labeled_phone_m:
         phone_candidate = labeled_phone_m.group(1).strip()
         phone_span = labeled_phone_m.span(1)
-    else:
+    elif not is_clinical_statement:
         standalone_m = _STANDALONE_PHONE_RE.search(scrubbed)
         if standalone_m:
             phone_candidate = standalone_m.group(1).strip()
             phone_span = standalone_m.span(1)
-        elif re.fullmatch(r"[\d\s\-()+]{3,20}", scrubbed.strip()) and any(ch.isdigit() for ch in scrubbed):
-            # Standalone invalid numeric input during registration (e.g. "123")
-            phone_candidate = scrubbed.strip()
+        else:
+            spoken_phone = _extract_spoken_phone_candidate(scrubbed)
+            if spoken_phone:
+                phone_candidate = spoken_phone
+            elif (
+                re.fullmatch(r"[\d\s\-()+]{3,24}[.,!?]?", scrubbed.strip())
+                and any(ch.isdigit() for ch in scrubbed)
+                and not result.dob
+                and not result.dob_ambiguous
+                and "dob" not in result.validation_errors
+            ):
+                # Standalone invalid numeric input during registration (e.g. "123", "990000772", "99000077221.")
+                phone_candidate = scrubbed.strip()
 
     if phone_candidate:
         try:
@@ -573,15 +723,23 @@ def extract_local_demographics(
         if phone_span:
             scrubbed = _blank_span(scrubbed, phone_span)
 
-    # 4. Full name extraction supporting common expressions
+    # 4. Full name extraction supporting common expressions while stripping trailing conversational clauses
     matched_name = False
     for name_pat in _NAME_EXPRESSIONS:
         name_m = name_pat.search(scrubbed)
         if name_m:
-            candidate_name = name_m.group(1).strip()
+            raw_candidate_name = name_m.group(1).strip()
+            cleaned_name, is_incomplete = _clean_extracted_name(raw_candidate_name)
+            if is_incomplete:
+                matched_name = True
+                if "full_name" not in result.validation_errors:
+                    result.validation_errors.append("full_name")
+                break
+            if not cleaned_name:
+                continue
             matched_name = True
             try:
-                result.full_name = normalize_full_name(candidate_name)
+                result.full_name = normalize_full_name(cleaned_name)
             except HTTPException:
                 result.validation_errors.append("full_name")
             break

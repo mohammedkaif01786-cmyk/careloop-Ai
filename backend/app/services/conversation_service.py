@@ -974,7 +974,12 @@ def process_conversation_turn(
         collected = session.get("collected_slots") or {}
         if not session.get("patient_id") and session["fsm_state"] in {"REGISTERING", "IDENTIFYING"}:
             missing_reg = [f for f in ("full_name", "dob", "phone") if not collected.get(f)]
-            repeat_msg = _format_patient_registration_prompt(missing_reg, [], lang=lang)
+            repeat_msg = _format_patient_registration_prompt(
+                missing_reg,
+                [],
+                lang=lang,
+                collected_fields=collected,
+            )
         elif stage == "DEPARTMENT_SELECTION":
             dept_choices = localize_department_choices(lang)
             repeat_msg = localize_template(lang, "dept_selection", departments=dept_choices) or (
@@ -1262,8 +1267,9 @@ def process_conversation_turn(
     existing_slots = dict(session.get("collected_slots") or {})
     dmy_established = (
         bool(existing_slots.get("dob_format_established"))
+        or session["fsm_state"] in {"REGISTERING", "CONFIRMING_REGISTRATION"}
         or req.registration_data is not None
-        or bool(re.search(r"\bdd[-/]mm[-/]yyyy\b", req.message or "", re.IGNORECASE))
+        or bool(re.search(r"\bdd[-/.]mm[-/.]yyyy\b", req.message or "", re.IGNORECASE))
     )
     local_demo = extract_local_demographics(
         req.message,
@@ -1434,43 +1440,44 @@ def process_conversation_turn(
             elif target_fsm in {"GREETING", "IDENTIFYING"} and fresh.get("patient_id"):
                 target_fsm = "SLOT_SELECTION"
 
-            # Merge validated fields incrementally (never overwrite valid patient_id or bypass VAE)
+            # Merge validated fields incrementally (never overwrite an already-verified patient_id context or bypass VAE)
             validation_errors: List[str] = list(pre_validation_errors)
-            if extracted.full_name:
-                try:
-                    new_slots["full_name"] = normalize_full_name(extracted.full_name)
-                    progress_made = True
-                except HTTPException:
-                    if "full_name" not in validation_errors:
-                        validation_errors.append("full_name")
-
-            if extracted.dob:
-                try:
-                    parsed_dob = date.fromisoformat(extracted.dob.strip())
-                    validate_dob(parsed_dob)
-                    new_slots["dob"] = parsed_dob.isoformat()
-                    progress_made = True
-                except (ValueError, HTTPException):
-                    if "dob" not in validation_errors:
-                        validation_errors.append("dob")
-
-            if extracted.phone:
-                try:
-                    new_slots["phone"] = normalize_synthetic_phone(extracted.phone)
-                    progress_made = True
-                except HTTPException:
-                    if "phone" not in validation_errors:
-                        validation_errors.append("phone")
-
-            if extracted.email:
-                try:
-                    norm_email = normalize_email(extracted.email)
-                    if norm_email:
-                        new_slots["email"] = norm_email
+            if not fresh.get("patient_id"):
+                if extracted.full_name:
+                    try:
+                        new_slots["full_name"] = normalize_full_name(extracted.full_name)
                         progress_made = True
-                except HTTPException:
-                    if "email" not in validation_errors:
-                        validation_errors.append("email")
+                    except HTTPException:
+                        if "full_name" not in validation_errors:
+                            validation_errors.append("full_name")
+
+                if extracted.dob:
+                    try:
+                        parsed_dob = date.fromisoformat(extracted.dob.strip())
+                        validate_dob(parsed_dob)
+                        new_slots["dob"] = parsed_dob.isoformat()
+                        progress_made = True
+                    except (ValueError, HTTPException):
+                        if "dob" not in validation_errors:
+                            validation_errors.append("dob")
+
+                if extracted.phone:
+                    try:
+                        new_slots["phone"] = normalize_synthetic_phone(extracted.phone)
+                        progress_made = True
+                    except HTTPException:
+                        if "phone" not in validation_errors:
+                            validation_errors.append("phone")
+
+                if extracted.email:
+                    try:
+                        norm_email = normalize_email(extracted.email)
+                        if norm_email:
+                            new_slots["email"] = norm_email
+                            progress_made = True
+                    except HTTPException:
+                        if "email" not in validation_errors:
+                            validation_errors.append("email")
 
             dept = _normalize_department(extracted.specialty)
             if dept:
@@ -1517,15 +1524,36 @@ def process_conversation_turn(
                 ):
                     new_slots["dob_format_established"] = True
 
+            # Invalidate any stale pending registration confirmation proposal/token when pending details change
+            invalidated_stale_reg = (
+                fresh["fsm_state"] == "CONFIRMING_REGISTRATION"
+                and not fresh.get("patient_id")
+                and (progress_made or bool(validation_errors))
+            )
+            if invalidated_stale_reg:
+                cur.execute(
+                    """
+                    UPDATE verified_actions
+                    SET status = 'rejected',
+                        error_code = 'details_updated',
+                        completed_at = now()
+                    WHERE session_id = %s
+                      AND action_type = 'register_patient'
+                      AND status = 'pending'
+                    """,
+                    (str(session_id),),
+                )
+
             cur.execute(
                 """
                 UPDATE conversation_sessions
                 SET fsm_state = %s,
                     collected_slots = %s::jsonb,
+                    pending_action = CASE WHEN %s THEN NULL ELSE pending_action END,
                     updated_at = now()
                 WHERE id = %s
                 """,
-                (target_fsm, json.dumps(new_slots), str(session_id)),
+                (target_fsm, json.dumps(new_slots), invalidated_stale_reg, str(session_id)),
             )
             step_ledger = append_ledger_event(
                 conn,
@@ -1591,7 +1619,7 @@ def process_conversation_turn(
     # 8. Deterministic stage progression: Registration Proposal vs Availability vs Booking Proposal
     if not fresh.get("patient_id"):
         missing_reg = [f for f in ("full_name", "dob", "phone") if not new_slots.get(f)]
-        if not missing_reg:
+        if not missing_reg and not validation_errors:
             reg_prop = propose_patient_registration(
                 fresh,
                 PatientRegisterProposeRequest(

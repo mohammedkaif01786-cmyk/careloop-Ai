@@ -97,12 +97,42 @@ export function StageActionPanel({
     );
   }, [ui.actions.defaultPreferredDate]);
 
+  const collectedFields = lastResponse?.collected_fields ?? {};
+  const collectedFullName =
+    typeof collectedFields.full_name === "string" ? collectedFields.full_name : "";
+  const collectedDobDisplay =
+    typeof collectedFields.dob === "string" && collectedFields.dob.trim()
+      ? formatDateDDMMYYYY(collectedFields.dob)
+      : "";
+  const collectedPhone =
+    typeof collectedFields.phone === "string" ? collectedFields.phone : "";
+  const collectedEmail =
+    typeof collectedFields.email === "string" ? collectedFields.email : "";
+
+  // Reset form cleanly when switching session or active family patient context (never leak across contexts)
   useEffect(() => {
-    setFullName("");
-    setDob("");
-    setPhone("");
-    setEmail("");
+    setFullName(collectedFullName);
+    setDob(collectedDobDisplay);
+    setPhone(collectedPhone);
+    setEmail(collectedEmail);
   }, [sessionId, activeContextId]);
+
+  // Pre-populate collected registration fields so patients can review and edit without restarting
+  useEffect(() => {
+    if (collectedFullName) setFullName(collectedFullName);
+  }, [collectedFullName]);
+
+  useEffect(() => {
+    if (collectedDobDisplay) setDob(collectedDobDisplay);
+  }, [collectedDobDisplay]);
+
+  useEffect(() => {
+    if (collectedPhone) setPhone(collectedPhone);
+  }, [collectedPhone]);
+
+  useEffect(() => {
+    if (collectedEmail) setEmail(collectedEmail);
+  }, [collectedEmail]);
 
   const formatFriendlyField = (key: string): string =>
     ui.actions.fieldLabels[key] ?? formatSummaryLabel(key);
