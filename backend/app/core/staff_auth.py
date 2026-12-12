@@ -30,10 +30,17 @@ RECEPTIONIST_PERMISSIONS: FrozenSet[str] = frozenset(
         "record_followup_provenance",
         "issue_synthetic_access_code",
         "assist_followup_rebooking",
+        "view_lab_reports",
     }
 )
 
-SUPERVISOR_PERMISSIONS: FrozenSet[str] = RECEPTIONIST_PERMISSIONS | frozenset(
+CLINICAL_LAB_PERMISSIONS: FrozenSet[str] = RECEPTIONIST_PERMISSIONS | frozenset(
+    {
+        "update_lab_report_status",
+    }
+)
+
+SUPERVISOR_PERMISSIONS: FrozenSet[str] = CLINICAL_LAB_PERMISSIONS | frozenset(
     {
         "view_all_queues",
         "view_recoveries",
@@ -52,8 +59,8 @@ SUPERVISOR_PERMISSIONS: FrozenSet[str] = RECEPTIONIST_PERMISSIONS | frozenset(
 
 ROLE_PERMISSIONS: Dict[str, FrozenSet[str]] = {
     "receptionist": RECEPTIONIST_PERMISSIONS,
-    "nurse": RECEPTIONIST_PERMISSIONS,
-    "clinician": RECEPTIONIST_PERMISSIONS,
+    "nurse": CLINICAL_LAB_PERMISSIONS,
+    "clinician": CLINICAL_LAB_PERMISSIONS,
     "supervisor": SUPERVISOR_PERMISSIONS,
     "admin": SUPERVISOR_PERMISSIONS,
 }

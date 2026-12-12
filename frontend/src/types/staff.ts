@@ -338,3 +338,26 @@ export interface StaffKnowledgeCatalogResponse {
   total_entries: number;
   entries: StaffKnowledgeEntrySummary[];
 }
+
+export interface LabReportStatusEventItem {
+  event_id: string;
+  report_id: string;
+  previous_status?: string | null;
+  new_status: string;
+  expected_available_at_ist?: string | null;
+  reason?: string | null;
+  actor_type: string;
+  actor_id: string;
+  created_at_utc: string;
+  created_at_ist: string;
+}
+
+export interface StaffLabReportsResponse {
+  total: number;
+  items: import("./api").LabReportItem[];
+}
+
+export interface StaffLabReportDetailResponse {
+  report: import("./api").LabReportItem;
+  history: LabReportStatusEventItem[];
+}

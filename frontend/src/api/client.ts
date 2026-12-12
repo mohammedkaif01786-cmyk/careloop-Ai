@@ -16,6 +16,7 @@ import type {
   KnowledgeQueryResponse,
   NotificationInboxResponse,
   NotificationPreferenceResponse,
+  PatientLabReportsResponse,
   PatientNotificationItem,
   SessionCreateRequest,
   SessionCreateResponse,
@@ -621,6 +622,22 @@ export const careloopApi = {
       `/bookings/modifications/${encodeURIComponent(operationId)}?session_id=${encodeURIComponent(sessionId)}`,
       { method: "GET", headers: { "X-Session-Token": sessionToken } },
     );
+    return data;
+  },
+
+  async listMyLabReports(
+    sessionId: string,
+    sessionToken: string,
+    preferredLanguage = "en-IN",
+  ): Promise<PatientLabReportsResponse> {
+    const q = new URLSearchParams({
+      session_id: sessionId,
+      preferred_language: preferredLanguage,
+    });
+    const { data } = await requestJson<PatientLabReportsResponse>(`/lab-reports?${q.toString()}`, {
+      method: "GET",
+      headers: { "X-Session-Token": sessionToken },
+    });
     return data;
   },
 };

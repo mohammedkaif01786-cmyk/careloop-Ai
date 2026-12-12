@@ -4,6 +4,7 @@ import { AppointmentManagementCard } from "../components/AppointmentManagementCa
 import { EmergencyGuidanceBanner } from "../components/EmergencyGuidanceBanner";
 import { HospitalInfoCard } from "../components/HospitalInfoCard";
 import { JourneyProgress } from "../components/JourneyProgress";
+import { MyReportsCard } from "../components/MyReportsCard";
 import { PatientLifecyclePanel } from "../components/PatientLifecyclePanel";
 import { RecoveryAndSessionDrawer } from "../components/RecoveryAndSessionDrawer";
 import { RequestJourneyTimeline } from "../components/RequestJourneyTimeline";
@@ -2737,6 +2738,21 @@ export function PatientPortalPage({
                 text: modReceipt.message,
               });
             }}
+          />
+
+          {/* Authorized My Reports (Synthetic Laboratory Status) */}
+          <MyReportsCard
+            sessionId={sessionId}
+            sessionToken={sessionToken}
+            patientId={
+              lastTurnResponse?.session_state.patient_id ??
+              activeContext?.patient_id ??
+              sessionStatus?.patient_id ??
+              null
+            }
+            activeContextId={activeContext?.context_id ?? null}
+            locale={speechLocale}
+            isLockedClinical={isLockedClinical}
           />
 
           {/* Guided Action Cards (Consent, Registration, Slots, Confirmation, Receipt) */}

@@ -19,6 +19,8 @@ import type {
   StaffHandoffDetailResponse,
   StaffHandoffTicketItem,
   StaffKnowledgeCatalogResponse,
+  StaffLabReportDetailResponse,
+  StaffLabReportsResponse,
   StaffRecoveryDetailResponse,
   StaffRecoveryListResponse,
   StaffSlaSummaryResponse,
@@ -83,6 +85,11 @@ export function StaffDashboardPage() {
   const [auditList, setAuditList] = useState<StaffAuditListResponse | null>(null);
   const [knowledgeCatalog, setKnowledgeCatalog] =
     useState<StaffKnowledgeCatalogResponse | null>(null);
+  const [labReports, setLabReports] = useState<StaffLabReportsResponse | null>(null);
+  const [labStatusFilter, setLabStatusFilter] = useState("");
+  const [selectedLabReport, setSelectedLabReport] =
+    useState<StaffLabReportDetailResponse | null>(null);
+  const [labDelayReason, setLabDelayReason] = useState("");
 
   const [followupList, setFollowupList] = useState<FollowupItem[]>([]);
   const [followupAnalytics, setFollowupAnalytics] = useState<FollowupAnalyticsSummary | null>(null);
@@ -215,6 +222,13 @@ export function StaffDashboardPage() {
         const kbRes = await staffApi.listKnowledgeCatalog(token);
         if (reqId !== loadSeqRef.current) return;
         setKnowledgeCatalog(kbRes);
+      } else if (activeTab === "lab_reports" && hasStaffPermission(freshMe, "view_lab_reports")) {
+        const labRes = await staffApi.listLabReports(token, {
+          status: labStatusFilter || undefined,
+          limit: 50,
+        });
+        if (reqId !== loadSeqRef.current) return;
+        setLabReports(labRes);
       }
       setLastRefreshedAt(new Date().toISOString());
     } catch (err) {
@@ -1384,6 +1398,143 @@ export function StaffDashboardPage() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "lab_reports" && (
+          <div className="staff-section-stack">
+            <div className="filter-row" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+              <select
+                value={labStatusFilter}
+                onChange={(e) => setLabStatusFilter(e.target.value)}
+                aria-label="Filter laboratory reports by status"
+              >
+                <option value="">All Statuses</option>
+                <option value="ordered">Ordered</option>
+                <option value="sample_collected">Sample Collected</option>
+                <option value="processing">Processing</option>
+                <option value="ready">Ready</option>
+                <option value="delayed">Delayed</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+              <button type="button" className="btn btn-secondary" onClick={() => void refreshActiveTab()}>
+                Apply Filter
+              </button>
+              <span className="kv-chip">Synthetic Demo Lab Statuses Only (Zero Clinical Values)</span>
+            </div>
+
+            {!labReports || labReports.items.length === 0 ? (
+              <div className="empty-box">No synthetic laboratory reports found in your authorized clinic scope.</div>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Reference</th>
+                      <th>Patient</th>
+                      <th>Test</th>
+                      <th>Clinic</th>
+                      <th>Status</th>
+                      <th>Expected / Ready (IST)</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {labReports.items.map((rep) => (
+                      <tr key={rep.report_id}>
+                        <td><code>{rep.report_reference}</code></td>
+                        <td>{rep.patient_name ?? rep.patient_id.slice(0, 8)}</td>
+                        <td><strong>{rep.test_name}</strong></td>
+                        <td>{rep.clinic_name}</td>
+                        <td><strong>{rep.status}</strong></td>
+                        <td>
+                          {rep.status === "ready"
+                            ? rep.ready_at_ist ?? "—"
+                            : rep.expected_available_at_ist ?? "Unavailable"}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={actionBusy}
+                            onClick={async () => {
+                              if (!token) return;
+                              const det = await staffApi.getLabReportDetail(token, rep.report_id);
+                              setSelectedLabReport(det);
+                              setLabDelayReason(det.report.delay_reason ?? "");
+                            }}
+                          >
+                            Inspect / Update
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {selectedLabReport && (
+              <div className="stage-box" style={{ marginTop: "0.75rem" }}>
+                <h3>
+                  {selectedLabReport.report.test_name} ({selectedLabReport.report.report_reference}) —{" "}
+                  {selectedLabReport.report.status}
+                </h3>
+                {hasStaffPermission(staff, "update_lab_report_status") && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.6rem", alignItems: "center" }}>
+                    <input
+                      type="text"
+                      placeholder="Delay reason (required if marking delayed)"
+                      value={labDelayReason}
+                      onChange={(e) => setLabDelayReason(e.target.value)}
+                      disabled={actionBusy}
+                    />
+                    {(["sample_collected", "processing", "ready", "delayed", "cancelled"] as const).map((nextSt) => (
+                      <button
+                        key={nextSt}
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={actionBusy || selectedLabReport.report.status === nextSt}
+                        onClick={async () => {
+                          if (!token) return;
+                          setActionBusy(true);
+                          setErrorBanner(null);
+                          try {
+                            const updated = await staffApi.updateLabReportStatus(
+                              token,
+                              selectedLabReport.report.report_id,
+                              {
+                                new_status: nextSt,
+                                reason: labDelayReason.trim() || null,
+                                expected_version: selectedLabReport.report.version,
+                              },
+                            );
+                            setSelectedLabReport(updated);
+                            setNoticeBanner(`Report ${updated.report.report_reference} updated to ${updated.report.status}.`);
+                            void refreshActiveTab();
+                          } catch (err) {
+                            setErrorBanner(err instanceof ApiClientError ? err.message : "Status update failed.");
+                          } finally {
+                            setActionBusy(false);
+                          }
+                        }}
+                      >
+                        Mark {nextSt.replace("_", " ")}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <strong>Immutable Status Audit History ({selectedLabReport.history.length})</strong>
+                <ul>
+                  {selectedLabReport.history.map((ev) => (
+                    <li key={ev.event_id} className="muted-caption">
+                      {ev.created_at_ist}: {ev.previous_status ?? "created"} → <strong>{ev.new_status}</strong> ({ev.actor_type}
+                      {ev.reason ? ` — ${ev.reason}` : ""})
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>

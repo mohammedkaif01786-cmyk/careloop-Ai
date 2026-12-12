@@ -15,6 +15,8 @@ import type {
   StaffHandoffListResponse,
   StaffHandoffTicketItem,
   StaffKnowledgeCatalogResponse,
+  StaffLabReportDetailResponse,
+  StaffLabReportsResponse,
   StaffProfile,
   StaffRecoveryDetailResponse,
   StaffRecoveryListResponse,
@@ -399,6 +401,40 @@ export const staffApi = {
     return staffRequest<StaffKnowledgeCatalogResponse>("/staff/knowledge", {
       method: "GET",
       token,
+    });
+  },
+
+  listLabReports(
+    token: string,
+    params: { status?: string; limit?: number } = {},
+  ): Promise<StaffLabReportsResponse> {
+    return staffRequest<StaffLabReportsResponse>(`/staff/lab-reports${buildQuery(params)}`, {
+      method: "GET",
+      token,
+    });
+  },
+
+  getLabReportDetail(token: string, reportId: string): Promise<StaffLabReportDetailResponse> {
+    return staffRequest<StaffLabReportDetailResponse>(`/staff/lab-reports/${reportId}`, {
+      method: "GET",
+      token,
+    });
+  },
+
+  updateLabReportStatus(
+    token: string,
+    reportId: string,
+    payload: {
+      new_status: string;
+      expected_available_at?: string | null;
+      reason?: string | null;
+      expected_version?: number;
+    },
+  ): Promise<StaffLabReportDetailResponse> {
+    return staffRequest<StaffLabReportDetailResponse>(`/staff/lab-reports/${reportId}`, {
+      method: "PATCH",
+      token,
+      body: JSON.stringify(payload),
     });
   },
 };

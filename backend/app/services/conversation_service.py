@@ -44,6 +44,12 @@ from app.services.hospital_knowledge_service import (
     is_hospital_knowledge_intent,
     resolve_hospital_knowledge,
 )
+from app.services.lab_report_service import (
+    build_grounded_lab_report_reply,
+    is_lab_interpretation_request,
+    is_lab_report_intent,
+    list_authorized_patient_reports,
+)
 from app.services.localization import (
     detect_lifecycle_intent,
     extract_multilingual_department,
@@ -1116,6 +1122,57 @@ def process_conversation_turn(
                     is_locked_clinical=False,
                 ),
                 nlu_status="not_invoked_appointment_modification",
+            )
+        )
+
+    # 5c. Grounded Laboratory Report Status Gate (runs AFTER clinical lock & clinical safety)
+    if (
+        not req.confirmation_token
+        and req.registration_data is None
+        and req.selected_schedule_slot_id is None
+        and (is_lab_interpretation_request(req.message) or is_lab_report_intent(req.message))
+    ):
+        collected = dict(session.get("collected_slots") or {})
+        stage = map_workflow_stage(session["fsm_state"], collected)
+        if is_lab_interpretation_request(req.message):
+            msg, next_act = build_grounded_lab_report_reply(req.message, [], preferred_language=lang)
+        elif not session.get("patient_id"):
+            msg = (
+                "Before I can check laboratory report status, please complete returning-patient verification "
+                "or patient registration first. A phone number or report reference alone cannot authorize report lookup."
+                if lang == "en-IN"
+                else (
+                    "लैब रिपोर्ट की स्थिति जांचने से पहले कृपया मरीज सत्यापन या पंजीकरण पूरा करें।"
+                    if lang == "hi-IN"
+                    else "ಲ್ಯಾಬ್ ವರದಿ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸುವ ಮೊದಲು ದಯವಿಟ್ಟು ರೋಗಿ ಪರಿಶೀಲನೆ ಅಥವಾ ನೋಂದಣಿ ಪೂರ್ಣಗೊಳಿಸಿ."
+                )
+            )
+            next_act = "verify_patient_before_report_lookup"
+        else:
+            lab_res = list_authorized_patient_reports(session=session, preferred_language=lang)
+            msg, next_act = build_grounded_lab_report_reply(
+                req.message,
+                lab_res.reports,
+                preferred_language=lang,
+            )
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=msg,
+                session_state=SessionStageInfo(
+                    fsm_state=session["fsm_state"],
+                    workflow_stage=stage,  # type: ignore[arg-type]
+                    consent_status=session["consent_status"],
+                    patient_id=session.get("patient_id"),
+                    last_checkpoint_seq=session["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(collected),
+                missing_fields=_missing_fields_for_stage(stage, collected, session["consent_status"]),
+                permitted_next_action=next_act,
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status="not_invoked_lab_report_status",
             )
         )
 

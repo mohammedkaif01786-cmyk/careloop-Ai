@@ -17,6 +17,11 @@ from app.core.staff_auth import (
     require_staff_permission,
 )
 from app.schemas.knowledge import StaffKnowledgeCatalogResponse
+from app.schemas.lab_reports import (
+    StaffLabReportDetailResponse,
+    StaffLabReportsResponse,
+    StaffLabReportUpdateRequest,
+)
 from app.schemas.lifecycle import (
     ConsultationCompleteRequest,
     DemoReminderTriggerRequest,
@@ -63,6 +68,11 @@ from app.services.followup_service import (
     mark_appointment_consultation_completed,
 )
 from app.services.hospital_knowledge_service import get_staff_knowledge_catalog
+from app.services.lab_report_service import (
+    get_staff_lab_report_detail,
+    list_staff_lab_reports,
+    update_staff_lab_report_status,
+)
 from app.services.patient_context_service import (
     issue_patient_access_credential_in_tx,
     revoke_patient_access_credential,
@@ -570,3 +580,36 @@ def list_staff_knowledge_catalog(
 ) -> StaffKnowledgeCatalogResponse:
     """Authorized read-only visibility of grounded hospital knowledge entries, versions & categories."""
     return get_staff_knowledge_catalog()
+
+
+@router.get("/lab-reports", response_model=StaffLabReportsResponse)
+def list_staff_lab_reports_endpoint(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=100),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_lab_reports")),
+) -> StaffLabReportsResponse:
+    """List synthetic laboratory report statuses scoped to authorized staff clinic(s)."""
+    return list_staff_lab_reports(actor=staff, status_filter=status_filter, limit=limit)
+
+
+@router.get("/lab-reports/{report_id}", response_model=StaffLabReportDetailResponse)
+def get_staff_lab_report_detail_endpoint(
+    report_id: UUID,
+    staff: StaffPrincipal = Depends(require_staff_permission("view_lab_reports")),
+) -> StaffLabReportDetailResponse:
+    """Retrieve single laboratory report + immutable status-transition history within clinic scope."""
+    return get_staff_lab_report_detail(actor=staff, report_id=report_id)
+
+
+@router.patch(
+    "/lab-reports/{report_id}",
+    response_model=StaffLabReportDetailResponse,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def update_staff_lab_report_endpoint(
+    report_id: UUID,
+    payload: StaffLabReportUpdateRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("update_lab_report_status")),
+) -> StaffLabReportDetailResponse:
+    """Update a synthetic laboratory report status with RBAC, clinic isolation, and immutable audit trail."""
+    return update_staff_lab_report_status(actor=staff, report_id=report_id, req=payload)

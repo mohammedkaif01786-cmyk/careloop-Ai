@@ -517,6 +517,46 @@ export interface AppointmentModificationOperationResponse {
   message: string;
 }
 
+export type LabReportStatus =
+  | "ordered"
+  | "sample_collected"
+  | "processing"
+  | "ready"
+  | "delayed"
+  | "cancelled";
+
+export interface LabReportItem {
+  report_id: string;
+  report_reference: string;
+  patient_id: string;
+  patient_name?: string | null;
+  patient_mrn?: string | null;
+  clinic_id: string;
+  clinic_name: string;
+  test_name: string;
+  collected_at_utc?: string | null;
+  collected_at_ist?: string | null;
+  status: LabReportStatus;
+  expected_available_at_utc?: string | null;
+  expected_available_at_ist?: string | null;
+  ready_at_utc?: string | null;
+  ready_at_ist?: string | null;
+  delay_reason?: string | null;
+  collection_instructions: string;
+  updated_by_staff_id?: string | null;
+  version: number;
+  is_synthetic: boolean;
+  updated_at_utc: string;
+  updated_at_ist: string;
+}
+
+export interface PatientLabReportsResponse {
+  patient_id: string;
+  total: number;
+  synthetic_demo_notice: string;
+  reports: LabReportItem[];
+}
+
 export interface ConversationTurnRequest {
   session_id: string;
   message: string;
