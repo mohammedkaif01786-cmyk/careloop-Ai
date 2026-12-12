@@ -2,6 +2,7 @@ import type { StaffProfile } from "../types/staff";
 
 export type StaffDashboardTabId =
   | "overview"
+  | "conversations"
   | "appointments"
   | "followups"
   | "recoveries"
@@ -22,6 +23,7 @@ export interface StaffTabDefinition {
 
 export const STAFF_DASHBOARD_TABS: readonly StaffTabDefinition[] = [
   { id: "overview", label: "Overview" },
+  { id: "conversations", label: "Conversations", requiredPermission: "view_conversations_metadata" },
   { id: "appointments", label: "Appointments", requiredPermission: "view_appointments" },
   { id: "followups", label: "Follow-Ups & Reminders", requiredPermission: "view_followups" },
   { id: "recoveries", label: "Recovery Monitor", requiredPermission: "view_recoveries" },

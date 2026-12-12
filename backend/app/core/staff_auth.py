@@ -31,6 +31,9 @@ RECEPTIONIST_PERMISSIONS: FrozenSet[str] = frozenset(
         "issue_synthetic_access_code",
         "assist_followup_rebooking",
         "view_lab_reports",
+        "view_operations_overview",
+        "view_conversations_metadata",
+        "view_knowledge",
     }
 )
 
@@ -54,6 +57,9 @@ SUPERVISOR_PERMISSIONS: FrozenSet[str] = CLINICAL_LAB_PERMISSIONS | frozenset(
         "manage_followup_intervention",
         "trigger_demo_reminders",
         "revoke_access_credentials",
+        "edit_knowledge_draft",
+        "publish_knowledge",
+        "archive_knowledge",
     }
 )
 

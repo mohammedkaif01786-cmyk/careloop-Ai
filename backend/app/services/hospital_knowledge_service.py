@@ -309,22 +309,45 @@ def _build_entry_response(
     entry: Dict[str, Any],
     preferred_language: str,
 ) -> KnowledgeQueryResponse:
-    answer_text, answered_lang, fallback_used = _render_entry_answer(entry, preferred_language)
+    effective_entry: Dict[str, Any] = dict(entry)
+    try:
+        from app.services.staff_ops_service import get_published_kb_override
+
+        published_override = get_published_kb_override(entry["entry_id"])
+    except Exception:
+        published_override = None
+
+    if published_override and isinstance(published_override.get("answers_json"), dict):
+        merged_answers = dict(entry.get("answers") or {})
+        merged_answers.update(
+            {
+                k: str(v)
+                for k, v in published_override["answers_json"].items()
+                if isinstance(v, str) and v.strip()
+            }
+        )
+        effective_entry["answers"] = merged_answers
+        effective_entry["version"] = f"db-v{published_override['version_number']}"
+        effective_entry["review_status"] = "staff_published_synthetic_demo"
+        if published_override.get("source_reference"):
+            effective_entry["source_reference"] = published_override["source_reference"]
+
+    answer_text, answered_lang, fallback_used = _render_entry_answer(effective_entry, preferred_language)
     return KnowledgeQueryResponse(
         answer=answer_text,
         metadata=KnowledgeAnswerMetadata(
             status="answered",
-            entry_id=entry["entry_id"],
-            clinic_id=entry["clinic_id"],
-            clinic_name=entry["clinic_name"],
-            department=entry["department"],
-            category=entry["category"],
-            source_reference=entry["source_reference"],
-            version=entry.get("version", kb["kb_version"]),
-            review_status=entry.get("review_status", "synthetic_demo_fixture"),
-            effective_date=entry.get("effective_date", kb["effective_date"]),
-            escalation_destination=entry.get("escalation_destination", "RECEPTION"),
-            is_synthetic_demo=bool(entry.get("is_synthetic_demo", True)),
+            entry_id=effective_entry["entry_id"],
+            clinic_id=effective_entry["clinic_id"],
+            clinic_name=effective_entry["clinic_name"],
+            department=effective_entry["department"],
+            category=effective_entry["category"],
+            source_reference=effective_entry["source_reference"],
+            version=effective_entry.get("version", kb["kb_version"]),
+            review_status=effective_entry.get("review_status", "synthetic_demo_fixture"),
+            effective_date=effective_entry.get("effective_date", kb["effective_date"]),
+            escalation_destination=effective_entry.get("escalation_destination", "RECEPTION"),
+            is_synthetic_demo=bool(effective_entry.get("is_synthetic_demo", True)),
             translation_fallback_used=fallback_used,
             answered_language=answered_lang,
         ),

@@ -11,6 +11,9 @@ import { StaffHandoffWorkspace } from "../components/staff/StaffHandoffWorkspace
 import type {
   FollowupAnalyticsSummary,
   IssuePatientAccessCredentialResponse,
+  KnowledgeRevisionListResponse,
+  MonitoredConversationDetailResponse,
+  MonitoredConversationListResponse,
   StaffAnalyticsResponse,
   StaffAppointmentItem,
   StaffAuditListResponse,
@@ -27,6 +30,8 @@ import type {
   StaffRecoveryListResponse,
   StaffSlaSummaryResponse,
   StaffWorkloadResponse,
+  UnifiedOperationsOverviewResponse,
+  UnifiedWorkQueueResponse,
 } from "../types/staff";
 import type { FollowupItem } from "../types/api";
 import { formatIstTimestamp } from "../utils/requestJourneyModel.ts";
@@ -98,6 +103,27 @@ export function StaffDashboardPage() {
   const [selectedCallback, setSelectedCallback] = useState<StaffCallbackDetailResponse | null>(null);
   const [cbOutcomeNotes, setCbOutcomeNotes] = useState("");
 
+  // Phase 6 — Unified Operations Overview, Priority Work Queue, Conversation Monitoring & Versioned KB
+  const [opsOverview, setOpsOverview] = useState<UnifiedOperationsOverviewResponse | null>(null);
+  const [workQueue, setWorkQueue] = useState<UnifiedWorkQueueResponse | null>(null);
+  const [wqDeptFilter, setWqDeptFilter] = useState("");
+  const [wqPriorityFilter, setWqPriorityFilter] = useState("");
+  const [wqAssignFilter, setWqAssignFilter] = useState<"" | "assigned" | "unassigned">("");
+  const [conversationsList, setConversationsList] =
+    useState<MonitoredConversationListResponse | null>(null);
+  const [convStateFilter, setConvStateFilter] = useState("");
+  const [convLangFilter, setConvLangFilter] = useState("");
+  const [selectedConversation, setSelectedConversation] =
+    useState<MonitoredConversationDetailResponse | null>(null);
+  const [kbRevisions, setKbRevisions] = useState<KnowledgeRevisionListResponse | null>(null);
+  const [kbDraftKey, setKbDraftKey] = useState("KB-VISIT-HOURS-GENERAL");
+  const [kbDraftDept, setKbDraftDept] = useState("Reception");
+  const [kbDraftCat, setKbDraftCat] = useState("visiting_hours");
+  const [kbDraftTitle, setKbDraftTitle] = useState("");
+  const [kbDraftEn, setKbDraftEn] = useState("");
+  const [kbDraftSummary, setKbDraftSummary] = useState("");
+  const [kbPublishConfirmId, setKbPublishConfirmId] = useState<string | null>(null);
+
   const [followupList, setFollowupList] = useState<FollowupItem[]>([]);
   const [followupAnalytics, setFollowupAnalytics] = useState<FollowupAnalyticsSummary | null>(null);
   const [followupBucket, setFollowupBucket] = useState("");
@@ -156,9 +182,30 @@ export function StaffDashboardPage() {
       });
 
       if (activeTab === "overview") {
-        const res = await staffApi.getSummary(token);
+        const [res, opsRes, wqRes] = await Promise.all([
+          staffApi.getSummary(token),
+          hasStaffPermission(freshMe, "view_operations_overview")
+            ? staffApi.getOperationsOverview(token)
+            : Promise.resolve(null),
+          hasStaffPermission(freshMe, "view_handoffs")
+            ? staffApi.getUnifiedWorkQueue(token, {
+                department_queue: wqDeptFilter || undefined,
+                priority: wqPriorityFilter || undefined,
+                assigned_filter: wqAssignFilter || undefined,
+              })
+            : Promise.resolve(null),
+        ]);
         if (reqId !== loadSeqRef.current) return;
         setSummary(res);
+        if (opsRes) setOpsOverview(opsRes);
+        if (wqRes) setWorkQueue(wqRes);
+      } else if (
+        activeTab === "conversations" &&
+        hasStaffPermission(freshMe, "view_conversations_metadata")
+      ) {
+        const convRes = await staffApi.listConversations(token, { limit: 40 });
+        if (reqId !== loadSeqRef.current) return;
+        setConversationsList(convRes);
       } else if (activeTab === "appointments") {
         const res = await staffApi.getAppointments(token, {
           search: apptSearch || undefined,
@@ -225,10 +272,14 @@ export function StaffDashboardPage() {
         if (reqId !== loadSeqRef.current) return;
         setFollowupList(fRes.items);
         setFollowupAnalytics(fAnalytics);
-      } else if (activeTab === "knowledge") {
-        const kbRes = await staffApi.listKnowledgeCatalog(token);
+      } else if (activeTab === "knowledge" && hasStaffPermission(freshMe, "view_knowledge")) {
+        const [kbRes, revRes] = await Promise.all([
+          staffApi.listKnowledgeCatalog(token),
+          staffApi.listKnowledgeRevisions(token),
+        ]);
         if (reqId !== loadSeqRef.current) return;
         setKnowledgeCatalog(kbRes);
+        setKbRevisions(revRes);
       } else if (activeTab === "lab_reports" && hasStaffPermission(freshMe, "view_lab_reports")) {
         const labRes = await staffApi.listLabReports(token, {
           status: labStatusFilter || undefined,
@@ -263,12 +314,17 @@ export function StaffDashboardPage() {
     analyticsTo,
     apptSearch,
     apptSpecialty,
+    convLangFilter,
+    convStateFilter,
     followupBucket,
     handleAuthFailure,
     handoffFilters,
     recoveryStatusFilter,
     staffUserId,
     token,
+    wqAssignFilter,
+    wqDeptFilter,
+    wqPriorityFilter,
   ]);
 
   useEffect(() => {
@@ -489,46 +545,303 @@ export function StaffDashboardPage() {
       <section className="card staff-tab-body">
         {activeTab === "overview" && (
           <div className="staff-section-stack">
+            <div className="collected-box">
+              <span className="kv-chip">
+                Scope: <strong>{opsOverview?.scope_mode ?? staff.scope_mode}</strong>
+              </span>
+              <span className="kv-chip">
+                Refresh Mode: <strong>Manual / 30s Periodic Poll</strong>
+              </span>
+              {opsOverview?.refreshed_at_ist && (
+                <span className="kv-chip">
+                  Snapshot (IST): <strong>{opsOverview.refreshed_at_ist}</strong>
+                </span>
+              )}
+            </div>
             <div className="kpi-grid">
               <div className="kpi-card">
-                <span className="kpi-label">Verified Appointments</span>
-                <strong className="kpi-value">{summary?.verified_bookings ?? "—"}</strong>
+                <span className="kpi-label">Today&apos;s Appointments</span>
+                <strong className="kpi-value">{opsOverview?.todays_appointments ?? "—"}</strong>
               </div>
               <div className="kpi-card">
-                <span className="kpi-label">Pending Recoveries</span>
-                <strong className="kpi-value">{summary?.pending_recoveries ?? "—"}</strong>
-              </div>
-              <div className="kpi-card">
-                <span className="kpi-label">Recovered by Worker</span>
-                <strong className="kpi-value">{summary?.recovered_operations ?? "—"}</strong>
-              </div>
-              <div className="kpi-card">
-                <span className="kpi-label">Unresolved Escalated Ops</span>
-                <strong className="kpi-value">{summary?.escalated_unresolved_operations ?? "—"}</strong>
+                <span className="kpi-label">Upcoming Appointments</span>
+                <strong className="kpi-value">{opsOverview?.upcoming_appointments ?? "—"}</strong>
               </div>
               <div className="kpi-card">
                 <span className="kpi-label">Pending Handoffs</span>
-                <strong className="kpi-value">{summary?.pending_handoffs ?? "—"}</strong>
-              </div>
-              <div className="kpi-card">
-                <span className="kpi-label">Acknowledged / Active</span>
                 <strong className="kpi-value">
-                  {summary ? summary.acknowledged_handoffs + summary.in_progress_handoffs : "—"}
+                  {opsOverview?.pending_handoffs ?? summary?.pending_handoffs ?? "—"}
                 </strong>
               </div>
               <div className="kpi-card">
-                <span className="kpi-label">Resolved Handoffs</span>
-                <strong className="kpi-value">{summary?.resolved_handoffs ?? "—"}</strong>
+                <span className="kpi-label">Unassigned Handoffs</span>
+                <strong className="kpi-value">{opsOverview?.unassigned_handoffs ?? "—"}</strong>
               </div>
               <div className="kpi-card kpi-alert">
-                <span className="kpi-label">Overdue Requests</span>
-                <strong className="kpi-value">{summary?.overdue_handoffs ?? "—"}</strong>
+                <span className="kpi-label">Overdue Urgent Handoffs</span>
+                <strong className="kpi-value">{opsOverview?.overdue_urgent_handoffs ?? "—"}</strong>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-label">Pending Callbacks</span>
+                <strong className="kpi-value">{opsOverview?.pending_callbacks ?? "—"}</strong>
+              </div>
+              <div className="kpi-card kpi-alert">
+                <span className="kpi-label">Expired Callback Windows</span>
+                <strong className="kpi-value">{opsOverview?.expired_callback_windows ?? "—"}</strong>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-label">Pending Lab Reports</span>
+                <strong className="kpi-value">{opsOverview?.pending_lab_reports ?? "—"}</strong>
               </div>
             </div>
+
+            {hasStaffPermission(staff, "view_handoffs") && (
+              <div className="stage-box">
+                <h3>Unified Priority Work Queue ({workQueue?.total ?? 0})</h3>
+                <p className="muted-caption">
+                  Combines open handoffs and callbacks in your authorized clinic scope while
+                  keeping Urgent Handoff SLA timers distinct from Callback Window Expiry.
+                </p>
+                <div
+                  className="filter-row"
+                  style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.6rem" }}
+                >
+                  <select
+                    value={wqDeptFilter}
+                    onChange={(e) => setWqDeptFilter(e.target.value)}
+                    aria-label="Filter unified queue by department"
+                  >
+                    <option value="">All Departments</option>
+                    <option value="reception">Reception</option>
+                    <option value="appointment_assistance">Appointment Assistance</option>
+                    <option value="billing_insurance">Billing &amp; Insurance</option>
+                    <option value="diagnostics">Diagnostics</option>
+                    <option value="clinical_assistance">Clinical Assistance</option>
+                  </select>
+                  <select
+                    value={wqPriorityFilter}
+                    onChange={(e) => setWqPriorityFilter(e.target.value)}
+                    aria-label="Filter unified queue by priority"
+                  >
+                    <option value="">All Priorities</option>
+                    <option value="urgent">Urgent</option>
+                    <option value="high">High</option>
+                    <option value="normal">Normal</option>
+                  </select>
+                  <select
+                    value={wqAssignFilter}
+                    onChange={(e) =>
+                      setWqAssignFilter(e.target.value as "" | "assigned" | "unassigned")
+                    }
+                    aria-label="Filter unified queue by assignment"
+                  >
+                    <option value="">All Assignments</option>
+                    <option value="unassigned">Unassigned Only</option>
+                    <option value="assigned">Assigned Only</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void refreshActiveTab()}
+                  >
+                    Refresh Queue
+                  </button>
+                </div>
+
+                {!workQueue || workQueue.items.length === 0 ? (
+                  <div className="empty-box">
+                    No open handoffs or callbacks match the selected filters.
+                  </div>
+                ) : (
+                  <div className="table-scroll">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Type &amp; Ref</th>
+                          <th>Department</th>
+                          <th>Priority / Status</th>
+                          <th>Owner</th>
+                          <th>Timing Metric</th>
+                          <th>Summary</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {workQueue.items.map((item) => (
+                          <tr key={`${item.item_kind}-${item.item_id}`}>
+                            <td>
+                              <strong>{item.item_kind.toUpperCase()}</strong>{" "}
+                              <code>{item.reference}</code>
+                            </td>
+                            <td>{item.department_queue.replace(/_/g, " ")}</td>
+                            <td>
+                              {item.priority} · {item.status}
+                            </td>
+                            <td>
+                              {item.assigned_staff_id
+                                ? `${item.assigned_staff_id.slice(0, 8)}…`
+                                : "Unassigned"}
+                            </td>
+                            <td className={item.is_overdue ? "text-danger" : ""}>
+                              {item.timing_kind === "urgent_handoff_sla"
+                                ? "Handoff SLA"
+                                : "Callback Window"}
+                              {item.deadline_ist ? `: ${item.deadline_ist}` : ""}
+                              {item.is_overdue ? " (OVERDUE)" : ""}
+                            </td>
+                            <td>{item.summary}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
             <p className="muted-caption">
-              Verified booking states, recovery states, and handoff resolution states are tracked
-              independently in PostgreSQL. {summary?.sla_policy_summary.note ?? ""}
+              All operational counts are queried directly from PostgreSQL in your authorized clinic
+              scope. Verified bookings ({summary?.verified_bookings ?? 0}), pending recoveries (
+              {summary?.pending_recoveries ?? 0}), and handoff states remain independent.
             </p>
+          </div>
+        )}
+
+        {activeTab === "conversations" && (
+          <div className="staff-section-stack">
+            <div className="collected-box">
+              <span className="kv-chip">
+                Mode: <strong>Manual / Periodic Poll (Not Real-Time Streaming)</strong>
+              </span>
+              <span className="kv-chip">
+                Privacy: <strong>Redacted Metadata Only (Zero Transcripts / Audio / PII)</strong>
+              </span>
+            </div>
+            <div
+              className="filter-row"
+              style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}
+            >
+              <select
+                value={convStateFilter}
+                onChange={(e) => setConvStateFilter(e.target.value)}
+                aria-label="Filter conversations by workflow state"
+              >
+                <option value="">All Workflow States</option>
+                <option value="GREETING">GREETING</option>
+                <option value="CONSENT_PENDING">CONSENT_PENDING</option>
+                <option value="INTAKE">INTAKE</option>
+                <option value="BOOKING_CONFIRMATION">BOOKING_CONFIRMATION</option>
+                <option value="VERIFIED">VERIFIED</option>
+                <option value="HANDOFF">HANDOFF</option>
+                <option value="CLINICAL_LOCK">CLINICAL_LOCK</option>
+              </select>
+              <select
+                value={convLangFilter}
+                onChange={(e) => setConvLangFilter(e.target.value)}
+                aria-label="Filter conversations by language"
+              >
+                <option value="">All Languages</option>
+                <option value="en-IN">en-IN</option>
+                <option value="hi-IN">hi-IN</option>
+                <option value="kn-IN">kn-IN</option>
+              </select>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void refreshActiveTab()}
+              >
+                Refresh Conversations
+              </button>
+            </div>
+
+            {!conversationsList || conversationsList.items.length === 0 ? (
+              <div className="empty-box">
+                No monitored conversations found in your authorized clinic scope.
+              </div>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Reference</th>
+                      <th>Clinic</th>
+                      <th>Language</th>
+                      <th>Workflow State</th>
+                      <th>Pending / Handoff</th>
+                      <th>Latest Op / Recovery</th>
+                      <th>Last Activity (IST)</th>
+                      <th>Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {conversationsList.items
+                      .filter(
+                        (c) =>
+                          (!convStateFilter || c.fsm_state === convStateFilter) &&
+                          (!convLangFilter || c.preferred_language === convLangFilter),
+                      )
+                      .map((c) => (
+                        <tr key={c.session_id}>
+                          <td><code>{c.conversation_reference}</code></td>
+                          <td>{c.clinic_name ?? "Unscoped"}</td>
+                          <td>{c.preferred_language}</td>
+                          <td>
+                            <strong>{c.fsm_state}</strong>
+                            {c.is_locked_clinical ? " (Clinical Lock)" : ""}
+                          </td>
+                          <td>
+                            {c.pending_action_type ?? "None"}
+                            {c.handoff_status ? ` · Handoff: ${c.handoff_status}` : ""}
+                          </td>
+                          <td>
+                            {c.latest_operation_id
+                              ? `${c.latest_operation_id.slice(0, 8)}…`
+                              : "—"}
+                            {c.recovery_status ? ` (${c.recovery_status})` : ""}
+                          </td>
+                          <td>{c.last_activity_ist}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={async () => {
+                                if (!token) return;
+                                const det = await staffApi.getConversationDetail(token, c.session_id);
+                                setSelectedConversation(det);
+                              }}
+                            >
+                              Inspect
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {selectedConversation && (
+              <div className="stage-box">
+                <h3>
+                  Conversation {selectedConversation.conversation.conversation_reference} (
+                  {selectedConversation.conversation.fsm_state})
+                </h3>
+                <strong>
+                  Redacted Ledger Timeline ({selectedConversation.redacted_timeline.length})
+                </strong>
+                {selectedConversation.redacted_timeline.length === 0 ? (
+                  <p className="muted-caption">No ledger records for this session.</p>
+                ) : (
+                  <ul>
+                    {selectedConversation.redacted_timeline.map((ev) => (
+                      <li key={ev.seq} className="muted-caption">
+                        #{ev.seq} · {ev.event_type} ({ev.input_channel}) ·{" "}
+                        {ev.redacted_summary || "Metadata event"} · {ev.created_at_ist}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1744,6 +2057,284 @@ export function StaffDashboardPage() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+                <div className="stage-box" style={{ marginTop: "0.75rem" }}>
+                  <h3>Versioned Hospital Knowledge Management ({kbRevisions?.total ?? 0} revisions)</h3>
+                  <p className="muted-caption">
+                    Patients only receive <strong>published</strong> revisions. Drafts and archived
+                    revisions are never served to patients.
+                    {!hasStaffPermission(staff, "publish_knowledge")
+                      ? " (Read-only view for your role — Supervisor/Admin required to draft or publish.)"
+                      : ""}
+                  </p>
+
+                  {hasStaffPermission(staff, "edit_knowledge_draft") && (
+                    <div
+                      style={{
+                        display: "grid",
+                        gap: "0.45rem",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                        marginBottom: "0.75rem",
+                      }}
+                    >
+                      <input
+                        type="text"
+                        placeholder="Entry Key (e.g. KB-VISIT-HOURS-GENERAL)"
+                        value={kbDraftKey}
+                        onChange={(e) => setKbDraftKey(e.target.value)}
+                        disabled={actionBusy}
+                      />
+                      <input
+                        type="text"
+                        placeholder="Department"
+                        value={kbDraftDept}
+                        onChange={(e) => setKbDraftDept(e.target.value)}
+                        disabled={actionBusy}
+                      />
+                      <select
+                        value={kbDraftCat}
+                        onChange={(e) => setKbDraftCat(e.target.value)}
+                        disabled={actionBusy}
+                        aria-label="Knowledge category"
+                      >
+                        <option value="visiting_hours">visiting_hours</option>
+                        <option value="directions">directions</option>
+                        <option value="billing">billing</option>
+                        <option value="insurance">insurance</option>
+                        <option value="sample_collection">sample_collection</option>
+                        <option value="policies">policies</option>
+                      </select>
+                      <input
+                        type="text"
+                        placeholder="Source Reference (e.g. SOP-VISIT-2026)"
+                        value={kbDraftTitle}
+                        onChange={(e) => setKbDraftTitle(e.target.value)}
+                        disabled={actionBusy}
+                      />
+                      <input
+                        type="text"
+                        placeholder="Approved English Answer (en-IN)"
+                        value={kbDraftEn}
+                        onChange={(e) => setKbDraftEn(e.target.value)}
+                        disabled={actionBusy}
+                      />
+                      <input
+                        type="text"
+                        placeholder="Review Notes"
+                        value={kbDraftSummary}
+                        onChange={(e) => setKbDraftSummary(e.target.value)}
+                        disabled={actionBusy}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={actionBusy || !kbDraftKey.trim() || !kbDraftTitle.trim() || !kbDraftEn.trim()}
+                        onClick={async () => {
+                          if (!token) return;
+                          setActionBusy(true);
+                          setErrorBanner(null);
+                          try {
+                            const created = await staffApi.createKnowledgeDraft(token, {
+                              entry_key: kbDraftKey.trim(),
+                              clinic_id: staff.clinic_id ?? null,
+                              clinic_name:
+                                knowledgeCatalog?.clinics.find(
+                                  (c) => c.clinic_id === staff.clinic_id,
+                                )?.clinic_name ?? "CareLoop Demo Clinic",
+                              department: kbDraftDept.trim() || "Reception",
+                              category: kbDraftCat,
+                              answers_json: { "en-IN": kbDraftEn.trim() },
+                              source_reference: kbDraftTitle.trim(),
+                              review_notes: kbDraftSummary.trim() || "Created draft via console",
+                            });
+                            setNoticeBanner(
+                              `Draft ${created.entry_key} v${created.version_number} saved.`,
+                            );
+                            setKbDraftTitle("");
+                            setKbDraftEn("");
+                            setKbDraftSummary("");
+                            void refreshActiveTab();
+                          } catch (err) {
+                            setErrorBanner(
+                              err instanceof ApiClientError ? err.message : "Failed to save draft.",
+                            );
+                          } finally {
+                            setActionBusy(false);
+                          }
+                        }}
+                      >
+                        Save Draft Revision
+                      </button>
+                    </div>
+                  )}
+
+                  {kbRevisions && kbRevisions.revisions.length > 0 && (
+                    <div className="table-scroll">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Entry Key</th>
+                            <th>Ver</th>
+                            <th>Status</th>
+                            <th>Source Ref</th>
+                            <th>Updated (IST)</th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {kbRevisions.revisions.map((rev) => (
+                            <tr key={rev.revision_id}>
+                              <td><code>{rev.entry_key}</code></td>
+                              <td>v{rev.version_number}</td>
+                              <td><strong>{rev.status.toUpperCase()}</strong></td>
+                              <td>{rev.source_reference}</td>
+                              <td>{rev.updated_at_ist}</td>
+                              <td style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                                {rev.status === "draft" &&
+                                  hasStaffPermission(staff, "publish_knowledge") &&
+                                  (kbPublishConfirmId === rev.revision_id ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary btn-sm"
+                                      disabled={actionBusy}
+                                      onClick={async () => {
+                                        if (!token) return;
+                                        setActionBusy(true);
+                                        setErrorBanner(null);
+                                        try {
+                                          await staffApi.publishKnowledgeRevision(
+                                            token,
+                                            rev.revision_id,
+                                            {
+                                              confirm_publish: true,
+                                              expected_row_version: rev.row_version,
+                                            },
+                                          );
+                                          setKbPublishConfirmId(null);
+                                          setNoticeBanner(
+                                            `Published ${rev.entry_key} v${rev.version_number}.`,
+                                          );
+                                          void refreshActiveTab();
+                                        } catch (err) {
+                                          setErrorBanner(
+                                            err instanceof ApiClientError
+                                              ? err.message
+                                              : "Publish failed.",
+                                          );
+                                        } finally {
+                                          setActionBusy(false);
+                                        }
+                                      }}
+                                    >
+                                      Confirm Publish
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      disabled={actionBusy}
+                                      onClick={() => setKbPublishConfirmId(rev.revision_id)}
+                                    >
+                                      Review &amp; Publish
+                                    </button>
+                                  ))}
+                                {rev.status !== "archived" &&
+                                  hasStaffPermission(staff, "archive_knowledge") && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      disabled={actionBusy}
+                                      onClick={async () => {
+                                        if (!token) return;
+                                        setActionBusy(true);
+                                        setErrorBanner(null);
+                                        try {
+                                          await staffApi.archiveKnowledgeRevision(
+                                            token,
+                                            rev.revision_id,
+                                            {
+                                              reason: "Archived via staff console",
+                                              expected_row_version: rev.row_version,
+                                            },
+                                          );
+                                          setNoticeBanner(
+                                            `Archived ${rev.entry_key} v${rev.version_number}.`,
+                                          );
+                                          void refreshActiveTab();
+                                        } catch (err) {
+                                          setErrorBanner(
+                                            err instanceof ApiClientError
+                                              ? err.message
+                                              : "Archive failed.",
+                                          );
+                                        } finally {
+                                          setActionBusy(false);
+                                        }
+                                      }}
+                                    >
+                                      Archive
+                                    </button>
+                                  )}
+                                {rev.status === "archived" &&
+                                  hasStaffPermission(staff, "publish_knowledge") && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      disabled={actionBusy}
+                                      onClick={async () => {
+                                        if (!token) return;
+                                        setActionBusy(true);
+                                        setErrorBanner(null);
+                                        try {
+                                          const rolled = await staffApi.rollbackKnowledgeEntry(
+                                            token,
+                                            rev.entry_key,
+                                            rev.version_number,
+                                            {
+                                              confirm_publish: true,
+                                              expected_row_version: rev.row_version,
+                                            },
+                                          );
+                                          setNoticeBanner(
+                                            `Rolled back ${rev.entry_key} to v${rev.version_number} (published as v${rolled.version_number}).`,
+                                          );
+                                          void refreshActiveTab();
+                                        } catch (err) {
+                                          setErrorBanner(
+                                            err instanceof ApiClientError
+                                              ? err.message
+                                              : "Rollback failed.",
+                                          );
+                                        } finally {
+                                          setActionBusy(false);
+                                        }
+                                      }}
+                                    >
+                                      Rollback to v{rev.version_number}
+                                    </button>
+                                  )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {kbRevisions && kbRevisions.audit_events.length > 0 && (
+                    <div style={{ marginTop: "0.6rem" }}>
+                      <strong>Immutable Knowledge Audit Trail ({kbRevisions.audit_events.length})</strong>
+                      <ul>
+                        {kbRevisions.audit_events.slice(0, 10).map((ev) => (
+                          <li key={ev.event_id} className="muted-caption">
+                            {ev.created_at_ist}: <strong>{ev.action}</strong> on{" "}
+                            <code>{ev.entry_key}</code> v{ev.version_number} ({ev.previous_status ?? "new"} →{" "}
+                            {ev.new_status}){ev.notes ? ` — ${ev.notes}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               </>
             )}

@@ -4,6 +4,10 @@ import type {
   FollowupAnalyticsSummary,
   FollowupListResponse,
   IssuePatientAccessCredentialResponse,
+  KnowledgeRevisionItem,
+  KnowledgeRevisionListResponse,
+  MonitoredConversationDetailResponse,
+  MonitoredConversationListResponse,
   ReminderWorkerRunResponse,
   StaffAnalyticsResponse,
   StaffAppointmentItem,
@@ -24,6 +28,8 @@ import type {
   StaffRecoveryListResponse,
   StaffSlaSummaryResponse,
   StaffWorkloadResponse,
+  UnifiedOperationsOverviewResponse,
+  UnifiedWorkQueueResponse,
 } from "../types/staff";
 
 const STAFF_SESSION_KEY = "careloop_staff_session_v1";
@@ -467,5 +473,145 @@ export const staffApi = {
       token,
       body: JSON.stringify(payload),
     });
+  },
+
+  getOperationsOverview(
+    token: string,
+    params: { clinic_id?: string } = {},
+  ): Promise<UnifiedOperationsOverviewResponse> {
+    return staffRequest<UnifiedOperationsOverviewResponse>(
+      `/staff/operations/overview${buildQuery(params)}`,
+      { method: "GET", token },
+    );
+  },
+
+  getUnifiedWorkQueue(
+    token: string,
+    params: {
+      clinic_id?: string;
+      department_queue?: string;
+      priority?: string;
+      assigned_filter?: string;
+    } = {},
+  ): Promise<UnifiedWorkQueueResponse> {
+    return staffRequest<UnifiedWorkQueueResponse>(
+      `/staff/operations/work-queue${buildQuery(params)}`,
+      { method: "GET", token },
+    );
+  },
+
+  listConversations(
+    token: string,
+    params: { clinic_id?: string; limit?: number } = {},
+  ): Promise<MonitoredConversationListResponse> {
+    return staffRequest<MonitoredConversationListResponse>(
+      `/staff/conversations${buildQuery(params)}`,
+      { method: "GET", token },
+    );
+  },
+
+  getConversationDetail(
+    token: string,
+    sessionId: string,
+  ): Promise<MonitoredConversationDetailResponse> {
+    return staffRequest<MonitoredConversationDetailResponse>(
+      `/staff/conversations/${sessionId}`,
+      { method: "GET", token },
+    );
+  },
+
+  listKnowledgeRevisions(
+    token: string,
+    params: { entry_key?: string; status?: string } = {},
+  ): Promise<KnowledgeRevisionListResponse> {
+    return staffRequest<KnowledgeRevisionListResponse>(
+      `/staff/knowledge/revisions${buildQuery(params)}`,
+      { method: "GET", token },
+    );
+  },
+
+  createKnowledgeDraft(
+    token: string,
+    payload: {
+      entry_key: string;
+      clinic_id?: string | null;
+      clinic_name: string;
+      department: string;
+      category: string;
+      answers_json: Record<string, string>;
+      aliases_json?: string[];
+      source_reference: string;
+      escalation_destination?: string;
+      review_notes?: string | null;
+    },
+  ): Promise<KnowledgeRevisionItem> {
+    return staffRequest<KnowledgeRevisionItem>("/staff/knowledge/drafts", {
+      method: "POST",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateKnowledgeDraft(
+    token: string,
+    revisionId: string,
+    payload: {
+      answers_json: Record<string, string>;
+      aliases_json?: string[];
+      review_notes?: string | null;
+      expected_row_version: number;
+    },
+  ): Promise<KnowledgeRevisionItem> {
+    return staffRequest<KnowledgeRevisionItem>(`/staff/knowledge/drafts/${revisionId}`, {
+      method: "PATCH",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  publishKnowledgeRevision(
+    token: string,
+    revisionId: string,
+    payload: { confirm_publish: boolean; expected_row_version: number; review_notes?: string | null },
+  ): Promise<KnowledgeRevisionItem> {
+    return staffRequest<KnowledgeRevisionItem>(
+      `/staff/knowledge/revisions/${revisionId}/publish`,
+      {
+        method: "POST",
+        token,
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  archiveKnowledgeRevision(
+    token: string,
+    revisionId: string,
+    payload: { reason?: string | null; expected_row_version: number },
+  ): Promise<KnowledgeRevisionItem> {
+    return staffRequest<KnowledgeRevisionItem>(
+      `/staff/knowledge/revisions/${revisionId}/archive`,
+      {
+        method: "POST",
+        token,
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  rollbackKnowledgeEntry(
+    token: string,
+    entryKey: string,
+    targetVersion: number,
+    payload: { confirm_publish: boolean; expected_row_version: number; review_notes?: string | null },
+  ): Promise<KnowledgeRevisionItem> {
+    return staffRequest<KnowledgeRevisionItem>(
+      `/staff/knowledge/entries/${encodeURIComponent(entryKey)}/rollback/${targetVersion}`,
+      {
+        method: "POST",
+        token,
+        body: JSON.stringify(payload),
+      },
+    );
   },
 };

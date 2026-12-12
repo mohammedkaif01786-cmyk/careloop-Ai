@@ -108,6 +108,39 @@ test("Staff RBAC tab visibility, SLA countdown, and null-safe analytics formatti
   const supTabs = getVisibleStaffTabs(sup).map((t) => t.id);
   assert.equal(supTabs.includes("analytics"), true);
   assert.equal(supTabs.includes("audit"), true);
+
+  // Phase 6 RBAC least privilege: receptionist sees Conversations & Knowledge read-only, never publish
+  const phase6Recp: StaffProfile = {
+    ...recp,
+    permissions: [
+      ...recp.permissions,
+      "view_operations_overview",
+      "view_conversations_metadata",
+      "view_knowledge",
+    ],
+  };
+  const phase6RecpTabs = getVisibleStaffTabs(phase6Recp).map((t) => t.id);
+  assert.equal(phase6RecpTabs.includes("conversations"), true);
+  assert.equal(phase6RecpTabs.includes("knowledge"), true);
+  assert.equal(hasStaffPermission(phase6Recp, "edit_knowledge_draft"), false);
+  assert.equal(hasStaffPermission(phase6Recp, "publish_knowledge"), false);
+  assert.equal(hasStaffPermission(phase6Recp, "archive_knowledge"), false);
+
+  const phase6Sup: StaffProfile = {
+    ...sup,
+    permissions: [
+      ...sup.permissions,
+      "view_operations_overview",
+      "view_conversations_metadata",
+      "view_knowledge",
+      "edit_knowledge_draft",
+      "publish_knowledge",
+      "archive_knowledge",
+    ],
+  };
+  assert.equal(hasStaffPermission(phase6Sup, "edit_knowledge_draft"), true);
+  assert.equal(hasStaffPermission(phase6Sup, "publish_knowledge"), true);
+  assert.equal(hasStaffPermission(phase6Sup, "archive_knowledge"), true);
   assert.equal(supTabs.includes("recoveries"), true);
 
   const overdueCd = formatSlaDeadlineCountdown("2026-12-08T12:00:00Z", new Date("2026-12-08T12:05:30Z").getTime());

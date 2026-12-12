@@ -386,3 +386,121 @@ export interface StaffCallbackDetailResponse {
   callback: import("./api").CallbackRequestItem;
   history: CallbackEventItem[];
 }
+
+export interface UnifiedOperationsOverviewResponse {
+  scope_mode: string;
+  effective_clinic_id?: string | null;
+  refreshed_at_ist: string;
+  refresh_mode: string;
+  todays_appointments: number;
+  upcoming_appointments: number;
+  pending_handoffs: number;
+  unassigned_handoffs: number;
+  overdue_urgent_handoffs: number;
+  pending_callbacks: number;
+  expired_callback_windows: number;
+  pending_lab_reports: number;
+}
+
+export interface MonitoredConversationItem {
+  session_id: string;
+  conversation_reference: string;
+  clinic_id?: string | null;
+  clinic_name?: string | null;
+  preferred_language: string;
+  fsm_state: string;
+  is_locked_clinical: boolean;
+  last_activity_ist: string;
+  pending_action_type?: string | null;
+  handoff_status?: string | null;
+  latest_operation_id?: string | null;
+  recovery_status?: string | null;
+}
+
+export interface MonitoredConversationListResponse {
+  total: number;
+  refresh_mode: string;
+  privacy_notice: string;
+  items: MonitoredConversationItem[];
+}
+
+export interface RedactedLedgerEntryItem {
+  seq: number;
+  event_type: string;
+  input_channel: string;
+  redacted_summary: string;
+  error_code?: string | null;
+  created_at_ist: string;
+}
+
+export interface MonitoredConversationDetailResponse {
+  conversation: MonitoredConversationItem;
+  redacted_timeline: RedactedLedgerEntryItem[];
+}
+
+export interface UnifiedWorkQueueItem {
+  item_kind: "handoff" | "callback";
+  item_id: string;
+  reference: string;
+  clinic_id?: string | null;
+  clinic_name?: string | null;
+  department_queue: string;
+  priority: string;
+  status: string;
+  assigned_staff_id?: string | null;
+  acknowledged: boolean;
+  timing_kind: "urgent_handoff_sla" | "callback_window_expiry";
+  deadline_ist?: string | null;
+  is_overdue: boolean;
+  summary: string;
+  version: number;
+}
+
+export interface UnifiedWorkQueueResponse {
+  total: number;
+  overdue_handoff_count: number;
+  expired_callback_count: number;
+  items: UnifiedWorkQueueItem[];
+}
+
+export interface KnowledgeAuditEventItem {
+  event_id: string;
+  revision_id: string;
+  entry_key: string;
+  version_number: number;
+  action: string;
+  previous_status?: string | null;
+  new_status: string;
+  actor_staff_id?: string | null;
+  notes?: string | null;
+  created_at_ist: string;
+}
+
+export interface KnowledgeRevisionItem {
+  revision_id: string;
+  entry_key: string;
+  clinic_id?: string | null;
+  clinic_name: string;
+  department: string;
+  category: string;
+  version_number: number;
+  status: "draft" | "published" | "archived" | "rejected";
+  answers_json: Record<string, string>;
+  aliases_json: string[];
+  source_reference: string;
+  escalation_destination: string;
+  review_notes?: string | null;
+  created_by_staff_id?: string | null;
+  published_by_staff_id?: string | null;
+  published_at_ist?: string | null;
+  archived_at_ist?: string | null;
+  row_version: number;
+  is_synthetic: boolean;
+  updated_at_ist: string;
+}
+
+export interface KnowledgeRevisionListResponse {
+  total: number;
+  revisions: KnowledgeRevisionItem[];
+  audit_events: KnowledgeAuditEventItem[];
+}

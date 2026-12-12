@@ -77,6 +77,30 @@ from app.services.callback_and_routing_service import (
     list_staff_callbacks,
     update_staff_callback,
 )
+from app.schemas.staff_ops import (
+    KnowledgeArchiveRequest,
+    KnowledgeDraftCreateRequest,
+    KnowledgeDraftUpdateRequest,
+    KnowledgePublishRequest,
+    KnowledgeRevisionItem,
+    KnowledgeRevisionListResponse,
+    MonitoredConversationDetailResponse,
+    MonitoredConversationListResponse,
+    UnifiedOperationsOverviewResponse,
+    UnifiedWorkQueueResponse,
+)
+from app.services.staff_ops_service import (
+    archive_kb_revision,
+    create_kb_draft,
+    get_monitored_conversation_detail,
+    get_unified_operations_overview,
+    list_kb_revisions,
+    list_monitored_conversations,
+    list_unified_work_queue,
+    publish_kb_revision,
+    rollback_kb_entry,
+    update_kb_draft,
+)
 from app.services.hospital_knowledge_service import get_staff_knowledge_catalog
 from app.services.lab_report_service import (
     get_staff_lab_report_detail,
@@ -664,3 +688,169 @@ def update_staff_callback_endpoint(
 ) -> StaffCallbackDetailResponse:
     """Update callback ownership/status with clinic isolation, optimistic version & outcome validation."""
     return update_staff_callback(actor=staff, callback_id=callback_id, req=payload)
+
+
+# =============================================================================
+# Phase 6 — Unified Operations Overview, Conversation Monitoring & Versioned KB
+# =============================================================================
+
+
+@router.get(
+    "/operations/overview",
+    response_model=UnifiedOperationsOverviewResponse,
+)
+def staff_operations_overview_endpoint(
+    clinic_id: Optional[UUID] = Query(default=None),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_operations_overview")),
+) -> UnifiedOperationsOverviewResponse:
+    """Clinic-scoped live DB-derived operational counts (appointments, handoffs, callbacks, lab reports)."""
+    return get_unified_operations_overview(actor=staff, clinic_id=clinic_id)
+
+
+@router.get(
+    "/operations/work-queue",
+    response_model=UnifiedWorkQueueResponse,
+)
+def staff_unified_work_queue_endpoint(
+    clinic_id: Optional[UUID] = Query(default=None),
+    department_queue: Optional[str] = Query(default=None, max_length=64),
+    priority: Optional[str] = Query(default=None, max_length=32),
+    assigned_filter: Optional[str] = Query(default=None, max_length=32),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_handoffs")),
+) -> UnifiedWorkQueueResponse:
+    """Unified priority work queue combining open handoffs & callbacks with distinct SLA vs window semantics."""
+    return list_unified_work_queue(
+        actor=staff,
+        clinic_id=clinic_id,
+        department_queue=department_queue,
+        priority=priority,
+        assigned_filter=assigned_filter,
+    )
+
+
+@router.get(
+    "/conversations",
+    response_model=MonitoredConversationListResponse,
+)
+def staff_list_conversations_endpoint(
+    clinic_id: Optional[UUID] = Query(default=None),
+    limit: int = Query(default=40, ge=1, le=200),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_conversations_metadata")),
+) -> MonitoredConversationListResponse:
+    """Authorized clinic-scoped redacted conversation metadata list (manual/periodic refresh)."""
+    return list_monitored_conversations(
+        actor=staff,
+        clinic_id=clinic_id,
+        limit=limit,
+    )
+
+
+@router.get(
+    "/conversations/{session_id}",
+    response_model=MonitoredConversationDetailResponse,
+)
+def staff_conversation_detail_endpoint(
+    session_id: UUID,
+    staff: StaffPrincipal = Depends(require_staff_permission("view_conversations_metadata")),
+) -> MonitoredConversationDetailResponse:
+    """Redacted conversation metadata detail & operation ledger summary within authorized clinic scope."""
+    return get_monitored_conversation_detail(actor=staff, session_id=session_id)
+
+
+@router.get(
+    "/knowledge/revisions",
+    response_model=KnowledgeRevisionListResponse,
+)
+def staff_list_kb_revisions_endpoint(
+    entry_key: Optional[str] = Query(default=None, max_length=120),
+    status_filter: Optional[str] = Query(default=None, alias="status", max_length=32),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_knowledge")),
+) -> KnowledgeRevisionListResponse:
+    """List versioned hospital knowledge revisions and immutable audit trail."""
+    return list_kb_revisions(
+        actor=staff,
+        entry_key=entry_key,
+        status_filter=status_filter,
+    )
+
+
+@router.post(
+    "/knowledge/drafts",
+    response_model=KnowledgeRevisionItem,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def staff_create_kb_draft_endpoint(
+    payload: KnowledgeDraftCreateRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("edit_knowledge_draft")),
+) -> KnowledgeRevisionItem:
+    """Create a new hospital knowledge draft revision (supervisor/admin only)."""
+    return create_kb_draft(actor=staff, req=payload)
+
+
+@router.patch(
+    "/knowledge/drafts/{revision_id}",
+    response_model=KnowledgeRevisionItem,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def staff_update_kb_draft_endpoint(
+    revision_id: UUID,
+    payload: KnowledgeDraftUpdateRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("edit_knowledge_draft")),
+) -> KnowledgeRevisionItem:
+    """Edit an existing draft revision (published/archived revisions are immutable)."""
+    return update_kb_draft(actor=staff, revision_id=revision_id, req=payload)
+
+
+@router.post(
+    "/knowledge/revisions/{revision_id}/publish",
+    response_model=KnowledgeRevisionItem,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def staff_publish_kb_revision_endpoint(
+    revision_id: UUID,
+    payload: KnowledgePublishRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("publish_knowledge")),
+) -> KnowledgeRevisionItem:
+    """Atomically publish a draft revision after explicit confirmation (archives previous published)."""
+    return publish_kb_revision(actor=staff, revision_id=revision_id, req=payload)
+
+
+@router.post(
+    "/knowledge/revisions/{revision_id}/archive",
+    response_model=KnowledgeRevisionItem,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def staff_archive_kb_revision_endpoint(
+    revision_id: UUID,
+    payload: KnowledgeArchiveRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("archive_knowledge")),
+) -> KnowledgeRevisionItem:
+    """Archive a draft or published revision (immediately excludes it from patient responses)."""
+    return archive_kb_revision(actor=staff, revision_id=revision_id, req=payload)
+
+
+@router.post(
+    "/knowledge/entries/{entry_key}/rollback/{target_version}",
+    response_model=KnowledgeRevisionItem,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def staff_rollback_kb_entry_endpoint(
+    entry_key: str,
+    target_version: int,
+    payload: KnowledgePublishRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("publish_knowledge")),
+) -> KnowledgeRevisionItem:
+    """Atomically roll back an entry to a prior revision by publishing a new version with its content."""
+    if not payload.confirm_publish:
+        from fastapi import HTTPException, status as http_status
+
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": "explicit_publish_confirmation_required", "message": "Explicit confirm_publish=true is required to roll back."},
+        )
+    return rollback_kb_entry(
+        actor=staff,
+        entry_key=entry_key,
+        target_version=target_version,
+        notes=payload.review_notes,
+    )
