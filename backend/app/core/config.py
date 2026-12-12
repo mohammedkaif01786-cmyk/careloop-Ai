@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     email_timeout_ms: int = Field(default=10000, ge=1000, le=30000)
     portal_base_url: str = Field(default="https://careloop-ai-frontend.onrender.com")
 
+    # Phase 10: Authenticated Cloud Scheduler Secret (Backend Only; Fail-Closed When Unset)
+    worker_cron_secret: str = Field(default="")
+
     @property
     def effective_issuer(self) -> str:
         """Canonical Supabase Auth JWT issuer URL."""

@@ -682,10 +682,10 @@ def dispatch_due_email_jobs(
     return summary
 
 
-def reconcile_missing_transactional_emails(limit: int = 20) -> int:
+def reconcile_missing_transactional_emails(limit: int = 20, *, lookback_hours: int = 168) -> int:
     """Durable crash-recovery sweep for verified operations that committed before email enqueueing.
 
-    Finds recently verified booking/reschedule/cancel operations (within 24h) that have no
+    Finds recently verified booking/reschedule/cancel operations (default 7-day / 168h window) that have no
     matching email_notification_jobs row yet, and idempotently enqueues them using the exact
     same deterministic idempotency_key (`email:{ntype}:{operation_id}`).
     """
@@ -695,6 +695,7 @@ def reconcile_missing_transactional_emails(limit: int = 20) -> int:
         "cancel_appointment": "booking_cancelled",
     }
     recovered = 0
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=max(1, lookback_hours))
     with get_db_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -712,12 +713,12 @@ def reconcile_missing_transactional_emails(limit: int = 20) -> int:
                       AND ej.notification_type IN ('booking_confirmed', 'booking_rescheduled', 'booking_cancelled')
                 WHERE va.status = 'verified'
                   AND va.action_type IN ('book_appointment', 'reschedule_appointment', 'cancel_appointment')
-                  AND va.post_commit_verified_at >= now() - interval '24 hours'
+                  AND va.post_commit_verified_at >= %s
                   AND ej.id IS NULL
                 ORDER BY va.post_commit_verified_at ASC
                 LIMIT %s
                 """,
-                (max(1, min(limit, 50)),),
+                (cutoff, max(1, min(limit, 50))),
             )
             rows = [dict(r) for r in cur.fetchall()]
 

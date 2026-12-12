@@ -193,6 +193,12 @@ export function PatientPortalPage({
   const [silenceGracePreset, setSilenceGracePreset] = useState<SilenceGracePreset>("balanced");
   const [interimTranscript, setInterimTranscript] = useState("");
   const [autoSubmitPending, setAutoSubmitPending] = useState(false);
+  const [emailPrefInput, setEmailPrefInput] = useState("");
+  const [emailApptOptIn, setEmailApptOptIn] = useState(false);
+  const [emailFollowupOptIn, setEmailFollowupOptIn] = useState(false);
+  const [emailPrefBusy, setEmailPrefBusy] = useState(false);
+  const [emailPrefNotice, setEmailPrefNotice] = useState<string | null>(null);
+  const [emailPrefError, setEmailPrefError] = useState<string | null>(null);
   const [audioLevel, setAudioLevel] = useState(0);
   const [audioMeterActive, setAudioMeterActive] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
@@ -2970,6 +2976,147 @@ export function PatientPortalPage({
               </div>
             </form>
           </section>
+
+          {/* Phase 10: Authenticated Email Notification Preferences & Unsubscribe Control */}
+          {sessionId && sessionToken && consentGranted && sessionStatus?.patient_id && (
+            <section id="email-preferences" className="card" style={{ marginTop: "0.75rem" }}>
+              <h3 style={{ marginTop: 0, fontSize: "1rem" }}>
+                {speechLocale === "hi-IN"
+                  ? "ईमेल सूचना प्राथमिकताएं (वैकल्पिक)"
+                  : speechLocale === "kn-IN"
+                    ? "ಇಮೇಲ್ ಅಧಿಸೂಚನೆ ಆದ್ಯತೆಗಳು (ಐಚ್ಛಿಕ)"
+                    : "Email Notification Preferences (Optional)"}
+              </h3>
+              <p className="muted-copy" style={{ marginTop: "0.25rem", fontSize: "0.85rem" }}>
+                {speechLocale === "hi-IN"
+                  ? "ईमेल वैकल्पिक है। आपकी गोपनीयता के लिए निदान या लैब मान ईमेल में नहीं भेजे जाते।"
+                  : speechLocale === "kn-IN"
+                    ? "ಇಮೇಲ್ ಐಚ್ಛಿಕವಾಗಿದೆ. ಗೌಪ್ಯತೆಗಾಗಿ ರೋಗನಿರ್ಣಯ ಅಥವಾ ಲ್ಯಾಬ್ ಮೌಲ್ಯಗಳನ್ನು ಇಮೇಲ್‌ನಲ್ಲಿ ಕಳುಹಿಸುವುದಿಲ್ಲ."
+                    : "Email is optional. For your privacy, diagnoses, lab values, and access codes are never emailed."}
+              </p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.5rem" }}>
+                <input
+                  type="email"
+                  value={emailPrefInput}
+                  onChange={(e) => setEmailPrefInput(e.target.value)}
+                  placeholder="name@example.com"
+                  disabled={emailPrefBusy}
+                  style={{ flex: "1 1 220px" }}
+                />
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", fontSize: "0.85rem" }}>
+                  <input
+                    type="checkbox"
+                    checked={emailApptOptIn}
+                    onChange={(e) => setEmailApptOptIn(e.target.checked)}
+                    disabled={emailPrefBusy}
+                  />
+                  {speechLocale === "hi-IN"
+                    ? "अपॉइंटमेंट ईमेल"
+                    : speechLocale === "kn-IN"
+                      ? "ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಇಮೇಲ್"
+                      : "Appointment emails"}
+                </label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", fontSize: "0.85rem" }}>
+                  <input
+                    type="checkbox"
+                    checked={emailFollowupOptIn}
+                    onChange={(e) => setEmailFollowupOptIn(e.target.checked)}
+                    disabled={emailPrefBusy}
+                  />
+                  {speechLocale === "hi-IN"
+                    ? "फॉलो-अप रिमाइंडर ईमेल"
+                    : speechLocale === "kn-IN"
+                      ? "ಫಾಲೋ-ಅಪ್ ಜ್ಞಾಪನೆ ಇಮೇಲ್"
+                      : "Follow-up reminder emails"}
+                </label>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.6rem" }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={emailPrefBusy}
+                  onClick={async () => {
+                    if (!sessionId || !sessionToken) return;
+                    setEmailPrefBusy(true);
+                    setEmailPrefError(null);
+                    setEmailPrefNotice(null);
+                    try {
+                      const res = await careloopApi.updateEmailPreferences(
+                        sessionId,
+                        {
+                          email: emailPrefInput.trim() || null,
+                          appointment_email_opt_in: emailApptOptIn,
+                          followup_email_opt_in: emailFollowupOptIn,
+                          withdraw_all_email_consent: false,
+                        },
+                        sessionToken,
+                      );
+                      setEmailPrefNotice(
+                        `Saved email preferences${res.email_masked ? ` (${res.email_masked})` : ""}. Appointment emails: ${res.appointment_email_opt_in ? "On" : "Off"} · Follow-up emails: ${res.followup_email_opt_in ? "On" : "Off"}.`,
+                      );
+                    } catch (err) {
+                      setEmailPrefError(
+                        err instanceof Error ? err.message : "Could not update email preferences.",
+                      );
+                    } finally {
+                      setEmailPrefBusy(false);
+                    }
+                  }}
+                >
+                  {speechLocale === "hi-IN"
+                    ? "प्राथमिकताएं सहेजें"
+                    : speechLocale === "kn-IN"
+                      ? "ಆದ್ಯತೆಗಳನ್ನು ಉಳಿಸಿ"
+                      : "Save Email Preferences"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={emailPrefBusy}
+                  onClick={async () => {
+                    if (!sessionId || !sessionToken) return;
+                    setEmailPrefBusy(true);
+                    setEmailPrefError(null);
+                    setEmailPrefNotice(null);
+                    try {
+                      const res = await careloopApi.updateEmailPreferences(
+                        sessionId,
+                        { withdraw_all_email_consent: true },
+                        sessionToken,
+                      );
+                      setEmailApptOptIn(false);
+                      setEmailFollowupOptIn(false);
+                      setEmailPrefNotice(
+                        `Email consent withdrawn. Suppressed ${res.suppressed_pending_jobs} pending email job(s).`,
+                      );
+                    } catch (err) {
+                      setEmailPrefError(
+                        err instanceof Error ? err.message : "Could not withdraw email consent.",
+                      );
+                    } finally {
+                      setEmailPrefBusy(false);
+                    }
+                  }}
+                >
+                  {speechLocale === "hi-IN"
+                    ? "ईमेल सदस्यता समाप्त करें"
+                    : speechLocale === "kn-IN"
+                      ? "ಇಮೇಲ್ ಅನ್‌ಸಬ್‌ಸ್ಕ್ರೈಬ್ ಮಾಡಿ"
+                      : "Unsubscribe / Withdraw Email Consent"}
+                </button>
+              </div>
+              {emailPrefNotice && (
+                <p className="muted-copy" style={{ marginTop: "0.45rem", color: "#0f766e" }}>
+                  {emailPrefNotice}
+                </p>
+              )}
+              {emailPrefError && (
+                <p className="muted-copy" style={{ marginTop: "0.45rem", color: "#b91c1c" }}>
+                  {emailPrefError}
+                </p>
+              )}
+            </section>
+          )}
 
           {/* Collapsible Advanced Technical Diagnostics (hidden from simple patient view by default) */}
           <details className="card tech-details">

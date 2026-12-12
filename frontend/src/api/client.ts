@@ -441,6 +441,42 @@ export const careloopApi = {
     return data;
   },
 
+  async updateEmailPreferences(
+    sessionId: string,
+    payload: {
+      email?: string | null;
+      appointment_email_opt_in?: boolean;
+      followup_email_opt_in?: boolean;
+      representative_contact_email?: string | null;
+      withdraw_all_email_consent?: boolean;
+    },
+    sessionToken: string,
+  ): Promise<{
+    patient_id: string;
+    email_masked?: string | null;
+    appointment_email_opt_in: boolean;
+    followup_email_opt_in: boolean;
+    representative_email_masked?: string | null;
+    suppressed_pending_jobs: number;
+  }> {
+    const { data } = await requestJson<{
+      patient_id: string;
+      email_masked?: string | null;
+      appointment_email_opt_in: boolean;
+      followup_email_opt_in: boolean;
+      representative_email_masked?: string | null;
+      suppressed_pending_jobs: number;
+    }>(`/sessions/${sessionId}/email-preferences`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Session-Token": sessionToken,
+      },
+      body: JSON.stringify(payload),
+    });
+    return data;
+  },
+
   async snoozeReminders(
     sessionId: string,
     snoozeHours: number,
