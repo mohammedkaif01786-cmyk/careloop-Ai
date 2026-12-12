@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, careloopApi } from "../api/client";
 import type {
   AfterHoursStatusResponse,
+  CallbackClinicItem,
   CallbackOperationResponse,
   CallbackProposeResponse,
   DepartmentQueueKey,
@@ -24,11 +25,6 @@ interface CallbackAndSupportCardProps {
   onRequestHumanAssistance: () => void;
   onCallbackVerified?: (event: CallbackVerifiedEvent) => void;
 }
-
-const DEMO_CLINICS = [
-  { id: "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b", name: "CareLoop Central Primary & Specialty Clinic" },
-  { id: "a6f74011-a2b1-5fa5-8fc7-e428060354a3", name: "CareLoop Northside Urgent & Family Care" },
-];
 
 const COPY: Record<
   SpeechLocale,
@@ -85,29 +81,83 @@ export function CallbackAndSupportCard({
 }: CallbackAndSupportCardProps) {
   const copy = COPY[locale] ?? COPY["en-IN"];
   const [panel, setPanel] = useState<"closed" | "form" | "list">("closed");
-  const [clinicId, setClinicId] = useState(DEMO_CLINICS[0].id);
+  const [clinics, setClinics] = useState<CallbackClinicItem[]>([]);
+  const [clinicsLoading, setClinicsLoading] = useState(false);
+  const [clinicsError, setClinicsError] = useState<string | null>(null);
+  const [clinicId, setClinicId] = useState("");
   const [deptQueue, setDeptQueue] = useState<DepartmentQueueKey>("reception");
   const [reason, setReason] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [consentGiven, setConsentGiven] = useState(false);
   const [afterHours, setAfterHours] = useState<AfterHoursStatusResponse | null>(null);
+  const [afterHoursLoading, setAfterHoursLoading] = useState(false);
   const [proposal, setProposal] = useState<CallbackProposeResponse | null>(null);
   const [receipt, setReceipt] = useState<CallbackOperationResponse | null>(null);
   const [myList, setMyList] = useState<PatientCallbacksResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const afterHoursReqSeqRef = useRef(0);
+
+  const loadClinics = useCallback(async () => {
+    setClinicsLoading(true);
+    setClinicsError(null);
+    try {
+      const res = await careloopApi.listCallbackClinics();
+      const list = Array.isArray(res.clinics) ? res.clinics : [];
+      setClinics(list);
+      setClinicId((prev) => {
+        if (prev && list.some((c) => c.clinic_id === prev)) {
+          return prev;
+        }
+        return list[0]?.clinic_id ?? "";
+      });
+    } catch (err) {
+      setClinics([]);
+      setClinicId("");
+      setAfterHours(null);
+      setClinicsError(
+        err instanceof ApiClientError ? err.message : "Could not load hospital clinic list.",
+      );
+    } finally {
+      setClinicsLoading(false);
+    }
+  }, []);
 
   const loadAfterHours = useCallback(async (cid: string) => {
+    if (!cid) {
+      setAfterHours(null);
+      return;
+    }
+    const reqSeq = ++afterHoursReqSeqRef.current;
+    setAfterHoursLoading(true);
+    setAfterHours(null);
     try {
       const res = await careloopApi.getAfterHoursStatus(cid, locale);
+      if (reqSeq !== afterHoursReqSeqRef.current) return;
       setAfterHours(res);
-    } catch {
-      // non-fatal
+    } catch (err) {
+      if (reqSeq !== afterHoursReqSeqRef.current) return;
+      setAfterHours(null);
+      setError(
+        err instanceof ApiClientError ? err.message : "Could not load clinic callback hours.",
+      );
+    } finally {
+      if (reqSeq === afterHoursReqSeqRef.current) {
+        setAfterHoursLoading(false);
+      }
     }
   }, [locale]);
 
   useEffect(() => {
-    if (panel === "form") void loadAfterHours(clinicId);
+    if (panel === "form") {
+      void loadClinics();
+    }
+  }, [panel, loadClinics]);
+
+  useEffect(() => {
+    if (panel === "form" && clinicId) {
+      void loadAfterHours(clinicId);
+    }
   }, [panel, clinicId, loadAfterHours]);
 
   const loadMyCallbacks = useCallback(async () => {
@@ -126,7 +176,9 @@ export function CallbackAndSupportCard({
 
   const handlePropose = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sessionId || !sessionToken || !afterHours) return;
+    if (!sessionId || !sessionToken || !clinicId || !afterHours || afterHours.clinic_id !== clinicId) {
+      return;
+    }
     setBusy(true);
     setError(null);
     setProposal(null);
@@ -254,20 +306,56 @@ export function CallbackAndSupportCard({
 
           {!proposal ? (
             <form onSubmit={handlePropose} className="structured-form">
+              {clinicsError && (
+                <div className="inline-stage-error" role="alert" style={{ marginBottom: "0.5rem" }}>
+                  {clinicsError}{" "}
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ marginLeft: "0.4rem", padding: "0.2rem 0.5rem", fontSize: "0.8rem" }}
+                    onClick={() => void loadClinics()}
+                    disabled={clinicsLoading}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+              {!clinicsLoading && !clinicsError && clinics.length === 0 && (
+                <p className="muted-copy" role="status">
+                  No eligible clinics are currently available for callback requests.
+                </p>
+              )}
               <div className="form-grid">
                 <label className="field-label">
                   Clinic
-                  <select value={clinicId} onChange={(e) => setClinicId(e.target.value)} disabled={busy}>
-                    {DEMO_CLINICS.map((c) => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
-                    ))}
+                  <select
+                    value={clinicId}
+                    onChange={(e) => {
+                      setClinicId(e.target.value);
+                      setProposal(null);
+                      setError(null);
+                    }}
+                    disabled={busy || clinicsLoading || clinics.length === 0}
+                  >
+                    {clinicsLoading ? (
+                      <option value="">Loading clinics...</option>
+                    ) : clinics.length === 0 ? (
+                      <option value="">No clinics available</option>
+                    ) : (
+                      clinics.map((c) => (
+                        <option key={c.clinic_id} value={c.clinic_id}>{c.name}</option>
+                      ))
+                    )}
                   </select>
                 </label>
                 <label className="field-label">
                   Department Queue
                   <select
                     value={deptQueue}
-                    onChange={(e) => setDeptQueue(e.target.value as DepartmentQueueKey)}
+                    onChange={(e) => {
+                      setDeptQueue(e.target.value as DepartmentQueueKey);
+                      setProposal(null);
+                    }}
                     disabled={busy}
                   >
                     <option value="reception">Reception</option>
@@ -282,7 +370,10 @@ export function CallbackAndSupportCard({
                     type="tel"
                     placeholder="9900007722"
                     value={contactPhone}
-                    onChange={(e) => setContactPhone(e.target.value)}
+                    onChange={(e) => {
+                      setContactPhone(e.target.value);
+                      setProposal(null);
+                    }}
                     disabled={busy}
                     required
                   />
@@ -293,13 +384,19 @@ export function CallbackAndSupportCard({
                     type="text"
                     placeholder="e.g., Billing question or appointment help"
                     value={reason}
-                    onChange={(e) => setReason(e.target.value)}
+                    onChange={(e) => {
+                      setReason(e.target.value);
+                      setProposal(null);
+                    }}
                     disabled={busy}
                     required
                   />
                 </label>
               </div>
-              {afterHours && (
+              {afterHoursLoading && (
+                <p className="muted-caption">Loading eligible callback window...</p>
+              )}
+              {afterHours && afterHours.clinic_id === clinicId && (
                 <p className="muted-caption">
                   Next eligible IST window: <strong>{afterHours.next_callback_window_label_ist}</strong>
                 </p>
@@ -308,13 +405,27 @@ export function CallbackAndSupportCard({
                 <input
                   type="checkbox"
                   checked={consentGiven}
-                  onChange={(e) => setConsentGiven(e.target.checked)}
+                  onChange={(e) => {
+                    setConsentGiven(e.target.checked);
+                    setProposal(null);
+                  }}
                   disabled={busy}
                 />
                 {copy.consentLabel}
               </label>
               <div className="button-row" style={{ marginTop: "0.5rem" }}>
-                <button type="submit" className="btn btn-primary" disabled={busy || !afterHours}>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={
+                    busy ||
+                    clinicsLoading ||
+                    afterHoursLoading ||
+                    !clinicId ||
+                    !afterHours ||
+                    afterHours.clinic_id !== clinicId
+                  }
+                >
                   {copy.submitReviewBtn}
                 </button>
               </div>

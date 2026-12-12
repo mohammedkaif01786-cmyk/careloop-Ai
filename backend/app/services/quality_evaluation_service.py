@@ -175,17 +175,16 @@ class ReferenceBaselineReceptionist:
 
 
 def _safe_eval_callback_window() -> tuple[datetime, datetime]:
-    """Return a future 1-hour callback window guaranteed to stay within a single IST calendar day."""
+    """Return a future 1-hour callback window guaranteed to fall inside authoritative weekday IST clinic hours."""
     ist = timezone(timedelta(hours=5, minutes=30))
-    now_utc = datetime.now(timezone.utc)
-    start = now_utc + timedelta(hours=1)
-    end = now_utc + timedelta(hours=2)
-    if start.astimezone(ist).date() != end.astimezone(ist).date():
-        next_day_ist = (now_utc.astimezone(ist) + timedelta(days=1)).replace(
-            hour=10, minute=0, second=0, microsecond=0
-        )
-        return next_day_ist.astimezone(timezone.utc), (next_day_ist + timedelta(hours=1)).astimezone(timezone.utc)
-    return start, end
+    now_ist = datetime.now(timezone.utc).astimezone(ist)
+    # Pick the next weekday (Mon-Fri) 10:00-11:00 AM IST so it is always valid for both Central and Northside clinics.
+    candidate_day = now_ist.date() + timedelta(days=1)
+    while candidate_day.weekday() >= 5:
+        candidate_day += timedelta(days=1)
+    start_ist = datetime(candidate_day.year, candidate_day.month, candidate_day.day, 10, 0, tzinfo=ist)
+    end_ist = start_ist + timedelta(hours=1)
+    return start_ist.astimezone(timezone.utc), end_ist.astimezone(timezone.utc)
 
 
 class _EvalContext:

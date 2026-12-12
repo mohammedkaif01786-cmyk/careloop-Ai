@@ -1139,7 +1139,7 @@ def process_conversation_turn(
     ):
         dept_key, _dest_q, needs_clarification = route_administrative_department(req.message)
         op_status = evaluate_clinic_operating_status(
-            clinic_id=req.clinic_id or "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b",
+            clinic_id=req.clinic_id,
             preferred_language=lang,
         )
         collected = dict(session.get("collected_slots") or {})

@@ -309,3 +309,87 @@ def test_pg_phase5_callbacks_consent_idempotency_recovery_concurrency_and_isolat
     )
     assert r_emerg.safety_status.is_locked_clinical is True
     assert r_emerg.safety_status.emergency_guidance_code == "112"
+
+
+def test_bug003_end_to_end_authoritative_clinic_discovery_and_both_clinics_pg(disposable_pg_phase5: str) -> None:
+    """BUG-003 E2E: DB clinics -> list_callback_clinics -> after-hours -> propose -> confirm -> cancel for BOTH clinics."""
+    from app.services.callback_and_routing_service import (
+        evaluate_clinic_operating_status,
+        list_callback_clinics,
+    )
+
+    discovered = list_callback_clinics()
+    assert len(discovered.clinics) == 2
+    by_name = {c.name: c for c in discovered.clinics}
+    assert "CareLoop Central Primary & Specialty Clinic" in by_name
+    assert "CareLoop Northside Urgent & Family Care" in by_name
+
+    # Stale hardcoded UUID must be rejected with 404 by both after-hours and propose
+    with pytest.raises(HTTPException) as exc_ah:
+        evaluate_clinic_operating_status("a6f74011-a2b1-5fa5-8fc7-e428060354a3")
+    assert exc_ah.value.status_code == 404
+
+    sess_created = create_patient_session("text")
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE conversation_sessions SET consent_status = 'granted', fsm_state = 'SLOT_SELECTION' WHERE id = %s",
+                (str(sess_created.session_id),),
+            )
+            cur.execute("SELECT * FROM conversation_sessions WHERE id = %s", (str(sess_created.session_id),))
+            sess = dict(cur.fetchone())
+        conn.commit()
+
+    # Exercise full callback lifecycle for BOTH Central and Northside using authoritative discovered IDs
+    for clinic in discovered.clinics:
+        ah = evaluate_clinic_operating_status(str(clinic.clinic_id))
+        assert ah.clinic_id == str(clinic.clinic_id)
+        assert ah.clinic_name == clinic.name
+
+        prop = propose_callback(
+            session=sess,
+            req=CallbackProposeRequest(
+                session_id=sess["id"],
+                clinic_id=clinic.clinic_id,
+                department_queue="reception",
+                reason=f"BUG-003 E2E verification for {clinic.name}",
+                contact_phone="+919900007722",
+                callback_consent_given=True,
+                preferred_window_start=ah.next_callback_window_start_utc,
+                preferred_window_end=ah.next_callback_window_end_utc,
+                preferred_language="en-IN",
+            ),
+        )
+        assert prop.summary.clinic_id == clinic.clinic_id
+
+        idem = f"bug003-cb-{clinic.clinic_id}"
+        confirmed = confirm_and_execute_callback(
+            session=sess,
+            req=CallbackConfirmRequest(
+                session_id=sess["id"],
+                confirmation_token=prop.confirmation_token,
+                decision="confirm",
+            ),
+            idempotency_key=idem,
+        )
+        assert confirmed.verified_post_commit is True
+        assert confirmed.callback is not None and confirmed.callback.callback_id is not None
+
+        # Duplicate replay returns identical verified outcome without creating a second record
+        replay = confirm_and_execute_callback(
+            session=sess,
+            req=CallbackConfirmRequest(
+                session_id=sess["id"],
+                confirmation_token=prop.confirmation_token,
+                decision="confirm",
+            ),
+            idempotency_key=idem,
+        )
+        assert replay.callback is not None and replay.callback.callback_id == confirmed.callback.callback_id
+
+        cancelled = cancel_patient_callback(
+            sess,
+            confirmed.callback.callback_id,
+            CallbackCancelRequest(session_id=sess["id"], reason="E2E cleanup", confirm_cancel=True),
+        )
+        assert cancelled.status == "cancelled"

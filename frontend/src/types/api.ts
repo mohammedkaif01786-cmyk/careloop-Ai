@@ -573,6 +573,17 @@ export type CallbackStatus =
   | "unable_to_reach"
   | "cancelled";
 
+export interface CallbackClinicItem {
+  clinic_id: string;
+  name: string;
+  timezone: string;
+}
+
+export interface CallbackClinicsResponse {
+  clinics: CallbackClinicItem[];
+  is_synthetic_demo: boolean;
+}
+
 export interface AfterHoursStatusResponse {
   clinic_id: string;
   clinic_name: string;

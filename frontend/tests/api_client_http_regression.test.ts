@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { buildRequestJsonHeaders, careloopApi } from "../src/api/client.ts";
 
@@ -316,4 +317,105 @@ test("buildRequestJsonHeaders handles explicit Content-Type, case-insensitive he
     body: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/wav" }),
   });
   assert.equal(blobHeaders.get("content-type"), null);
+});
+
+test("BUG-003: listCallbackClinics queries GET /callbacks/clinics and CallbackAndSupportCard uses dynamic authoritative clinics", async () => {
+  await withMockFetch(
+    () =>
+      okJson({
+        clinics: [
+          {
+            clinic_id: "ff562e53-cbfe-52b8-abc3-e0df289e6855",
+            name: "CareLoop Central Primary & Specialty Clinic",
+            timezone: "Asia/Kolkata",
+          },
+          {
+            clinic_id: "87dbbe35-3b5a-59c1-b3e6-ec83615e3c9e",
+            name: "CareLoop Northside Urgent & Family Care",
+            timezone: "Asia/Kolkata",
+          },
+        ],
+        is_synthetic_demo: true,
+      }),
+    async (calls) => {
+      const res = await careloopApi.listCallbackClinics();
+      assert.equal(calls[0].method, "GET");
+      assert.match(calls[0].url, /\/callbacks\/clinics$/);
+      assert.equal(calls[0].headers.get("content-type"), null);
+      assert.equal(res.clinics.length, 2);
+      assert.equal(res.clinics[1].clinic_id, "87dbbe35-3b5a-59c1-b3e6-ec83615e3c9e");
+    },
+  );
+
+  // Behavioral rapid clinic-switching simulation: delayed response for Clinic A must be ignored after Clinic B loads
+  let reqSeq = 0;
+  let activeAfterHours: { clinic_id: string; next_callback_window_label_ist: string } | null = null;
+  let resolveSlowClinicA!: (res: Response) => void;
+  const slowClinicAPromise = new Promise<Response>((r) => {
+    resolveSlowClinicA = r;
+  });
+
+  await withMockFetch(
+    (call) => {
+      if (call.url.includes("ff562e53-cbfe-52b8-abc3-e0df289e6855")) {
+        return slowClinicAPromise as unknown as Response;
+      }
+      return okJson({
+        clinic_id: "87dbbe35-3b5a-59c1-b3e6-ec83615e3c9e",
+        clinic_name: "CareLoop Northside Urgent & Family Care",
+        current_time_ist: "13-12-2026 12:45 AM IST",
+        is_open: false,
+        notice: "Closed",
+        next_callback_window_start_utc: "2026-12-13T03:30:00Z",
+        next_callback_window_end_utc: "2026-12-13T04:30:00Z",
+        next_callback_window_label_ist: "Sun 13 Dec 2026, 09:00 AM – 10:00 AM IST",
+        urgent_safety_notice: "Call 112",
+        is_synthetic_demo: true,
+      });
+    },
+    async () => {
+      const seqA = ++reqSeq;
+      const pA = careloopApi
+        .getAfterHoursStatus("ff562e53-cbfe-52b8-abc3-e0df289e6855", "en-IN")
+        .then((res) => {
+          if (seqA === reqSeq) activeAfterHours = res;
+        });
+      const seqB = ++reqSeq;
+      const pB = careloopApi
+        .getAfterHoursStatus("87dbbe35-3b5a-59c1-b3e6-ec83615e3c9e", "en-IN")
+        .then((res) => {
+          if (seqB === reqSeq) activeAfterHours = res;
+        });
+      await pB;
+      // Now delayed Clinic A resolves AFTER Clinic B — must NOT overwrite Clinic B's window
+      resolveSlowClinicA(
+        okJson({
+          clinic_id: "ff562e53-cbfe-52b8-abc3-e0df289e6855",
+          clinic_name: "CareLoop Central Primary & Specialty Clinic",
+          current_time_ist: "13-12-2026 12:45 AM IST",
+          is_open: false,
+          notice: "Closed",
+          next_callback_window_start_utc: "2026-12-14T02:30:00Z",
+          next_callback_window_end_utc: "2026-12-14T03:30:00Z",
+          next_callback_window_label_ist: "Mon 14 Dec 2026, 08:00 AM – 09:00 AM IST",
+          urgent_safety_notice: "Call 112",
+          is_synthetic_demo: true,
+        }),
+      );
+      await pA;
+      assert.equal(activeAfterHours?.clinic_id, "87dbbe35-3b5a-59c1-b3e6-ec83615e3c9e");
+    },
+  );
+
+  // Verify CallbackAndSupportCard has zero stale hardcoded UUIDs and guards rapid clinic switching
+  const cbSrc = readFileSync(
+    new URL("../src/components/CallbackAndSupportCard.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(cbSrc, /2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b/);
+  assert.doesNotMatch(cbSrc, /a6f74011-a2b1-5fa5-8fc7-e428060354a3/);
+  assert.doesNotMatch(cbSrc, /DEMO_CLINICS/);
+  assert.match(cbSrc, /careloopApi\.listCallbackClinics\(/);
+  assert.match(cbSrc, /afterHoursReqSeqRef/);
+  assert.match(cbSrc, /afterHours\.clinic_id !== clinicId/);
 });

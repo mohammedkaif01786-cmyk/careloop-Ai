@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
@@ -10,6 +11,7 @@ from app.core.security import enforce_request_size_limit, validate_session_owner
 from app.schemas.callbacks import (
     AfterHoursStatusResponse,
     CallbackCancelRequest,
+    CallbackClinicsResponse,
     CallbackConfirmRequest,
     CallbackOperationResponse,
     CallbackProposeRequest,
@@ -21,6 +23,7 @@ from app.services.callback_and_routing_service import (
     cancel_patient_callback,
     confirm_and_execute_callback,
     evaluate_clinic_operating_status,
+    list_callback_clinics,
     list_patient_callbacks,
     propose_callback,
     reconcile_callback_operation,
@@ -29,12 +32,18 @@ from app.services.callback_and_routing_service import (
 router = APIRouter(prefix="/callbacks", tags=["callbacks"])
 
 
+@router.get("/clinics", response_model=CallbackClinicsResponse)
+def list_callback_clinics_endpoint() -> CallbackClinicsResponse:
+    """Return authoritative clinics from PostgreSQL for callback selection."""
+    return list_callback_clinics()
+
+
 @router.get("/after-hours-status", response_model=AfterHoursStatusResponse)
 def get_after_hours_status_endpoint(
-    clinic_id: str = Query(default="2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b"),
+    clinic_id: Optional[str] = Query(default=None),
     preferred_language: str = Query(default="en-IN", max_length=16),
 ) -> AfterHoursStatusResponse:
-    """Return synthetic clinic open/closed status in Asia/Kolkata & next eligible callback window."""
+    """Return clinic open/closed status & next eligible callback window from authoritative DB clinic hours."""
     return evaluate_clinic_operating_status(clinic_id=clinic_id, preferred_language=preferred_language)
 
 

@@ -27,6 +27,21 @@ CallbackStatus = Literal[
 ]
 
 
+class CallbackClinicItem(BaseModel):
+    """Authoritative clinic option returned from the clinics table."""
+
+    clinic_id: UUID
+    name: str
+    timezone: str
+
+
+class CallbackClinicsResponse(BaseModel):
+    """List of authoritative clinics eligible for callback requests."""
+
+    clinics: List[CallbackClinicItem] = Field(default_factory=list)
+    is_synthetic_demo: bool = True
+
+
 class AfterHoursStatusResponse(BaseModel):
     """Clinic operating status computed in Asia/Kolkata with injectable clock support."""
 

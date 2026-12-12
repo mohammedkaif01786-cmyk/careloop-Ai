@@ -5,6 +5,7 @@ import type {
   AppointmentModificationOperationResponse,
   AppointmentModificationProposeResponse,
   BookingOperationResponse,
+  CallbackClinicsResponse,
   CallbackOperationResponse,
   CallbackProposeResponse,
   CallbackRequestItem,
@@ -691,6 +692,13 @@ export const careloopApi = {
     const { data } = await requestJson<PatientLabReportsResponse>(`/lab-reports?${q.toString()}`, {
       method: "GET",
       headers: { "X-Session-Token": sessionToken },
+    });
+    return data;
+  },
+
+  async listCallbackClinics(): Promise<CallbackClinicsResponse> {
+    const { data } = await requestJson<CallbackClinicsResponse>("/callbacks/clinics", {
+      method: "GET",
     });
     return data;
   },

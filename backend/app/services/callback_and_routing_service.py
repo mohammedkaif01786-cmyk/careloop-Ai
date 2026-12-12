@@ -13,11 +13,13 @@ Key guarantees:
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException, status
 
@@ -32,6 +34,8 @@ from app.core.staff_auth import StaffPrincipal, enforce_clinic_scope
 from app.schemas.callbacks import (
     AfterHoursStatusResponse,
     CallbackCancelRequest,
+    CallbackClinicItem,
+    CallbackClinicsResponse,
     CallbackConfirmRequest,
     CallbackEventItem,
     CallbackOperationResponse,
@@ -68,10 +72,12 @@ ALLOWED_CALLBACK_TRANSITIONS: Dict[str, FrozenSet[str]] = {
     "cancelled": frozenset(),
 }
 
-# Grounded synthetic clinic operating hours in Asia/Kolkata (matching seed_synthetic.py)
+# Offline unit-test fallback ONLY (used strictly when DATABASE_URL is unset/empty).
+# UUIDs match backend/scripts/seed_synthetic.py stable_uuid("clinic", "central" | "northside").
 CLINIC_OPERATING_HOURS_IST: Dict[str, Dict[str, Any]] = {
-    "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b": {
+    "ff562e53-cbfe-52b8-abc3-e0df289e6855": {
         "clinic_name": "CareLoop Central Primary & Specialty Clinic",
+        "timezone": "Asia/Kolkata",
         "hours": {
             0: (time(8, 0), time(18, 0)),
             1: (time(8, 0), time(18, 0)),
@@ -82,8 +88,9 @@ CLINIC_OPERATING_HOURS_IST: Dict[str, Dict[str, Any]] = {
             6: None,  # Closed Sunday
         },
     },
-    "a6f74011-a2b1-5fa5-8fc7-e428060354a3": {
+    "87dbbe35-3b5a-59c1-b3e6-ec83615e3c9e": {
         "clinic_name": "CareLoop Northside Urgent & Family Care",
+        "timezone": "Asia/Kolkata",
         "hours": {
             0: (time(8, 0), time(20, 0)),
             1: (time(8, 0), time(20, 0)),
@@ -95,6 +102,101 @@ CLINIC_OPERATING_HOURS_IST: Dict[str, Dict[str, Any]] = {
         },
     },
 }
+
+_WEEKDAY_KEY_TO_IDX: Dict[str, int] = {
+    "mon": 0,
+    "tue": 1,
+    "wed": 2,
+    "thu": 3,
+    "fri": 4,
+    "sat": 5,
+    "sun": 6,
+}
+
+
+def _parse_hhmm(raw: Any) -> time:
+    if not isinstance(raw, str) or ":" not in raw:
+        raise ValueError("Invalid HH:MM operating hour entry")
+    parts = raw.strip().split(":")
+    if len(parts) != 2:
+        raise ValueError("Invalid HH:MM operating hour entry")
+    return time(int(parts[0]), int(parts[1]))
+
+
+def _parse_clinic_hours_json(hours_json: Any) -> Dict[int, Optional[Tuple[time, time]]]:
+    """Parse authoritative clinics.hours_json into weekday index -> (open_time, close_time) | None."""
+    if isinstance(hours_json, str):
+        try:
+            hours_json = json.loads(hours_json)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"error": "clinic_hours_unavailable", "message": "Clinic operating hours are invalid."},
+            ) from exc
+    if not isinstance(hours_json, dict) or not hours_json:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "clinic_hours_unavailable", "message": "Clinic operating hours are unavailable."},
+        )
+    parsed: Dict[int, Optional[Tuple[time, time]]] = {}
+    open_day_count = 0
+    for day_key, idx in _WEEKDAY_KEY_TO_IDX.items():
+        val = hours_json.get(day_key)
+        if val is None:
+            parsed[idx] = None
+            continue
+        if not isinstance(val, (list, tuple)) or len(val) != 2:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"error": "clinic_hours_unavailable", "message": "Clinic operating hours format is invalid."},
+            )
+        try:
+            open_t = _parse_hhmm(val[0])
+            close_t = _parse_hhmm(val[1])
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"error": "clinic_hours_unavailable", "message": "Clinic operating hours contain invalid times."},
+            ) from exc
+        if close_t <= open_t:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"error": "clinic_hours_unavailable", "message": "Clinic closing time must be after opening time."},
+            )
+        parsed[idx] = (open_t, close_t)
+        open_day_count += 1
+
+    if open_day_count == 0:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "clinic_hours_unavailable", "message": "Clinic has no configured open callback hours."},
+        )
+    return parsed
+
+
+def list_callback_clinics() -> CallbackClinicsResponse:
+    """Return authoritative clinics from the PostgreSQL clinics table in deterministic order."""
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, name, timezone
+                FROM clinics
+                ORDER BY name ASC, id ASC
+                """
+            )
+            rows = cur.fetchall()
+    return CallbackClinicsResponse(
+        clinics=[
+            CallbackClinicItem(
+                clinic_id=row["id"],
+                name=row["name"],
+                timezone=row.get("timezone") or "Asia/Kolkata",
+            )
+            for row in rows
+        ],
+        is_synthetic_demo=True,
+    )
 
 CALLBACK_INTENT_RE = re.compile(
     r"(?:"
@@ -137,50 +239,124 @@ def is_callback_request_intent(text: str) -> bool:
     return bool(CALLBACK_INTENT_RE.search(text or ""))
 
 
+def _is_offline_test_mode_allowed() -> bool:
+    """Permit offline synthetic fallback strictly inside pytest/test runs when DATABASE_URL is unset.
+
+    Production/staging/Render environments with missing DATABASE_URL MUST fail closed.
+    """
+    if os.getenv("DATABASE_URL", "").strip():
+        return False
+    app_env = (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "").strip().lower()
+    if app_env in {"production", "prod", "staging"} or os.getenv("RENDER", "").strip().lower() in {"1", "true"}:
+        return False
+    return bool(os.getenv("PYTEST_CURRENT_TEST")) or app_env in {"test", "testing"}
+
+
 def evaluate_clinic_operating_status(
-    clinic_id: str = "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b",
+    clinic_id: Optional[str] = None,
     *,
     now_utc: Optional[datetime] = None,
     preferred_language: str = "en-IN",
 ) -> AfterHoursStatusResponse:
-    """Evaluate clinic open/closed status in Asia/Kolkata and compute next eligible callback window."""
+    """Evaluate clinic open/closed status from authoritative DB clinics.hours_json (offline fallback strictly in test mode)."""
     lang = normalize_language_code(preferred_language)
-    cfg = CLINIC_OPERATING_HOURS_IST.get(clinic_id) or next(iter(CLINIC_OPERATING_HOURS_IST.values()))
-    clinic_name = cfg["clinic_name"]
-    hours_map = cfg["hours"]
+    use_offline_fallback = _is_offline_test_mode_allowed()
+
+    resolved_clinic_id: str
+    clinic_name: str
+    tz_name = "Asia/Kolkata"
+    hours_map: Dict[int, Optional[Tuple[time, time]]]
+
+    if not use_offline_fallback:
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                if clinic_id and clinic_id.strip():
+                    try:
+                        parsed_cid = str(UUID(clinic_id.strip()))
+                    except ValueError as exc:
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail={"error": "clinic_not_found", "message": "Selected clinic not found."},
+                        ) from exc
+                    cur.execute(
+                        "SELECT id, name, timezone, hours_json FROM clinics WHERE id = %s",
+                        (parsed_cid,),
+                    )
+                    row = cur.fetchone()
+                else:
+                    cur.execute(
+                        "SELECT id, name, timezone, hours_json FROM clinics ORDER BY name ASC, id ASC LIMIT 1"
+                    )
+                    row = cur.fetchone()
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"error": "clinic_not_found", "message": "Selected clinic not found."},
+            )
+        resolved_clinic_id = str(row["id"])
+        clinic_name = str(row["name"])
+        tz_name = str(row.get("timezone") or "Asia/Kolkata")
+        hours_map = _parse_clinic_hours_json(row.get("hours_json"))
+    else:
+        # Offline unit-test mode ONLY (DATABASE_URL explicitly empty). Never silently substitute unknown clinics.
+        if clinic_id and clinic_id.strip():
+            cfg = CLINIC_OPERATING_HOURS_IST.get(clinic_id.strip())
+            if cfg is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail={"error": "clinic_not_found", "message": "Selected clinic not found."},
+                )
+            resolved_clinic_id = clinic_id.strip()
+        else:
+            resolved_clinic_id, cfg = next(iter(CLINIC_OPERATING_HOURS_IST.items()))
+        clinic_name = cfg["clinic_name"]
+        tz_name = cfg.get("timezone") or "Asia/Kolkata"
+        hours_map = cfg["hours"]
+
+    if tz_name == "Asia/Kolkata":
+        clinic_tz = IST_TZ
+    else:
+        try:
+            clinic_tz = ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError:
+            clinic_tz = IST_TZ
 
     current_utc = now_utc or datetime.now(timezone.utc)
     if current_utc.tzinfo is None:
         current_utc = current_utc.replace(tzinfo=timezone.utc)
-    current_ist = current_utc.astimezone(IST_TZ)
+    current_local = current_utc.astimezone(clinic_tz)
 
-    today_hours = hours_map.get(current_ist.weekday())
+    today_hours = hours_map.get(current_local.weekday())
     is_open = False
     if today_hours is not None:
         open_t, close_t = today_hours
-        if open_t <= current_ist.time() < close_t:
+        if open_t <= current_local.time() < close_t:
             is_open = True
 
     # Find next eligible 1-hour callback window starting >= 30 mins in the future within clinic hours
-    candidate_ist = (current_ist + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-    win_start_ist: Optional[datetime] = None
-    win_end_ist: Optional[datetime] = None
+    candidate_local = (current_local + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    win_start_local: Optional[datetime] = None
+    win_end_local: Optional[datetime] = None
     for day_offset in range(0, 8):
-        day_dt = (current_ist + timedelta(days=day_offset)).date()
+        day_dt = (current_local + timedelta(days=day_offset)).date()
         dh = hours_map.get(day_dt.weekday())
         if dh is None:
             continue
-        open_dt = datetime.combine(day_dt, dh[0], tzinfo=IST_TZ)
-        close_dt = datetime.combine(day_dt, dh[1], tzinfo=IST_TZ)
-        start_try = max(open_dt, candidate_ist) if day_offset == 0 else open_dt
+        open_dt = datetime.combine(day_dt, dh[0], tzinfo=clinic_tz)
+        close_dt = datetime.combine(day_dt, dh[1], tzinfo=clinic_tz)
+        start_try = max(open_dt, candidate_local) if day_offset == 0 else open_dt
         if start_try + timedelta(hours=1) <= close_dt:
-            win_start_ist = start_try
-            win_end_ist = start_try + timedelta(hours=1)
+            win_start_local = start_try
+            win_end_local = start_try + timedelta(hours=1)
             break
 
-    assert win_start_ist is not None and win_end_ist is not None
-    win_start_utc = win_start_ist.astimezone(timezone.utc)
-    win_end_utc = win_end_ist.astimezone(timezone.utc)
+    if win_start_local is None or win_end_local is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error": "clinic_hours_unavailable", "message": "No eligible callback window found for clinic."},
+        )
+    win_start_utc = win_start_local.astimezone(timezone.utc)
+    win_end_utc = win_end_local.astimezone(timezone.utc)
     _, _, win_label_ist = format_ist_range(win_start_utc, win_end_utc)
 
     if is_open:
@@ -213,9 +389,9 @@ def evaluate_clinic_operating_status(
     }
 
     return AfterHoursStatusResponse(
-        clinic_id=clinic_id,
+        clinic_id=resolved_clinic_id,
         clinic_name=clinic_name,
-        current_time_ist=current_ist.strftime("%d-%m-%Y %I:%M %p IST"),
+        current_time_ist=current_utc.astimezone(IST_TZ).strftime("%d-%m-%Y %I:%M %p IST"),
         is_open=is_open,
         notice=notice_map.get(lang, notice_map["en-IN"]),
         next_callback_window_start_utc=win_start_utc,
