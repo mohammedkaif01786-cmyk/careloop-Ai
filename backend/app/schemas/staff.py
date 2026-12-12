@@ -69,6 +69,12 @@ class StaffAppointmentItem(BaseModel):
     followup_id: Optional[UUID] = None
     reason: str
     recovered_by_worker: bool = False
+    version: int = 1
+    reschedule_count: int = 0
+    rescheduled_at: Optional[datetime] = None
+    cancelled_at: Optional[datetime] = None
+    cancellation_reason: Optional[str] = None
+    last_modified_operation_id: Optional[UUID] = None
     created_at: datetime
 
 

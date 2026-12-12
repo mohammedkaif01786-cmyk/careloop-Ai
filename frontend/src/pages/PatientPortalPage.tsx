@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, careloopApi } from "../api/client";
+import { AppointmentManagementCard } from "../components/AppointmentManagementCard";
 import { EmergencyGuidanceBanner } from "../components/EmergencyGuidanceBanner";
 import { HospitalInfoCard } from "../components/HospitalInfoCard";
 import { JourneyProgress } from "../components/JourneyProgress";
@@ -2716,6 +2717,26 @@ export function PatientPortalPage({
                 clinic_id: clinicId,
               })
             }
+          />
+
+          {/* Authorized My Appointments: Verified Rescheduling & Cancellation */}
+          <AppointmentManagementCard
+            sessionId={sessionId}
+            sessionToken={sessionToken}
+            patientId={
+              lastTurnResponse?.session_state.patient_id ??
+              activeContext?.patient_id ??
+              sessionStatus?.patient_id ??
+              null
+            }
+            activeContextId={activeContext?.context_id ?? null}
+            isLockedClinical={isLockedClinical}
+            onModificationVerified={(modReceipt) => {
+              appendMessage({
+                role: "assistant",
+                text: modReceipt.message,
+              });
+            }}
           />
 
           {/* Guided Action Cards (Consent, Registration, Slots, Confirmation, Receipt) */}

@@ -422,6 +422,101 @@ export interface KnowledgeQueryResponse {
   emergency_guidance_code?: string | null;
 }
 
+export interface EligibleAppointmentItem {
+  appointment_id: string;
+  operation_id: string;
+  patient_id: string;
+  clinic_id: string;
+  clinic_name: string;
+  provider_id: string;
+  provider_name: string;
+  specialty: string;
+  schedule_slot_id: string;
+  slot_start_utc: string;
+  slot_end_utc: string;
+  slot_start_ist: string;
+  slot_end_ist: string;
+  display_label_ist: string;
+  status: string;
+  version: number;
+  reschedule_count: number;
+  rescheduled_at?: string | null;
+  cancelled_at?: string | null;
+  cancellation_reason?: string | null;
+  last_modified_operation_id?: string | null;
+  can_reschedule: boolean;
+  can_cancel: boolean;
+  ineligible_reason?: string | null;
+}
+
+export interface AppointmentLookupResponse {
+  patient_id: string;
+  total: number;
+  eligible_count: number;
+  policy_notice: string;
+  appointments: EligibleAppointmentItem[];
+}
+
+export interface ReplacementSlotsResponse {
+  appointment_id: string;
+  preferred_provider_id: string;
+  preferred_provider_name: string;
+  specialty: string;
+  same_doctor_only: boolean;
+  policy_notice: string;
+  slots: AvailableSlotItem[];
+}
+
+export interface AppointmentModificationSummary {
+  action_type: "reschedule_appointment" | "cancel_appointment";
+  appointment_id: string;
+  patient_id: string;
+  expected_version: number;
+  original_clinic_name: string;
+  original_provider_name: string;
+  original_specialty: string;
+  original_slot_id: string;
+  original_slot_label_ist: string;
+  replacement_clinic_name?: string | null;
+  replacement_provider_name?: string | null;
+  replacement_specialty?: string | null;
+  replacement_slot_id?: string | null;
+  replacement_slot_label_ist?: string | null;
+  reason?: string | null;
+  policy_notice: string;
+}
+
+export interface AppointmentModificationProposeResponse {
+  operation_id: string;
+  action_type: "reschedule_appointment" | "cancel_appointment";
+  status: "awaiting_confirmation";
+  confirmation_token: string;
+  expires_at: string;
+  summary: AppointmentModificationSummary;
+  confirmation_prompt: string;
+}
+
+export interface AppointmentModificationOperationResponse {
+  operation_id: string;
+  action_type: "reschedule_appointment" | "cancel_appointment";
+  status: string;
+  verified_post_commit: boolean;
+  appointment_id?: string | null;
+  patient_id?: string | null;
+  before_version?: number | null;
+  after_version?: number | null;
+  before_status?: string | null;
+  after_status?: string | null;
+  before_slot_label_ist?: string | null;
+  after_slot_label_ist?: string | null;
+  provider_name?: string | null;
+  clinic_name?: string | null;
+  cancellation_reason?: string | null;
+  recovery_pending: boolean;
+  reconciled: boolean;
+  message: string;
+}
+
 export interface ConversationTurnRequest {
   session_id: string;
   message: string;

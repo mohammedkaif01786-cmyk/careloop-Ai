@@ -44,6 +44,12 @@ export interface StaffAppointmentItem {
   followup_id?: string | null;
   reason: string;
   recovered_by_worker: boolean;
+  version?: number;
+  reschedule_count?: number;
+  rescheduled_at?: string | null;
+  cancelled_at?: string | null;
+  cancellation_reason?: string | null;
+  last_modified_operation_id?: string | null;
   created_at: string;
 }
 

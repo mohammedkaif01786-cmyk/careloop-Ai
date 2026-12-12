@@ -111,6 +111,14 @@ CONFIRM_REJECT_PATTERN = re.compile(
     r"^\s*(?:no|cancel|reject|edit|change|रद्द(?:\s*करें)?|ಬದಲಾಯಿಸಿ|ರದ್ದುಮಾಡಿ)\s*[.!]?\s*$",
     re.IGNORECASE,
 )
+RESCHEDULE_INTENT_PATTERN = re.compile(
+    r"\b(?:reschedule|move\s+my\s+(?:\w+\s+)?appointment|change\s+my\s+appointment|another\s+time\s+with\s+(?:the\s+)?same\s+doctor|postpone\s+my\s+appointment|next\s+week\s+instead)\b",
+    re.IGNORECASE,
+)
+CANCEL_APPT_INTENT_PATTERN = re.compile(
+    r"\b(?:cancel\s+(?:my\s+)?(?:\w+\s+)?(?:appointment|visit|booking)|cannot\s+attend\s+my\s+(?:scheduled\s+)?appointment|can't\s+make\s+my\s+appointment)\b",
+    re.IGNORECASE,
+)
 
 
 def map_workflow_stage(fsm_state: str, collected_slots: Dict[str, Any]) -> str:
@@ -122,6 +130,8 @@ def map_workflow_stage(fsm_state: str, collected_slots: Dict[str, Any]) -> str:
         "REGISTERING": "REGISTRATION",
         "CONFIRMING_REGISTRATION": "REGISTRATION_CONFIRMATION",
         "CONFIRMING_BOOKING": "BOOKING_CONFIRMATION",
+        "CONFIRMING_RESCHEDULE": "BOOKING_CONFIRMATION",
+        "CONFIRMING_CANCELLATION": "BOOKING_CONFIRMATION",
         "BOOKED": "VERIFIED_BOOKING",
         "ESCALATED": "ESCALATED",
         "HANDOFF": "HANDOFF",
@@ -862,9 +872,56 @@ def process_conversation_turn(
         )
 
     # 5. Handle explicit confirmation turns cleanly when caller supplies confirmation_token
-    if session["fsm_state"] in {"CONFIRMING_REGISTRATION", "CONFIRMING_BOOKING"}:
+    if session["fsm_state"] in {
+        "CONFIRMING_REGISTRATION",
+        "CONFIRMING_BOOKING",
+        "CONFIRMING_RESCHEDULE",
+        "CONFIRMING_CANCELLATION",
+    }:
         if req.confirmation_token and req.confirm_decision:
             idem = confirm_idempotency_key or turn_idempotency_key or f"conv-conf-{session['last_checkpoint_seq']}"
+            if session["fsm_state"] in {"CONFIRMING_RESCHEDULE", "CONFIRMING_CANCELLATION"}:
+                from app.schemas.bookings import AppointmentModificationConfirmRequest
+                from app.services.appointment_modification_service import confirm_and_execute_modification
+
+                expected_act = (
+                    "reschedule_appointment"
+                    if session["fsm_state"] == "CONFIRMING_RESCHEDULE"
+                    else "cancel_appointment"
+                )
+                mod_res = confirm_and_execute_modification(
+                    session,
+                    AppointmentModificationConfirmRequest(
+                        session_id=session_id,
+                        confirmation_token=req.confirmation_token,
+                        decision=req.confirm_decision,
+                    ),
+                    expected_action_type=expected_act,
+                    idempotency_key=idem,
+                )
+                fresh = _refresh_session_row(session_id)
+                stage = map_workflow_stage(fresh["fsm_state"], fresh.get("collected_slots") or {})
+                return _finalize(
+                    ConversationTurnResponse(
+                        assistant_message=mod_res.message,
+                        session_state=SessionStageInfo(
+                            fsm_state=fresh["fsm_state"],
+                            workflow_stage=stage,  # type: ignore[arg-type]
+                            consent_status=fresh["consent_status"],
+                            patient_id=fresh.get("patient_id"),
+                            last_checkpoint_seq=fresh["last_checkpoint_seq"],
+                        ),
+                        collected_fields=_sanitize_collected_fields(fresh.get("collected_slots") or {}),
+                        missing_fields=[],
+                        permitted_next_action="manage_existing_appointments",
+                        safety_status=SafetyStatusSummary(
+                            classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                            is_locked_clinical=False,
+                        ),
+                        recovery_pending=mod_res.recovery_pending,
+                        nlu_status="not_invoked_explicit_confirmation",
+                    )
+                )
             if session["fsm_state"] == "CONFIRMING_REGISTRATION":
                 reg_res = confirm_patient_registration(
                     session,
@@ -1009,6 +1066,57 @@ def process_conversation_turn(
                 "error": "stale_patient_context_token",
                 "message": "That confirmation token is no longer active because the conversation stage or active patient context changed.",
             },
+        )
+
+    # 5b. Natural voice/text appointment rescheduling & cancellation guidance (enforces verified identity!)
+    if (
+        not req.confirmation_token
+        and req.registration_data is None
+        and req.selected_schedule_slot_id is None
+        and (RESCHEDULE_INTENT_PATTERN.search(req.message) or CANCEL_APPT_INTENT_PATTERN.search(req.message))
+    ):
+        is_cancel = bool(CANCEL_APPT_INTENT_PATTERN.search(req.message))
+        collected = dict(session.get("collected_slots") or {})
+        stage = map_workflow_stage(session["fsm_state"], collected)
+        if not session.get("patient_id"):
+            msg = (
+                "Before I can look up or modify an existing appointment, please complete returning-patient "
+                "verification or patient registration first. A phone number or appointment ID alone cannot "
+                "authorize appointment changes."
+            )
+            next_act = "verify_patient_before_modification"
+        elif is_cancel:
+            msg = (
+                "I can help you cancel an eligible upcoming appointment. Please open 'My Appointments' below, "
+                "select the exact appointment, review the details, and click Confirm Cancellation."
+            )
+            next_act = "manage_existing_appointments"
+        else:
+            msg = (
+                "I can help you reschedule an eligible upcoming appointment (preferring your same doctor). "
+                "Please open 'My Appointments' below, choose the appointment, select a replacement time slot, "
+                "and click Confirm Reschedule."
+            )
+            next_act = "manage_existing_appointments"
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=msg,
+                session_state=SessionStageInfo(
+                    fsm_state=session["fsm_state"],
+                    workflow_stage=stage,  # type: ignore[arg-type]
+                    consent_status=session["consent_status"],
+                    patient_id=session.get("patient_id"),
+                    last_checkpoint_seq=session["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(collected),
+                missing_fields=_missing_fields_for_stage(stage, collected, session["consent_status"]),
+                permitted_next_action=next_act,
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status="not_invoked_appointment_modification",
+            )
         )
 
     if REPEAT_REQUEST_PATTERN.search(req.message):

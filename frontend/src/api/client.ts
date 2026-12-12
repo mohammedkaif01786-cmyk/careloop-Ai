@@ -1,6 +1,10 @@
 import type {
   ActivePatientContextSummary,
+  AppointmentLookupResponse,
+  AppointmentModificationOperationResponse,
+  AppointmentModificationProposeResponse,
   BookingOperationResponse,
+  ReplacementSlotsResponse,
   ConversationAppointmentSummaryResponse,
   ConversationTurnRequest,
   ConversationTurnResponse,
@@ -489,6 +493,134 @@ export const careloopApi = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+    return data;
+  },
+
+  async listAuthorizedAppointments(
+    sessionId: string,
+    sessionToken: string,
+  ): Promise<AppointmentLookupResponse> {
+    const { data } = await requestJson<AppointmentLookupResponse>(
+      `/bookings/appointments?session_id=${encodeURIComponent(sessionId)}`,
+      { method: "GET", headers: { "X-Session-Token": sessionToken } },
+    );
+    return data;
+  },
+
+  async listReplacementSlots(
+    sessionId: string,
+    appointmentId: string,
+    sessionToken: string,
+    allowAlternativeProvider = false,
+  ): Promise<ReplacementSlotsResponse> {
+    const q = new URLSearchParams({
+      session_id: sessionId,
+      allow_alternative_provider: String(allowAlternativeProvider),
+    });
+    const { data } = await requestJson<ReplacementSlotsResponse>(
+      `/bookings/appointments/${encodeURIComponent(appointmentId)}/replacement-slots?${q.toString()}`,
+      { method: "GET", headers: { "X-Session-Token": sessionToken } },
+    );
+    return data;
+  },
+
+  async proposeReschedule(
+    payload: {
+      session_id: string;
+      appointment_id: string;
+      replacement_schedule_slot_id: string;
+      expected_version: number;
+      allow_alternative_provider?: boolean;
+      reason?: string | null;
+    },
+    sessionToken: string,
+  ): Promise<AppointmentModificationProposeResponse> {
+    const { data } = await requestJson<AppointmentModificationProposeResponse>(
+      "/bookings/reschedule/propose",
+      {
+        method: "POST",
+        headers: { "X-Session-Token": sessionToken },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async confirmReschedule(
+    payload: {
+      session_id: string;
+      confirmation_token: string;
+      decision: "confirm" | "reject";
+    },
+    sessionToken: string,
+    idempotencyKey: string,
+  ): Promise<AppointmentModificationOperationResponse> {
+    const { data } = await requestJson<AppointmentModificationOperationResponse>(
+      "/bookings/reschedule/confirm",
+      {
+        method: "POST",
+        headers: {
+          "X-Session-Token": sessionToken,
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async proposeCancellation(
+    payload: {
+      session_id: string;
+      appointment_id: string;
+      expected_version: number;
+      cancellation_reason?: string | null;
+    },
+    sessionToken: string,
+  ): Promise<AppointmentModificationProposeResponse> {
+    const { data } = await requestJson<AppointmentModificationProposeResponse>(
+      "/bookings/cancel/propose",
+      {
+        method: "POST",
+        headers: { "X-Session-Token": sessionToken },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async confirmCancellation(
+    payload: {
+      session_id: string;
+      confirmation_token: string;
+      decision: "confirm" | "reject";
+    },
+    sessionToken: string,
+    idempotencyKey: string,
+  ): Promise<AppointmentModificationOperationResponse> {
+    const { data } = await requestJson<AppointmentModificationOperationResponse>(
+      "/bookings/cancel/confirm",
+      {
+        method: "POST",
+        headers: {
+          "X-Session-Token": sessionToken,
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async reconcileModification(
+    sessionId: string,
+    operationId: string,
+    sessionToken: string,
+  ): Promise<AppointmentModificationOperationResponse> {
+    const { data } = await requestJson<AppointmentModificationOperationResponse>(
+      `/bookings/modifications/${encodeURIComponent(operationId)}?session_id=${encodeURIComponent(sessionId)}`,
+      { method: "GET", headers: { "X-Session-Token": sessionToken } },
+    );
     return data;
   },
 };
