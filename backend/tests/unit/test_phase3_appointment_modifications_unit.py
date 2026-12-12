@@ -444,6 +444,32 @@ def test_phase3_reschedule_cancel_recovery_and_earlier_op_after_later_mod(monkey
 
 def test_phase3_conversation_guards_and_clinical_safety_priority(monkeypatch) -> None:
     """Spoken 'yes' cannot confirm reschedule/cancel; unverified callers must verify; emergency preempts cancel."""
+    from contextlib import contextmanager
+
+    class _NoopCur:
+        def execute(self, sql: str, params=None) -> None:
+            pass
+        def fetchone(self):
+            return None
+        def fetchall(self):
+            return []
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    class _NoopConn:
+        def cursor(self):
+            return _NoopCur()
+        def commit(self):
+            pass
+
+    @contextmanager
+    def _fake_db():
+        yield _NoopConn()
+
+    monkeypatch.setattr(conversation_service, "get_db_connection", _fake_db)
+    monkeypatch.setattr(conversation_service, "_refresh_session_row", lambda s: s)
     sid = uuid4()
     base = {
         "id": sid,

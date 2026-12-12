@@ -6,6 +6,7 @@ import type {
   EvaluationRunListResponse,
   FollowupAnalyticsSummary,
   FollowupListResponse,
+  IntegrationStatusResponse,
   IssuePatientAccessCredentialResponse,
   KnowledgeRevisionItem,
   KnowledgeRevisionListResponse,
@@ -21,6 +22,7 @@ import type {
   StaffCallbackDetailResponse,
   StaffCallbacksResponse,
   StaffDashboardSummaryResponse,
+  StaffEmailNotificationsResponse,
   StaffHandoffDetailResponse,
   StaffHandoffListResponse,
   StaffHandoffTicketItem,
@@ -665,6 +667,23 @@ export const staffApi = {
         token,
         body: JSON.stringify(payload),
       },
+    );
+  },
+
+  getIntegrationsStatus(token: string): Promise<IntegrationStatusResponse> {
+    return staffRequest<IntegrationStatusResponse>("/staff/integrations/status", {
+      method: "GET",
+      token,
+    });
+  },
+
+  listEmailNotifications(
+    token: string,
+    params: { status?: string; limit?: number } = {},
+  ): Promise<StaffEmailNotificationsResponse> {
+    return staffRequest<StaffEmailNotificationsResponse>(
+      `/staff/notifications${buildQuery(params)}`,
+      { method: "GET", token },
     );
   },
 };

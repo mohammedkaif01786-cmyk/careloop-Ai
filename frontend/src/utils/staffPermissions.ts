@@ -14,6 +14,7 @@ export type StaffDashboardTabId =
   | "quality_evaluation"
   | "audit"
   | "lab_reports"
+  | "notifications"
   | "knowledge";
 
 export interface StaffTabDefinition {
@@ -40,6 +41,7 @@ export const STAFF_DASHBOARD_TABS: readonly StaffTabDefinition[] = [
   },
   { id: "audit", label: "Audit Timeline", requiredPermission: "view_audit_history" },
   { id: "lab_reports", label: "Laboratory Reports", requiredPermission: "view_lab_reports" },
+  { id: "notifications", label: "Notifications", requiredPermission: "view_operations_overview" },
   { id: "knowledge", label: "Knowledge Base" },
 ];
 

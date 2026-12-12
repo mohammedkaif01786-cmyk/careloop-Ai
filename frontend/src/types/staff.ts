@@ -680,3 +680,61 @@ export interface EvaluationRunDetailResponse {
   metric_entries: EvaluationMetricEntry[];
   results: EvaluationResultItem[];
 }
+
+export type IntegrationCapabilityState =
+  | "active"
+  | "configured_unverified"
+  | "sandbox_only"
+  | "not_configured"
+  | "unavailable";
+
+export interface IntegrationCapabilityItem {
+  integration_key: string;
+  label: string;
+  category: string;
+  status: IntegrationCapabilityState;
+  truthful_note: string;
+}
+
+export interface IntegrationStatusResponse {
+  refreshed_at_ist: string;
+  disclosure: string;
+  items: IntegrationCapabilityItem[];
+}
+
+export type EmailJobStatus =
+  | "pending"
+  | "processing"
+  | "provider_accepted"
+  | "delivered"
+  | "failed"
+  | "suppressed"
+  | "uncertain";
+
+export interface EmailNotificationJobItem {
+  job_id: string;
+  clinic_id?: string | null;
+  recipient_type: string;
+  recipient_masked: string;
+  notification_type: string;
+  language_code: string;
+  related_operation_id?: string | null;
+  related_appointment_id?: string | null;
+  scheduled_for_ist: string;
+  status: EmailJobStatus;
+  provider_name: string;
+  provider_message_id?: string | null;
+  attempts: number;
+  max_attempts: number;
+  last_error_code?: string | null;
+  last_error_message?: string | null;
+  suppression_reason?: string | null;
+  delivery_evidence?: Record<string, unknown> | null;
+  updated_at_ist: string;
+}
+
+export interface StaffEmailNotificationsResponse {
+  total: number;
+  provider_mode_note: string;
+  items: EmailNotificationJobItem[];
+}

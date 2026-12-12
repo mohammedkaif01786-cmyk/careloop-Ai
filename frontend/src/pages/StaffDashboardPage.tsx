@@ -13,6 +13,7 @@ import type {
   EvaluationRunDetailResponse,
   EvaluationRunListResponse,
   FollowupAnalyticsSummary,
+  IntegrationStatusResponse,
   IssuePatientAccessCredentialResponse,
   KnowledgeRevisionListResponse,
   MonitoredConversationDetailResponse,
@@ -25,6 +26,7 @@ import type {
   StaffCallbackDetailResponse,
   StaffCallbacksResponse,
   StaffDashboardSummaryResponse,
+  StaffEmailNotificationsResponse,
   StaffHandoffDetailResponse,
   StaffHandoffTicketItem,
   StaffKnowledgeCatalogResponse,
@@ -133,6 +135,10 @@ export function StaffDashboardPage() {
   const [kbPublishConfirmId, setKbPublishConfirmId] = useState<string | null>(null);
   const [evalRunsList, setEvalRunsList] = useState<EvaluationRunListResponse | null>(null);
   const [selectedEvalRun, setSelectedEvalRun] = useState<EvaluationRunDetailResponse | null>(null);
+  const [integrationsStatus, setIntegrationsStatus] = useState<IntegrationStatusResponse | null>(null);
+  const [emailNotifications, setEmailNotifications] =
+    useState<StaffEmailNotificationsResponse | null>(null);
+  const [notifStatusFilter, setNotifStatusFilter] = useState("");
 
   const [followupList, setFollowupList] = useState<FollowupItem[]>([]);
   const [followupAnalytics, setFollowupAnalytics] = useState<FollowupAnalyticsSummary | null>(null);
@@ -192,7 +198,7 @@ export function StaffDashboardPage() {
       });
 
       if (activeTab === "overview") {
-        const [res, opsRes, wqRes] = await Promise.all([
+        const [res, opsRes, wqRes, intRes] = await Promise.all([
           staffApi.getSummary(token),
           hasStaffPermission(freshMe, "view_operations_overview")
             ? staffApi.getOperationsOverview(token)
@@ -204,11 +210,15 @@ export function StaffDashboardPage() {
                 assigned_filter: wqAssignFilter || undefined,
               })
             : Promise.resolve(null),
+          hasStaffPermission(freshMe, "view_operations_overview")
+            ? staffApi.getIntegrationsStatus(token)
+            : Promise.resolve(null),
         ]);
         if (reqId !== loadSeqRef.current) return;
         setSummary(res);
         if (opsRes) setOpsOverview(opsRes);
         if (wqRes) setWorkQueue(wqRes);
+        if (intRes) setIntegrationsStatus(intRes);
       } else if (
         activeTab === "conversations" &&
         hasStaffPermission(freshMe, "view_conversations_metadata")
@@ -326,6 +336,16 @@ export function StaffDashboardPage() {
         });
         if (reqId !== loadSeqRef.current) return;
         setCallbacksBoard(cbRes);
+      } else if (
+        activeTab === "notifications" &&
+        hasStaffPermission(freshMe, "view_operations_overview")
+      ) {
+        const notifRes = await staffApi.listEmailNotifications(token, {
+          status: notifStatusFilter || undefined,
+          limit: 50,
+        });
+        if (reqId !== loadSeqRef.current) return;
+        setEmailNotifications(notifRes);
       }
       setLastRefreshedAt(new Date().toISOString());
     } catch (err) {
@@ -352,6 +372,7 @@ export function StaffDashboardPage() {
     followupBucket,
     handleAuthFailure,
     handoffFilters,
+    notifStatusFilter,
     recoveryStatusFilter,
     staffUserId,
     token,
@@ -728,6 +749,37 @@ export function StaffDashboardPage() {
                     </table>
                   </div>
                 )}
+              </div>
+            )}
+
+            {integrationsStatus && (
+              <div className="stage-box">
+                <h3>External Integration Readiness &amp; Capability Status</h3>
+                <p className="muted-caption">{integrationsStatus.disclosure}</p>
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Capability</th>
+                        <th>Category</th>
+                        <th>Truthful Status</th>
+                        <th>Notes</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {integrationsStatus.items.map((item) => (
+                        <tr key={item.integration_key}>
+                          <td><strong>{item.label}</strong></td>
+                          <td><code>{item.category}</code></td>
+                          <td>
+                            <strong>{item.status.replace(/_/g, " ").toUpperCase()}</strong>
+                          </td>
+                          <td>{item.truthful_note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 
@@ -2078,6 +2130,103 @@ export function StaffDashboardPage() {
                     </li>
                   ))}
                 </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "notifications" && (
+          <div className="staff-panel">
+            <div className="staff-panel-header">
+              <div>
+                <h3>Transactional Email Notifications</h3>
+                <p className="muted-caption">
+                  {emailNotifications?.provider_mode_note ??
+                    "Clinic-scoped masked transactional email queue. Provider acceptance is never classified as confirmed inbox delivery."}
+                </p>
+              </div>
+              <div className="staff-inline-controls">
+                <label className="staff-filter-label">
+                  Status:
+                  <select
+                    value={notifStatusFilter}
+                    onChange={(e) => setNotifStatusFilter(e.target.value)}
+                  >
+                    <option value="">All statuses</option>
+                    <option value="pending">Pending</option>
+                    <option value="provider_accepted">Provider Accepted</option>
+                    <option value="delivered">Delivered</option>
+                    <option value="failed">Failed</option>
+                    <option value="suppressed">Suppressed</option>
+                    <option value="uncertain">Uncertain</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            {!emailNotifications || emailNotifications.items.length === 0 ? (
+              <p className="muted-caption">
+                No email notification jobs recorded for the selected clinic and filter.
+              </p>
+            ) : (
+              <div className="staff-table-wrap">
+                <table className="staff-table">
+                  <thead>
+                    <tr>
+                      <th>Notification Type</th>
+                      <th>Recipient (Masked)</th>
+                      <th>Operation / Appt</th>
+                      <th>Scheduled (IST)</th>
+                      <th>Provider Status</th>
+                      <th>Retries</th>
+                      <th>Failure / Suppression</th>
+                      <th>Delivery Evidence</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {emailNotifications.items.map((job) => (
+                      <tr key={job.job_id}>
+                        <td>
+                          <strong>{job.notification_type}</strong>
+                          <div className="muted-caption">
+                            {job.recipient_type} • {job.language_code}
+                          </div>
+                        </td>
+                        <td>
+                          <code>{job.recipient_masked}</code>
+                        </td>
+                        <td className="muted-caption">
+                          {job.related_operation_id
+                            ? `Op ${job.related_operation_id.slice(0, 8)}`
+                            : job.related_appointment_id
+                              ? `Appt ${job.related_appointment_id.slice(0, 8)}`
+                              : "—"}
+                        </td>
+                        <td className="muted-caption">{job.scheduled_for_ist}</td>
+                        <td>
+                          <span className={`badge badge-${job.status}`}>{job.status}</span>
+                          <div className="muted-caption">{job.provider_name}</div>
+                        </td>
+                        <td>
+                          {job.attempts} / {job.max_attempts}
+                        </td>
+                        <td className="muted-caption">
+                          {job.suppression_reason ??
+                            job.last_error_code ??
+                            job.last_error_message ??
+                            "—"}
+                        </td>
+                        <td className="muted-caption">
+                          {job.provider_message_id ? (
+                            <code>{job.provider_message_id}</code>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>

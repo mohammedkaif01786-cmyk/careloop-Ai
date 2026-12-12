@@ -71,6 +71,17 @@ class Settings(BaseSettings):
     res_sla_normal_minutes: int = Field(default=180, ge=1)
     sla_sweep_enabled: bool = Field(default=True)
 
+    # Phase 9: Transactional Email (Brevo HTTPS API — disabled by default until approved)
+    email_provider: str = Field(default="sandbox")
+    email_enabled: bool = Field(default=False)
+    brevo_api_key: str = Field(default="")
+    email_from_address: str = Field(default="noreply@careloop.local")
+    email_from_name: str = Field(default="CareLoop AI Hospital Reception")
+    email_test_mode: bool = Field(default=True)
+    email_allowed_recipients: str = Field(default="")
+    email_timeout_ms: int = Field(default=10000, ge=1000, le=30000)
+    portal_base_url: str = Field(default="https://careloop-ai-frontend.onrender.com")
+
     @property
     def effective_issuer(self) -> str:
         """Canonical Supabase Auth JWT issuer URL."""
@@ -115,6 +126,21 @@ class Settings(BaseSettings):
     def is_gemini_configured(self) -> bool:
         """True when a real GEMINI_API_KEY (not placeholder) is configured."""
         return bool(self.gemini_api_key) and "YOUR_GEMINI_API_KEY" not in self.gemini_api_key
+
+    @property
+    def is_brevo_configured(self) -> bool:
+        """True when a real BREVO_API_KEY (not placeholder) is configured."""
+        key = self.brevo_api_key.strip()
+        return bool(key) and "YOUR_BREVO_API_KEY" not in key
+
+    @property
+    def email_allowed_recipient_set(self) -> set[str]:
+        """Lowercased allowlist of permitted recipients when EMAIL_TEST_MODE=true."""
+        return {
+            addr.strip().lower()
+            for addr in self.email_allowed_recipients.split(",")
+            if addr.strip() and "@" in addr
+        }
 
     @property
     def is_openai_configured(self) -> bool:

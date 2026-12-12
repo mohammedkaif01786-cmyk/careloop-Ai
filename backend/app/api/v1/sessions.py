@@ -6,6 +6,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 
 from app.core.security import enforce_request_size_limit, require_patient_session
+from app.schemas.email_notifications import (
+    PatientEmailPreferencesResponse,
+    PatientEmailPreferencesUpdateRequest,
+)
 from app.schemas.sessions import (
     ConsentActionRequest,
     ConsentActionResponse,
@@ -14,6 +18,7 @@ from app.schemas.sessions import (
     SessionRecoverResponse,
     SessionStatusResponse,
 )
+from app.services.email_notification_service import update_patient_email_preferences
 from app.services.patient_service import record_patient_consent
 from app.services.session_service import (
     build_session_status,
@@ -64,3 +69,18 @@ def record_consent_endpoint(
     """Record explicit patient consent grant, decline, or withdrawal."""
     _ = session_id  # Validated in require_patient_session
     return record_patient_consent(session=session, req=payload)
+
+
+@router.patch(
+    "/{session_id}/email-preferences",
+    response_model=PatientEmailPreferencesResponse,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def update_email_preferences_endpoint(
+    session_id: UUID,
+    payload: PatientEmailPreferencesUpdateRequest,
+    session: Dict[str, Any] = Depends(require_patient_session),
+) -> PatientEmailPreferencesResponse:
+    """Update optional patient email, separate appointment/follow-up opt-ins, or withdraw consent."""
+    _ = session_id  # Validated in require_patient_session
+    return update_patient_email_preferences(session=session, req=payload)

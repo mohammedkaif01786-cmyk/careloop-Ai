@@ -77,6 +77,8 @@ from app.services.callback_and_routing_service import (
     list_staff_callbacks,
     update_staff_callback,
 )
+from app.schemas.email_notifications import StaffEmailNotificationsResponse
+from app.schemas.integrations import IntegrationStatusResponse
 from app.schemas.operational_analytics import OperationalAnalyticsResponse
 from app.schemas.quality_evaluation import (
     EvaluationReviewCreateRequest,
@@ -96,6 +98,8 @@ from app.schemas.staff_ops import (
     UnifiedOperationsOverviewResponse,
     UnifiedWorkQueueResponse,
 )
+from app.integrations.status_service import get_integration_status_summary
+from app.services.email_notification_service import list_staff_email_notifications
 from app.services.operational_analytics_service import get_operational_analytics
 from app.services.quality_evaluation_service import (
     add_quality_evaluation_review,
@@ -942,3 +946,38 @@ def staff_add_quality_eval_review_endpoint(
 ) -> EvaluationReviewItem:
     """Append an authorized staff quality review note without altering immutable execution evidence."""
     return add_quality_evaluation_review(actor=staff, result_id=result_id, req=payload)
+
+
+# =============================================================================
+# Phase 9 — External Integration Readiness (Read-Only Truthful Status)
+# =============================================================================
+
+
+@router.get(
+    "/integrations/status",
+    response_model=IntegrationStatusResponse,
+)
+def staff_integrations_status_endpoint(
+    _staff: StaffPrincipal = Depends(require_staff_permission("view_operations_overview")),
+) -> IntegrationStatusResponse:
+    """Return truthful integration capability states without exposing any secrets or credentials."""
+    return get_integration_status_summary()
+
+
+@router.get(
+    "/notifications",
+    response_model=StaffEmailNotificationsResponse,
+)
+def staff_email_notifications_endpoint(
+    clinic_id: Optional[UUID] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status", max_length=32),
+    limit: int = Query(default=50, ge=1, le=100),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_operations_overview")),
+) -> StaffEmailNotificationsResponse:
+    """List clinic-scoped masked transactional email notification jobs and provider evidence."""
+    return list_staff_email_notifications(
+        actor=staff,
+        clinic_id=clinic_id,
+        status_filter=status_filter,
+        limit=limit,
+    )
