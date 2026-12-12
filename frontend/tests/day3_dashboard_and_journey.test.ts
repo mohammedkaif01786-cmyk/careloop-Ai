@@ -150,6 +150,19 @@ test("Staff RBAC tab visibility, SLA countdown, and null-safe analytics formatti
   assert.equal(formatNullSafeDurationSeconds(120), "2.0 min");
   assert.equal(hasStaffPermission(phase6Recp, "view_analytics"), false);
   assert.equal(hasStaffPermission(phase6Sup, "view_analytics"), true);
+
+  // Phase 8 Quality Evaluation tab & review RBAC gating
+  assert.equal(getVisibleStaffTabs(phase6Recp).some((t) => t.id === "quality_evaluation"), false);
+  const phase8Sup: StaffProfile = {
+    ...phase6Sup,
+    permissions: [
+      ...phase6Sup.permissions,
+      "view_quality_evaluation",
+      "review_quality_evaluation",
+    ],
+  };
+  assert.equal(getVisibleStaffTabs(phase8Sup).some((t) => t.id === "quality_evaluation"), true);
+  assert.equal(hasStaffPermission(phase8Sup, "review_quality_evaluation"), true);
   assert.equal(supTabs.includes("recoveries"), true);
 
   const overdueCd = formatSlaDeadlineCountdown("2026-12-08T12:00:00Z", new Date("2026-12-08T12:05:30Z").getTime());

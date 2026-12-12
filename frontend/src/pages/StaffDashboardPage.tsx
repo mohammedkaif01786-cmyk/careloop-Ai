@@ -8,7 +8,10 @@ import {
 } from "../api/staffClient";
 import { StaffAnalyticsPanel } from "../components/staff/StaffAnalyticsPanel";
 import { StaffHandoffWorkspace } from "../components/staff/StaffHandoffWorkspace";
+import { StaffQualityEvaluationPanel } from "../components/staff/StaffQualityEvaluationPanel";
 import type {
+  EvaluationRunDetailResponse,
+  EvaluationRunListResponse,
   FollowupAnalyticsSummary,
   IssuePatientAccessCredentialResponse,
   KnowledgeRevisionListResponse,
@@ -128,6 +131,8 @@ export function StaffDashboardPage() {
   const [kbDraftEn, setKbDraftEn] = useState("");
   const [kbDraftSummary, setKbDraftSummary] = useState("");
   const [kbPublishConfirmId, setKbPublishConfirmId] = useState<string | null>(null);
+  const [evalRunsList, setEvalRunsList] = useState<EvaluationRunListResponse | null>(null);
+  const [selectedEvalRun, setSelectedEvalRun] = useState<EvaluationRunDetailResponse | null>(null);
 
   const [followupList, setFollowupList] = useState<FollowupItem[]>([]);
   const [followupAnalytics, setFollowupAnalytics] = useState<FollowupAnalyticsSummary | null>(null);
@@ -275,6 +280,17 @@ export function StaffDashboardPage() {
         if (reqId !== loadSeqRef.current) return;
         setAnalytics(res);
         setOperationalAnalytics(opRes);
+      } else if (
+        activeTab === "quality_evaluation" &&
+        hasStaffPermission(freshMe, "view_quality_evaluation")
+      ) {
+        const runsRes = await staffApi.listQualityEvaluationRuns(token, 20);
+        if (reqId !== loadSeqRef.current) return;
+        setEvalRunsList(runsRes);
+        if (runsRes.runs.length > 0 && !selectedEvalRun) {
+          const det = await staffApi.getQualityEvaluationRunDetail(token, runsRes.runs[0].run_id);
+          if (reqId === loadSeqRef.current) setSelectedEvalRun(det);
+        }
       } else if (activeTab === "audit" && hasStaffPermission(freshMe, "view_audit_history")) {
         const res = await staffApi.getAudit(token, { limit: 60 });
         if (reqId !== loadSeqRef.current) return;
@@ -1713,6 +1729,42 @@ export function StaffDashboardPage() {
             onLanguageFilterChange={setAnalyticsLangFilter}
             onProviderFilterChange={setAnalyticsProvFilter}
             onApplyFilters={() => void refreshActiveTab()}
+          />
+        )}
+
+        {activeTab === "quality_evaluation" && (
+          <StaffQualityEvaluationPanel
+            staff={staff}
+            runsList={evalRunsList}
+            selectedRun={selectedEvalRun}
+            loading={loading}
+            actionBusy={actionBusy}
+            onSelectRun={async (runId) => {
+              if (!token) return;
+              const det = await staffApi.getQualityEvaluationRunDetail(token, runId);
+              setSelectedEvalRun(det);
+            }}
+            onSubmitReview={async (resultId, revStatus, notes) => {
+              if (!token || !selectedEvalRun) return;
+              setActionBusy(true);
+              setErrorBanner(null);
+              try {
+                await staffApi.addQualityEvaluationReview(token, resultId, {
+                  review_status: revStatus,
+                  review_notes: notes,
+                });
+                const refreshed = await staffApi.getQualityEvaluationRunDetail(
+                  token,
+                  selectedEvalRun.run.run_id,
+                );
+                setSelectedEvalRun(refreshed);
+                setNoticeBanner("Quality review note appended.");
+              } catch (err) {
+                setErrorBanner(err instanceof ApiClientError ? err.message : "Failed to save review.");
+              } finally {
+                setActionBusy(false);
+              }
+            }}
           />
         )}
 

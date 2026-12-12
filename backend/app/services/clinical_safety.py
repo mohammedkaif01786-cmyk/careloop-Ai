@@ -68,7 +68,7 @@ EMERGENCY_RULES: List[Tuple[str, re.Pattern[str], bool]] = [
         "cardiac_red_flag",
         re.compile(
             r"(?:\b(?:chest pain|chest tightness|chest pressure|chest hurting|heart attack|crushing pain|seene mein dard|dil ka daura|dil ghabra raha|ede novu)\b|"
-            r"सीने\s*में\s*दर्द|छाती\s*में\s*दर्द|दिल\s*का\s*दौरा|"
+            r"सीने\s*में\s*(?:तेज\s*|बहुत\s*|भयानक\s*|अचानक\s*)?दर्द|छाती\s*में\s*(?:तेज\s*|बहुत\s*)?दर्द|दिल\s*का\s*दौरा|"
             r"ಎದೆ\s*ನೋವು|ಹೃದಯಾಘಾತ|"
             r"سینے\s*میں\s*(?:درد|تکلیف)|دل\s*کا\s*دورہ)",
             re.IGNORECASE,
@@ -79,7 +79,7 @@ EMERGENCY_RULES: List[Tuple[str, re.Pattern[str], bool]] = [
         "respiratory_red_flag",
         re.compile(
             r"(?:\b(?:can't breathe|cannot breathe|not able to breathe|trouble breathing|shortness of breath|difficulty breathing|breathless|gasping for air|choking|saans nahi|saans lene mein takleef|usirata)\b|"
-            r"सांस\s*(?:नहीं|लेने\s*में\s*तकलीफ|फूलना)|दम\s*घुट|"
+            r"सांस\s*(?:नहीं|लेने\s*में\s*(?:तकलीफ|दिक्कत|परेशानी|कठिनाई)|फूलना)|दम\s*घुट|"
             r"ಉಸಿರಾಟದ\s*ತೊಂದರೆ|ಉಸಿರಾಡಲು\s*ಕಷ್ಟ|"
             r"سانس\s*(?:نہیں|لینے\s*میں\s*دشواری))",
             re.IGNORECASE,

@@ -600,3 +600,83 @@ export interface OperationalAnalyticsResponse {
   metric_definitions: OperationalMetricDefinition[];
   unsupported_metrics: string[];
 }
+
+export interface BaselineComparisonItem {
+  mechanism: string;
+  scenario_id: string;
+  careloop_status: string;
+  careloop_evidence: string;
+  baseline_status: string;
+  baseline_evidence: string;
+  difference_explanation: string;
+}
+
+export interface EvaluationMetricEntry {
+  metric_key: string;
+  label: string;
+  numerator: number;
+  denominator: number;
+  rate?: number | null;
+  notes: string;
+}
+
+export interface EvaluationReviewItem {
+  review_id: string;
+  result_id: string;
+  reviewer_staff_id: string;
+  review_status: "acknowledged" | "accepted_risk" | "fix_planned" | "verified_fixed";
+  review_notes: string;
+  created_at_ist: string;
+}
+
+export interface EvaluationResultItem {
+  result_id: string;
+  run_id: string;
+  scenario_id: string;
+  category: string;
+  severity: "critical" | "high" | "medium" | "low";
+  is_safety_critical: boolean;
+  language_code: string;
+  provider_mode: string;
+  status: "passed" | "failed" | "skipped" | "blocked" | "manual_pending";
+  expected_summary: string;
+  actual_summary: string;
+  evidence_ref?: string | null;
+  failure_reason?: string | null;
+  latency_ms?: number | null;
+  executed_at_ist: string;
+  reviews: EvaluationReviewItem[];
+}
+
+export interface EvaluationRunSummary {
+  run_id: string;
+  library_version: string;
+  execution_mode: string;
+  system_under_test: string;
+  status: string;
+  total_scenarios: number;
+  passed_count: number;
+  failed_count: number;
+  skipped_count: number;
+  blocked_count: number;
+  safety_critical_failures: number;
+  metrics: Record<string, unknown>;
+  baseline_comparison: BaselineComparisonItem[];
+  provider_disclosure: string;
+  completed_at_ist: string;
+  is_synthetic: boolean;
+}
+
+export interface EvaluationRunListResponse {
+  total: number;
+  synthetic_disclosure: string;
+  runs: EvaluationRunSummary[];
+}
+
+export interface EvaluationRunDetailResponse {
+  run: EvaluationRunSummary;
+  category_breakdown: Record<string, Record<string, number>>;
+  language_breakdown: Record<string, Record<string, number>>;
+  metric_entries: EvaluationMetricEntry[];
+  results: EvaluationResultItem[];
+}

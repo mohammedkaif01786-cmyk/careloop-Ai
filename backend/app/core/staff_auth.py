@@ -60,6 +60,8 @@ SUPERVISOR_PERMISSIONS: FrozenSet[str] = CLINICAL_LAB_PERMISSIONS | frozenset(
         "edit_knowledge_draft",
         "publish_knowledge",
         "archive_knowledge",
+        "view_quality_evaluation",
+        "review_quality_evaluation",
     }
 )
 

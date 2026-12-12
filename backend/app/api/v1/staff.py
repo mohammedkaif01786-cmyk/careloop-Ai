@@ -78,6 +78,12 @@ from app.services.callback_and_routing_service import (
     update_staff_callback,
 )
 from app.schemas.operational_analytics import OperationalAnalyticsResponse
+from app.schemas.quality_evaluation import (
+    EvaluationReviewCreateRequest,
+    EvaluationReviewItem,
+    EvaluationRunDetailResponse,
+    EvaluationRunListResponse,
+)
 from app.schemas.staff_ops import (
     KnowledgeArchiveRequest,
     KnowledgeDraftCreateRequest,
@@ -91,6 +97,11 @@ from app.schemas.staff_ops import (
     UnifiedWorkQueueResponse,
 )
 from app.services.operational_analytics_service import get_operational_analytics
+from app.services.quality_evaluation_service import (
+    add_quality_evaluation_review,
+    get_quality_evaluation_run_detail,
+    list_quality_evaluation_runs,
+)
 from app.services.staff_ops_service import (
     archive_kb_revision,
     create_kb_draft,
@@ -888,3 +899,46 @@ def staff_operational_analytics_endpoint(
         provider_id=provider_id,
         include_demo_scenarios=include_demo_scenarios,
     )
+
+
+# =============================================================================
+# Phase 8 — Automated AI Quality Evaluation & Reliability Benchmarking
+# =============================================================================
+
+
+@router.get(
+    "/quality-evaluation/runs",
+    response_model=EvaluationRunListResponse,
+)
+def staff_list_quality_eval_runs_endpoint(
+    limit: int = Query(default=20, ge=1, le=50),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_quality_evaluation")),
+) -> EvaluationRunListResponse:
+    """List stored synthetic quality evaluation runs (consumes zero external API quota)."""
+    return list_quality_evaluation_runs(actor=staff, limit=limit)
+
+
+@router.get(
+    "/quality-evaluation/runs/{run_id}",
+    response_model=EvaluationRunDetailResponse,
+)
+def staff_quality_eval_run_detail_endpoint(
+    run_id: UUID,
+    staff: StaffPrincipal = Depends(require_staff_permission("view_quality_evaluation")),
+) -> EvaluationRunDetailResponse:
+    """Inspect immutable scenario results, category/language breakdowns & fair baseline comparison."""
+    return get_quality_evaluation_run_detail(actor=staff, run_id=run_id)
+
+
+@router.post(
+    "/quality-evaluation/results/{result_id}/reviews",
+    response_model=EvaluationReviewItem,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def staff_add_quality_eval_review_endpoint(
+    result_id: UUID,
+    payload: EvaluationReviewCreateRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("review_quality_evaluation")),
+) -> EvaluationReviewItem:
+    """Append an authorized staff quality review note without altering immutable execution evidence."""
+    return add_quality_evaluation_review(actor=staff, result_id=result_id, req=payload)

@@ -11,6 +11,7 @@ export type StaffDashboardTabId =
   | "sla"
   | "workload"
   | "analytics"
+  | "quality_evaluation"
   | "audit"
   | "lab_reports"
   | "knowledge";
@@ -32,6 +33,11 @@ export const STAFF_DASHBOARD_TABS: readonly StaffTabDefinition[] = [
   { id: "sla", label: "SLA Tracker" },
   { id: "workload", label: "Staff Workload", requiredPermission: "view_own_workload" },
   { id: "analytics", label: "Analytics", requiredPermission: "view_analytics" },
+  {
+    id: "quality_evaluation",
+    label: "Quality Evaluation",
+    requiredPermission: "view_quality_evaluation",
+  },
   { id: "audit", label: "Audit Timeline", requiredPermission: "view_audit_history" },
   { id: "lab_reports", label: "Laboratory Reports", requiredPermission: "view_lab_reports" },
   { id: "knowledge", label: "Knowledge Base" },

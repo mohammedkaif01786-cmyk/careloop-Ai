@@ -1,6 +1,9 @@
 import { API_BASE_URL, ApiClientError } from "./client";
 import type { FollowupItem } from "../types/api";
 import type {
+  EvaluationReviewItem,
+  EvaluationRunDetailResponse,
+  EvaluationRunListResponse,
   FollowupAnalyticsSummary,
   FollowupListResponse,
   IssuePatientAccessCredentialResponse,
@@ -630,6 +633,38 @@ export const staffApi = {
     return staffRequest<OperationalAnalyticsResponse>(
       `/staff/analytics/operational${buildQuery(params)}`,
       { method: "GET", token },
+    );
+  },
+
+  listQualityEvaluationRuns(token: string, limit: number = 20): Promise<EvaluationRunListResponse> {
+    return staffRequest<EvaluationRunListResponse>(
+      `/staff/quality-evaluation/runs${buildQuery({ limit })}`,
+      { method: "GET", token },
+    );
+  },
+
+  getQualityEvaluationRunDetail(token: string, runId: string): Promise<EvaluationRunDetailResponse> {
+    return staffRequest<EvaluationRunDetailResponse>(`/staff/quality-evaluation/runs/${runId}`, {
+      method: "GET",
+      token,
+    });
+  },
+
+  addQualityEvaluationReview(
+    token: string,
+    resultId: string,
+    payload: {
+      review_status: "acknowledged" | "accepted_risk" | "fix_planned" | "verified_fixed";
+      review_notes: string;
+    },
+  ): Promise<EvaluationReviewItem> {
+    return staffRequest<EvaluationReviewItem>(
+      `/staff/quality-evaluation/results/${resultId}/reviews`,
+      {
+        method: "POST",
+        token,
+        body: JSON.stringify(payload),
+      },
     );
   },
 };
