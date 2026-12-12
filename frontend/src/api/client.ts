@@ -154,13 +154,25 @@ async function parseJsonSafe(res: Response): Promise<unknown> {
   }
 }
 
+export function buildRequestJsonHeaders(init: RequestInit): Headers {
+  const headers = new Headers(init.headers);
+  if (typeof init.body === "string" && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  return headers;
+}
+
 async function requestJson<T>(
   path: string,
   init: RequestInit,
 ): Promise<{ status: number; data: T }> {
+  const headers = buildRequestJsonHeaders(init);
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, init);
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers,
+    });
   } catch (err) {
     throw new ApiClientError(
       err instanceof Error
