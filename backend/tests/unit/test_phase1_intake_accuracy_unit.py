@@ -267,3 +267,29 @@ def test_phase1_turn1_dmy_memory_confirmation_invalidation_and_isolation(monkeyp
     )
     assert r_iso.collected_fields["full_name"] == "Priya Nair"
     assert r_iso.collected_fields["phone"] == "+919876543210"
+
+
+def test_stabilization_combined_bare_name_and_dob_registration() -> None:
+    """Stabilization fix: accept combined Name + DOB (with or without labels/conjunctions) and bare names."""
+    combined_cases = [
+        ("Aarav Sharma 05-06-2007", "Aarav Sharma", "2007-06-05", None),
+        ("Aarav Sharma, 05-06-2007", "Aarav Sharma", "2007-06-05", None),
+        ("Aarav Sharma 14/05/1994", "Aarav Sharma", "1994-05-14", None),
+        ("Aarav Sharma 14 May 1994", "Aarav Sharma", "1994-05-14", None),
+        ("Aarav Sharma May 14, 1994", "Aarav Sharma", "1994-05-14", None),
+        ("Aarav Sharma 05.06.2007", "Aarav Sharma", "2007-06-05", None),
+        ("My name is Aarav Sharma and 05-06-2007", "Aarav Sharma", "2007-06-05", None),
+        ("Aarav Sharma, 05-06-2007, 9876543210", "Aarav Sharma", "2007-06-05", "+919876543210"),
+        ("Aarav Sharma", "Aarav Sharma", None, None),
+    ]
+    for raw, exp_name, exp_dob, exp_phone in combined_cases:
+        ext = extract_local_demographics(raw, fsm_state="REGISTERING", assume_dmy=True)
+        assert ext.full_name == exp_name, f"Name mismatch for {raw!r}: {ext}"
+        assert ext.dob == exp_dob, f"DOB mismatch for {raw!r}: {ext}"
+        assert ext.phone == exp_phone, f"Phone mismatch for {raw!r}: {ext}"
+        assert ext.validation_errors == [], f"Unexpected errors for {raw!r}: {ext.validation_errors}"
+
+    # Non-name utterances must never be misclassified as a patient name
+    for non_name in ("Hello", "Yes", "Cardiology", "I want to book an appointment", "help"):
+        ext = extract_local_demographics(non_name, fsm_state="REGISTERING", assume_dmy=True)
+        assert ext.full_name is None, f"Should not extract name from {non_name!r}: got {ext.full_name!r}"

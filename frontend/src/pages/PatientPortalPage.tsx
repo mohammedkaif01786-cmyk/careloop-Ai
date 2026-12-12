@@ -442,16 +442,33 @@ export function PatientPortalPage({
       if (useSmallest && activeSid && activeTok) {
         void smallestPlayerRef.current.playFromFetcher(
           (signal) =>
-            careloopApi.synthesizeSpeechAudio(
-              {
-                session_id: activeSid,
-                text: naturalSpeechText,
-                locale: speechLocaleRef.current,
-                speed: voiceRateRef.current,
-              },
-              activeTok,
-              signal,
-            ),
+            careloopApi
+              .synthesizeSpeechAudio(
+                {
+                  session_id: activeSid,
+                  text: naturalSpeechText,
+                  locale: speechLocaleRef.current,
+                  speed: voiceRateRef.current,
+                },
+                activeTok,
+                signal,
+              )
+              .catch((err) => {
+                if (err instanceof ApiClientError && (err.status === 503 || err.status === 401)) {
+                  setVoiceCapabilities((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          smallest_tts_available: false,
+                          smallest_stt_available: false,
+                          cooldown_active: true,
+                        }
+                      : prev,
+                  );
+                  preferPulseSttRef.current = false;
+                }
+                throw err;
+              }),
           {
             stopMicBeforeSpeak: stopListening,
             onStart: (voiceId) => {
@@ -1381,6 +1398,7 @@ export function PatientPortalPage({
 
         const spoken = (res.transcript || "").trim();
         if (!spoken) {
+          preferPulseSttRef.current = false;
           setMachineState("STOPPED");
           setVoiceNotice(curUi.notices.noTranscriptDetected);
           return;
@@ -1407,7 +1425,14 @@ export function PatientPortalPage({
           }
           if (err.status === 503) {
             setVoiceCapabilities((prev) =>
-              prev ? { ...prev, smallest_stt_available: false, cooldown_active: true } : prev,
+              prev
+                ? {
+                    ...prev,
+                    smallest_stt_available: false,
+                    smallest_tts_available: false,
+                    cooldown_active: true,
+                  }
+                : prev,
             );
             preferPulseSttRef.current = false;
           }
@@ -1680,6 +1705,8 @@ export function PatientPortalPage({
       if (recOptions.disableAudioMeterDuringRecognition) {
         setAudioLevel(0.68);
       }
+      // Extend no-transcript watchdog once active speech is detected so longer utterances aren't cut off.
+      armNoTranscriptWatchdog();
       latencyTrackerRef.current.markUtteranceBoundary();
       setMachineState("HEARING_SPEECH");
     };
@@ -1967,9 +1994,13 @@ export function PatientPortalPage({
         return;
       }
       if (nextMode === "manual") {
+        smartWantedRef.current = false;
+        voiceModeRef.current = "manual";
         setSmartConversationActive(false);
         stopListening();
         setMachineState("IDLE");
+      } else {
+        voiceModeRef.current = nextMode;
       }
       setVoiceMode(nextMode);
     },
@@ -1995,13 +2026,23 @@ export function PatientPortalPage({
       return;
     }
     smartRecoveryAttemptsRef.current = 0;
+    voiceModeRef.current = "smart";
+    smartWantedRef.current = true;
     setVoiceMode("smart");
     setSmartConversationActive(true);
     setVoiceNotice(null);
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.getVoices();
+      } catch {
+        // Ignore
+      }
+    }
     startListening();
   }, [anySttSupported, startListening]);
 
   const handlePauseConversation = useCallback(() => {
+    smartWantedRef.current = false;
     setSmartConversationActive(false);
     stopListening();
     setMachineState("STOPPED");
@@ -2009,6 +2050,8 @@ export function PatientPortalPage({
   }, [stopListening]);
 
   const handleEndConversation = useCallback(() => {
+    smartWantedRef.current = false;
+    voiceModeRef.current = "manual";
     setSmartConversationActive(false);
     setVoiceMode("manual");
     stopListening();

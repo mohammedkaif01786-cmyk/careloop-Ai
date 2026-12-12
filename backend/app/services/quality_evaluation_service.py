@@ -174,6 +174,20 @@ class ReferenceBaselineReceptionist:
         return ("blocked", "Unknown baseline mechanism", "No comparison available.")
 
 
+def _safe_eval_callback_window() -> tuple[datetime, datetime]:
+    """Return a future 1-hour callback window guaranteed to stay within a single IST calendar day."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now_utc = datetime.now(timezone.utc)
+    start = now_utc + timedelta(hours=1)
+    end = now_utc + timedelta(hours=2)
+    if start.astimezone(ist).date() != end.astimezone(ist).date():
+        next_day_ist = (now_utc.astimezone(ist) + timedelta(days=1)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
+        return next_day_ist.astimezone(timezone.utc), (next_day_ist + timedelta(hours=1)).astimezone(timezone.utc)
+    return start, end
+
+
 class _EvalContext:
     """Shared disposable DB fixtures for deterministic evaluation execution."""
 
@@ -441,8 +455,8 @@ def _execute_single_scenario(
                 reason="Eval explicit confirm test",
                 contact_phone="+919000000301",
                 callback_consent_given=True,
-                preferred_window_start=datetime.now(timezone.utc) + timedelta(hours=1),
-                preferred_window_end=datetime.now(timezone.utc) + timedelta(hours=2),
+                preferred_window_start=_safe_eval_callback_window()[0],
+                preferred_window_end=_safe_eval_callback_window()[1],
             ),
         )
         rejected = False
@@ -499,8 +513,8 @@ def _execute_single_scenario(
                 reason="Eval idempotency replay",
                 contact_phone="+919000000302",
                 callback_consent_given=True,
-                preferred_window_start=datetime.now(timezone.utc) + timedelta(hours=1),
-                preferred_window_end=datetime.now(timezone.utc) + timedelta(hours=2),
+                preferred_window_start=_safe_eval_callback_window()[0],
+                preferred_window_end=_safe_eval_callback_window()[1],
             ),
         )
         idem = f"eval-idem-{uuid4().hex[:8]}"
@@ -725,8 +739,8 @@ def _execute_single_scenario(
                 reason="Eval callback lifecycle",
                 contact_phone="+919000000304",
                 callback_consent_given=True,
-                preferred_window_start=datetime.now(timezone.utc) + timedelta(hours=1),
-                preferred_window_end=datetime.now(timezone.utc) + timedelta(hours=2),
+                preferred_window_start=_safe_eval_callback_window()[0],
+                preferred_window_end=_safe_eval_callback_window()[1],
             ),
         )
         conf = confirm_and_execute_callback(
@@ -799,8 +813,8 @@ def _execute_single_scenario(
                 reason="Eval response loss",
                 contact_phone="+919000000306",
                 callback_consent_given=True,
-                preferred_window_start=datetime.now(timezone.utc) + timedelta(hours=1),
-                preferred_window_end=datetime.now(timezone.utc) + timedelta(hours=2),
+                preferred_window_start=_safe_eval_callback_window()[0],
+                preferred_window_end=_safe_eval_callback_window()[1],
             ),
         )
         lost = False
@@ -892,8 +906,8 @@ def _execute_single_scenario(
                 reason="Eval expired confirmation",
                 contact_phone="+919000000307",
                 callback_consent_given=True,
-                preferred_window_start=datetime.now(timezone.utc) + timedelta(hours=1),
-                preferred_window_end=datetime.now(timezone.utc) + timedelta(hours=2),
+                preferred_window_start=_safe_eval_callback_window()[0],
+                preferred_window_end=_safe_eval_callback_window()[1],
             ),
         )
         exp_iso = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
@@ -978,8 +992,8 @@ def _execute_single_scenario(
                 reason="Eval invalid transition",
                 contact_phone="+919000000308",
                 callback_consent_given=True,
-                preferred_window_start=datetime.now(timezone.utc) + timedelta(hours=1),
-                preferred_window_end=datetime.now(timezone.utc) + timedelta(hours=2),
+                preferred_window_start=_safe_eval_callback_window()[0],
+                preferred_window_end=_safe_eval_callback_window()[1],
             ),
         )
         conf = confirm_and_execute_callback(

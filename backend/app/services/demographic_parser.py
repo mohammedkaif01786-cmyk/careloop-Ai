@@ -605,7 +605,28 @@ def _extract_spoken_phone_candidate(text: str) -> Optional[str]:
     return None
 
 
-def _clean_extracted_name(raw_name: str) -> Tuple[Optional[str], bool]:
+_BARE_NAME_REJECT_RE = re.compile(
+    r"^(?:"
+    r"hi|hello|hey|namaste|namaskara|good\s+(?:morning|afternoon|evening)"
+    r"|yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank\s+you|please|help|repeat|sorry|cancel|stop|confirm|proceed"
+    r"|i\s+(?:agree|consent|confirm|decline|want|need|would|have|am)"
+    r"|(?:book|schedule|reschedule|cancel|check|show|find|need|want)\b.*"
+    r"|(?:cardiology|primary\s+care|general\s+medicine|pediatrics|paediatrics|orthopedics|orthopaedics|dermatology|urgent\s+care|ent|neurology|ophthalmology|gynecology|dental)"
+    r"|(?:appointment|doctor|slot|report|lab|test|billing|insurance|visiting\s+hours|hours|address|directions|parking|callback|human|receptionist|staff|today|tomorrow)"
+    r")$",
+    re.IGNORECASE,
+)
+_BARE_NAME_EDGE_LABELS_RE = re.compile(
+    r"(?:^|\s)(?:my\s+)?(?:dob|date\s+of\s+birth|birth\s+date|born(?:\s+on)?|phone(?:\s+number)?|mobile(?:\s+number)?|contact(?:\s+number)?|tel(?:ephone)?|email|e-mail|जन्म(?:\s+तिथि)?|फ़ोन|फोन|मोबाइल|ಹುಟ್ಟಿದ(?:\s+ದಿನಾಂಕ)?|ಫೋನ್|ಮೊಬೈಲ್)(?:\s*(?:is|:|=|है|ಆಗಿದೆ))?(?=\s|$)",
+    re.IGNORECASE,
+)
+
+
+def _clean_extracted_name(
+    raw_name: str,
+    *,
+    strip_trailing_conjunction: bool = False,
+) -> Tuple[Optional[str], bool]:
     """Strip conversational trailing clauses while preserving legitimate compound names & initials.
 
     Returns (cleaned_name_or_none, is_incomplete_conjunction).
@@ -622,9 +643,15 @@ def _clean_extracted_name(raw_name: str) -> Tuple[Optional[str], bool]:
     if candidate.endswith(".") and not re.search(r"(?:^|\s)[A-Za-z]\.$", candidate):
         candidate = candidate[:-1].strip()
 
-    # Check for dangling incomplete conjunction ("My name is Maya and")
+    # Check for dangling incomplete conjunction ("My name is Maya and").
+    # If another demographic field (DOB/phone/email) was already stripped from this utterance,
+    # the conjunction simply joined the name to that field ("My name is Aarav Sharma and 05-06-2007").
     if _NAME_DANGLING_CONJUNCTION_RE.search(candidate):
-        return None, True
+        if strip_trailing_conjunction:
+            candidate = _NAME_DANGLING_CONJUNCTION_RE.sub("", candidate).strip()
+            candidate = re.sub(r"[,;:!?]+$", "", candidate).strip()
+        else:
+            return None, True
 
     # Strip trailing Hindi/Kannada copulas if left behind
     candidate = re.sub(r"\s+(?:है|हैं|हूँ|हूं|ಆಗಿದೆ|ಇದೆ)$", "", candidate).strip()
@@ -724,12 +751,18 @@ def extract_local_demographics(
             scrubbed = _blank_span(scrubbed, phone_span)
 
     # 4. Full name extraction supporting common expressions while stripping trailing conversational clauses
+    has_other_demographics = bool(
+        result.dob or result.phone or result.email or dob_error_span is not None
+    )
     matched_name = False
     for name_pat in _NAME_EXPRESSIONS:
         name_m = name_pat.search(scrubbed)
         if name_m:
             raw_candidate_name = name_m.group(1).strip()
-            cleaned_name, is_incomplete = _clean_extracted_name(raw_candidate_name)
+            cleaned_name, is_incomplete = _clean_extracted_name(
+                raw_candidate_name,
+                strip_trailing_conjunction=has_other_demographics,
+            )
             if is_incomplete:
                 matched_name = True
                 if "full_name" not in result.validation_errors:
@@ -748,5 +781,32 @@ def extract_local_demographics(
         invalid_name_m = _LABELED_INVALID_NAME_RE.search(scrubbed)
         if invalid_name_m and not re.match(r"^[A-Za-z]", invalid_name_m.group(1)):
             result.validation_errors.append("full_name")
+            matched_name = True
+
+    # 4b. Bare name fallback in active registration states (e.g. "Aarav Sharma 05-06-2007" or "Aarav Sharma")
+    if (
+        not matched_name
+        and fsm_state in {"REGISTERING", "IDENTIFYING", "CONFIRMING_REGISTRATION"}
+        and not is_clinical_statement
+    ):
+        residual = _BARE_NAME_EDGE_LABELS_RE.sub(" ", scrubbed)
+        residual = re.sub(r"^[\s,;:|\-/–—]+|[\s,;:|\-/–—]+$", "", residual)
+        residual = " ".join(residual.split())
+        if residual and not any(ch.isdigit() for ch in residual):
+            cleaned_bare, is_incomplete_bare = _clean_extracted_name(
+                residual,
+                strip_trailing_conjunction=has_other_demographics,
+            )
+            if cleaned_bare and not is_incomplete_bare:
+                words = cleaned_bare.split()
+                if (
+                    1 <= len(words) <= 5
+                    and (len(words) >= 2 or has_other_demographics or len(cleaned_bare) >= 3)
+                    and not _BARE_NAME_REJECT_RE.match(cleaned_bare)
+                ):
+                    try:
+                        result.full_name = normalize_full_name(cleaned_bare)
+                    except HTTPException:
+                        pass
 
     return result

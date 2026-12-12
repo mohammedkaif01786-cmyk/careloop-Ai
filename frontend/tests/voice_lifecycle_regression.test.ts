@@ -15,9 +15,12 @@ import {
   mergeFloat32Chunks,
   pickPreferredEnglishVoice,
   probeSpeechCapabilities,
+  GRACEFUL_STOP_TIMEOUT_MS,
+  NO_TRANSCRIPT_WATCHDOG_MS,
   PULSE_MAX_RECORD_MS,
   PULSE_TARGET_SAMPLE_RATE,
   PulsePcmAudioRecorder,
+  SmallestAudioTtsPlayer,
   resampleFloat32To16k,
   resolveBrowserRecognitionOptions,
   resolveEffectiveVoiceStatus,
@@ -616,4 +619,22 @@ test("Phase 2 Smallest.ai Pulse STT fallback enforces consent, resamples bounded
     assert.ok(copy.notices.pulseConsentRequired.length > 10);
     assert.ok(copy.notices.pulseErrorFallback.length > 10);
   }
+});
+
+test("stabilization: STT timeouts allow cloud finalization and SmallestAudioTtsPlayer falls back on empty blob", async () => {
+  assert.ok(NO_TRANSCRIPT_WATCHDOG_MS >= 10000);
+  assert.ok(GRACEFUL_STOP_TIMEOUT_MS >= 1500);
+
+  let fellBack = false;
+  const player = new SmallestAudioTtsPlayer();
+  const ok = await player.playFromFetcher(
+    async () => ({ blob: new Blob([]), voiceId: null }),
+    {
+      onFallback: () => {
+        fellBack = true;
+      },
+    },
+  );
+  assert.equal(ok, false);
+  assert.equal(fellBack, true);
 });

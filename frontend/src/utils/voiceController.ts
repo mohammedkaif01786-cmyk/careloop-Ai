@@ -17,8 +17,8 @@ export type SilenceGracePreset = "fast" | "balanced" | "patient";
 
 import { getUiCopy } from "./i18n.ts";
 
-export const NO_TRANSCRIPT_WATCHDOG_MS = 5000;
-export const GRACEFUL_STOP_TIMEOUT_MS = 450;
+export const NO_TRANSCRIPT_WATCHDOG_MS = 10000;
+export const GRACEFUL_STOP_TIMEOUT_MS = 1500;
 export const PULSE_TARGET_SAMPLE_RATE = 16000;
 export const PULSE_MAX_RECORD_MS = 12000;
 export const PULSE_MIN_RECORD_MS = 250;
@@ -1195,7 +1195,12 @@ export class SmallestAudioTtsPlayer {
 
     try {
       const { blob, voiceId } = await fetcher(controller.signal);
-      if (epoch !== this.playEpoch || controller.signal.aborted || !blob || blob.size < 64) {
+      if (epoch !== this.playEpoch || controller.signal.aborted) {
+        return false;
+      }
+      if (!blob || blob.size < 64) {
+        this.stop();
+        callbacks.onFallback?.();
         return false;
       }
       callbacks.stopMicBeforeSpeak?.();
