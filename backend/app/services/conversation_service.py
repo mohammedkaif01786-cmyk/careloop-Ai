@@ -39,6 +39,11 @@ from app.services.gemini_nlu import (
     sanitize_administrative_text_for_gemini,
 )
 from app.services.nlu_router import route_administrative_nlu
+from app.services.callback_and_routing_service import (
+    evaluate_clinic_operating_status,
+    is_callback_request_intent,
+    route_administrative_department,
+)
 from app.services.handoff_service import create_handoff_ticket
 from app.services.hospital_knowledge_service import (
     is_hospital_knowledge_intent,
@@ -1122,6 +1127,69 @@ def process_conversation_turn(
                     is_locked_clinical=False,
                 ),
                 nlu_status="not_invoked_appointment_modification",
+            )
+        )
+
+    # 5d. Natural voice/text callback & department-routed human assistance guidance
+    if (
+        not req.confirmation_token
+        and req.registration_data is None
+        and req.selected_schedule_slot_id is None
+        and is_callback_request_intent(req.message)
+    ):
+        dept_key, _dest_q, needs_clarification = route_administrative_department(req.message)
+        op_status = evaluate_clinic_operating_status(
+            clinic_id=req.clinic_id or "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b",
+            preferred_language=lang,
+        )
+        collected = dict(session.get("collected_slots") or {})
+        stage = map_workflow_stage(session["fsm_state"], collected)
+        if needs_clarification or dept_key is None:
+            msg = (
+                "I can help record a callback request. Which department should contact you — "
+                "Reception, Appointment Assistance, Billing & Insurance, or Diagnostics? "
+                f"Next available callback window: {op_status.next_callback_window_label_ist}."
+                if lang == "en-IN"
+                else (
+                    f"मैं कॉलबैक अनुरोध दर्ज करने में मदद कर सकता हूँ। कृपया बताएं किस विभाग (रिसेप्शन, अपॉइंटमेंट, बिलिंग/बीमा या डायग्नोस्टिक्स) से कॉल चाहिए? अगला उपलब्ध समय: {op_status.next_callback_window_label_ist}।"
+                    if lang == "hi-IN"
+                    else f"ನಾನು ಕಾಲ್‌ಬ್ಯಾಕ್ ವಿನಂತಿಯನ್ನು ದಾಖಲಿಸಲು ಸಹಾಯ ಮಾಡಬಹುದು. ಯಾವ ವಿಭಾಗದಿಂದ (ರಿಸೆಪ್ಷನ್, ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್, ಬಿಲ್ಲಿಂಗ್/ವಿಮೆ ಅಥವಾ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್) ಕರೆ ಬೇಕು? ಮುಂದಿನ ಲಭ್ಯವಿರುವ ಸಮಯ: {op_status.next_callback_window_label_ist}."
+                )
+            )
+            next_act = "clarify_callback_department"
+        else:
+            dept_label = dept_key.replace("_", " ").title()
+            closed_note = f" {op_status.notice}" if not op_status.is_open else ""
+            msg = (
+                f"I can route a callback request to {dept_label}. Please open 'Request Callback' below to confirm "
+                f"your contact number, consent to be contacted, and preferred window (next available: "
+                f"{op_status.next_callback_window_label_ist}).{closed_note}"
+                if lang == "en-IN"
+                else (
+                    f"मैं {dept_label} के लिए कॉलबैक अनुरोध दर्ज कर सकता हूँ। कृपया नीचे 'कॉलबैक अनुरोध' खोलकर अपना नंबर, सहमति और पसंदीदा समय ({op_status.next_callback_window_label_ist}) पुष्टि करें।"
+                    if lang == "hi-IN"
+                    else f"ನಾನು {dept_label} ಗಾಗಿ ಕಾಲ್‌ಬ್ಯಾಕ್ ವಿನಂತಿಯನ್ನು ಸಲ್ಲಿಸಬಹುದು. ದಯವಿಟ್ಟು ಕೆಳಗಿನ 'ಕಾಲ್‌ಬ್ಯಾಕ್ ವಿನಂತಿ' ತೆರೆದು ನಿಮ್ಮ ಸಂಖ್ಯೆ, ಸಮ್ಮತಿ ಮತ್ತು ಸಮಯವನ್ನು ({op_status.next_callback_window_label_ist}) ದೃಢೀಕರಿಸಿ."
+                )
+            )
+            next_act = "open_callback_request_form"
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=msg,
+                session_state=SessionStageInfo(
+                    fsm_state=session["fsm_state"],
+                    workflow_stage=stage,  # type: ignore[arg-type]
+                    consent_status=session["consent_status"],
+                    patient_id=session.get("patient_id"),
+                    last_checkpoint_seq=session["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(collected),
+                missing_fields=_missing_fields_for_stage(stage, collected, session["consent_status"]),
+                permitted_next_action=next_act,
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status="not_invoked_callback_routing",
             )
         )
 

@@ -1,9 +1,15 @@
 import type {
   ActivePatientContextSummary,
+  AfterHoursStatusResponse,
   AppointmentLookupResponse,
   AppointmentModificationOperationResponse,
   AppointmentModificationProposeResponse,
   BookingOperationResponse,
+  CallbackOperationResponse,
+  CallbackProposeResponse,
+  CallbackRequestItem,
+  DepartmentQueueKey,
+  PatientCallbacksResponse,
   ReplacementSlotsResponse,
   ConversationAppointmentSummaryResponse,
   ConversationTurnRequest,
@@ -638,6 +644,85 @@ export const careloopApi = {
       method: "GET",
       headers: { "X-Session-Token": sessionToken },
     });
+    return data;
+  },
+
+  async getAfterHoursStatus(
+    clinicId: string,
+    preferredLanguage = "en-IN",
+  ): Promise<AfterHoursStatusResponse> {
+    const q = new URLSearchParams({ clinic_id: clinicId, preferred_language: preferredLanguage });
+    const { data } = await requestJson<AfterHoursStatusResponse>(
+      `/callbacks/after-hours-status?${q.toString()}`,
+      { method: "GET" },
+    );
+    return data;
+  },
+
+  async listMyCallbacks(sessionId: string, sessionToken: string): Promise<PatientCallbacksResponse> {
+    const { data } = await requestJson<PatientCallbacksResponse>(
+      `/callbacks?session_id=${encodeURIComponent(sessionId)}`,
+      { method: "GET", headers: { "X-Session-Token": sessionToken } },
+    );
+    return data;
+  },
+
+  async proposeCallback(
+    payload: {
+      session_id: string;
+      clinic_id: string;
+      department_queue: DepartmentQueueKey;
+      reason: string;
+      contact_phone: string;
+      callback_consent_given: boolean;
+      preferred_window_start: string;
+      preferred_window_end: string;
+      preferred_language?: string;
+      priority?: "normal" | "urgent";
+    },
+    sessionToken: string,
+  ): Promise<CallbackProposeResponse> {
+    const { data } = await requestJson<CallbackProposeResponse>("/callbacks/propose", {
+      method: "POST",
+      headers: { "X-Session-Token": sessionToken },
+      body: JSON.stringify(payload),
+    });
+    return data;
+  },
+
+  async confirmCallback(
+    payload: {
+      session_id: string;
+      confirmation_token: string;
+      decision: "confirm" | "reject";
+    },
+    sessionToken: string,
+    idempotencyKey: string,
+  ): Promise<CallbackOperationResponse> {
+    const { data } = await requestJson<CallbackOperationResponse>("/callbacks/confirm", {
+      method: "POST",
+      headers: {
+        "X-Session-Token": sessionToken,
+        "Idempotency-Key": idempotencyKey,
+      },
+      body: JSON.stringify(payload),
+    });
+    return data;
+  },
+
+  async cancelCallback(
+    callbackId: string,
+    payload: { session_id: string; reason?: string; confirm_cancel: boolean },
+    sessionToken: string,
+  ): Promise<CallbackRequestItem> {
+    const { data } = await requestJson<CallbackRequestItem>(
+      `/callbacks/${encodeURIComponent(callbackId)}/cancel`,
+      {
+        method: "POST",
+        headers: { "X-Session-Token": sessionToken },
+        body: JSON.stringify(payload),
+      },
+    );
     return data;
   },
 };

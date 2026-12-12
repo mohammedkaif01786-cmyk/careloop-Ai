@@ -35,6 +35,9 @@ class DestinationQueue(StrEnum):
     EMERGENCY_ASSISTANCE = "Emergency assistance"
     CLINICAL_STAFF = "Clinical staff"
     RECEPTION = "Reception"
+    APPOINTMENT_ASSISTANCE = "Appointment assistance"
+    BILLING_INSURANCE = "Billing & insurance"
+    DIAGNOSTICS = "Diagnostics"
 
 
 class HandoffTicketResult(BaseModel):

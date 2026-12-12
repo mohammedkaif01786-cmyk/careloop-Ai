@@ -6,6 +6,7 @@ export type StaffDashboardTabId =
   | "followups"
   | "recoveries"
   | "handoffs"
+  | "callbacks"
   | "sla"
   | "workload"
   | "analytics"
@@ -25,6 +26,7 @@ export const STAFF_DASHBOARD_TABS: readonly StaffTabDefinition[] = [
   { id: "followups", label: "Follow-Ups & Reminders", requiredPermission: "view_followups" },
   { id: "recoveries", label: "Recovery Monitor", requiredPermission: "view_recoveries" },
   { id: "handoffs", label: "Handoff Queue", requiredPermission: "view_handoffs" },
+  { id: "callbacks", label: "Callbacks", requiredPermission: "view_handoffs" },
   { id: "sla", label: "SLA Tracker" },
   { id: "workload", label: "Staff Workload", requiredPermission: "view_own_workload" },
   { id: "analytics", label: "Analytics", requiredPermission: "view_analytics" },

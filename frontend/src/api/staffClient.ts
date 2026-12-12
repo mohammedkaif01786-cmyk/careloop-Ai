@@ -10,6 +10,8 @@ import type {
   StaffAppointmentListResponse,
   StaffAuditListResponse,
   StaffAuthSession,
+  StaffCallbackDetailResponse,
+  StaffCallbacksResponse,
   StaffDashboardSummaryResponse,
   StaffHandoffDetailResponse,
   StaffHandoffListResponse,
@@ -432,6 +434,35 @@ export const staffApi = {
     },
   ): Promise<StaffLabReportDetailResponse> {
     return staffRequest<StaffLabReportDetailResponse>(`/staff/lab-reports/${reportId}`, {
+      method: "PATCH",
+      token,
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listCallbacks(
+    token: string,
+    params: { department_queue?: string; status?: string; priority?: string; limit?: number } = {},
+  ): Promise<StaffCallbacksResponse> {
+    return staffRequest<StaffCallbacksResponse>(`/staff/callbacks${buildQuery(params)}`, {
+      method: "GET",
+      token,
+    });
+  },
+
+  getCallbackDetail(token: string, callbackId: string): Promise<StaffCallbackDetailResponse> {
+    return staffRequest<StaffCallbackDetailResponse>(`/staff/callbacks/${callbackId}`, {
+      method: "GET",
+      token,
+    });
+  },
+
+  updateCallback(
+    token: string,
+    callbackId: string,
+    payload: { new_status: string; outcome_notes?: string | null; expected_version: number },
+  ): Promise<StaffCallbackDetailResponse> {
+    return staffRequest<StaffCallbackDetailResponse>(`/staff/callbacks/${callbackId}`, {
       method: "PATCH",
       token,
       body: JSON.stringify(payload),

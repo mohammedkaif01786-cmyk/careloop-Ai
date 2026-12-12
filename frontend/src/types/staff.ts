@@ -361,3 +361,28 @@ export interface StaffLabReportDetailResponse {
   report: import("./api").LabReportItem;
   history: LabReportStatusEventItem[];
 }
+
+export interface CallbackEventItem {
+  event_id: string;
+  callback_id: string;
+  previous_status?: string | null;
+  new_status: string;
+  previous_owner_id?: string | null;
+  new_owner_id?: string | null;
+  actor_type: string;
+  actor_id: string;
+  action: string;
+  notes?: string | null;
+  created_at_ist: string;
+}
+
+export interface StaffCallbacksResponse {
+  total: number;
+  overdue_window_count: number;
+  items: import("./api").CallbackRequestItem[];
+}
+
+export interface StaffCallbackDetailResponse {
+  callback: import("./api").CallbackRequestItem;
+  history: CallbackEventItem[];
+}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, careloopApi } from "../api/client";
 import { AppointmentManagementCard } from "../components/AppointmentManagementCard";
+import { CallbackAndSupportCard } from "../components/CallbackAndSupportCard";
 import { EmergencyGuidanceBanner } from "../components/EmergencyGuidanceBanner";
 import { HospitalInfoCard } from "../components/HospitalInfoCard";
 import { JourneyProgress } from "../components/JourneyProgress";
@@ -2703,6 +2704,20 @@ export function PatientPortalPage({
             onMarkNotificationRead={handleMarkNotificationRead}
             onQuickMessage={handleQuickAction}
             onEndConversation={handleCloseConversationLifecycle}
+          />
+
+          {/* Human Assistance, Verified Callbacks & After-Hours Support */}
+          <CallbackAndSupportCard
+            sessionId={sessionId}
+            sessionToken={sessionToken}
+            locale={speechLocale}
+            isLockedClinical={isLockedClinical}
+            onRequestHumanAssistance={() => {
+              void executeTurn({
+                message: "I would like to speak with a human receptionist please.",
+                input_channel: "text",
+              });
+            }}
           />
 
           {/* Compact Hospital Information & Reception Services */}

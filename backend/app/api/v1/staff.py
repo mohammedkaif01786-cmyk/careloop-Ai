@@ -16,6 +16,11 @@ from app.core.staff_auth import (
     require_staff_member,
     require_staff_permission,
 )
+from app.schemas.callbacks import (
+    StaffCallbackDetailResponse,
+    StaffCallbacksResponse,
+    StaffCallbackUpdateRequest,
+)
 from app.schemas.knowledge import StaffKnowledgeCatalogResponse
 from app.schemas.lab_reports import (
     StaffLabReportDetailResponse,
@@ -66,6 +71,11 @@ from app.services.followup_service import (
     get_followup_analytics,
     list_staff_followups,
     mark_appointment_consultation_completed,
+)
+from app.services.callback_and_routing_service import (
+    get_staff_callback_detail,
+    list_staff_callbacks,
+    update_staff_callback,
 )
 from app.services.hospital_knowledge_service import get_staff_knowledge_catalog
 from app.services.lab_report_service import (
@@ -613,3 +623,44 @@ def update_staff_lab_report_endpoint(
 ) -> StaffLabReportDetailResponse:
     """Update a synthetic laboratory report status with RBAC, clinic isolation, and immutable audit trail."""
     return update_staff_lab_report_status(actor=staff, report_id=report_id, req=payload)
+
+
+@router.get("/callbacks", response_model=StaffCallbacksResponse)
+def list_staff_callbacks_endpoint(
+    department_queue: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    priority: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    staff: StaffPrincipal = Depends(require_staff_permission("view_handoffs")),
+) -> StaffCallbacksResponse:
+    """Clinic-scoped staff callback board with queue, status, and priority filters."""
+    return list_staff_callbacks(
+        actor=staff,
+        department_queue=department_queue,
+        status_filter=status_filter,
+        priority_filter=priority,
+        limit=limit,
+    )
+
+
+@router.get("/callbacks/{callback_id}", response_model=StaffCallbackDetailResponse)
+def get_staff_callback_detail_endpoint(
+    callback_id: UUID,
+    staff: StaffPrincipal = Depends(require_staff_permission("view_handoffs")),
+) -> StaffCallbackDetailResponse:
+    """Single callback request with immutable activity timeline within authorized clinic scope."""
+    return get_staff_callback_detail(actor=staff, callback_id=callback_id)
+
+
+@router.patch(
+    "/callbacks/{callback_id}",
+    response_model=StaffCallbackDetailResponse,
+    dependencies=[Depends(enforce_request_size_limit)],
+)
+def update_staff_callback_endpoint(
+    callback_id: UUID,
+    payload: StaffCallbackUpdateRequest,
+    staff: StaffPrincipal = Depends(require_staff_permission("claim_acknowledge_handoff")),
+) -> StaffCallbackDetailResponse:
+    """Update callback ownership/status with clinic isolation, optimistic version & outcome validation."""
+    return update_staff_callback(actor=staff, callback_id=callback_id, req=payload)

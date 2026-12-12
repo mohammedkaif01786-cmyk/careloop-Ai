@@ -15,6 +15,8 @@ import type {
   StaffAppointmentItem,
   StaffAuditListResponse,
   StaffAuthSession,
+  StaffCallbackDetailResponse,
+  StaffCallbacksResponse,
   StaffDashboardSummaryResponse,
   StaffHandoffDetailResponse,
   StaffHandoffTicketItem,
@@ -90,6 +92,11 @@ export function StaffDashboardPage() {
   const [selectedLabReport, setSelectedLabReport] =
     useState<StaffLabReportDetailResponse | null>(null);
   const [labDelayReason, setLabDelayReason] = useState("");
+  const [callbacksBoard, setCallbacksBoard] = useState<StaffCallbacksResponse | null>(null);
+  const [cbQueueFilter, setCbQueueFilter] = useState("");
+  const [cbPriorityFilter, setCbPriorityFilter] = useState("");
+  const [selectedCallback, setSelectedCallback] = useState<StaffCallbackDetailResponse | null>(null);
+  const [cbOutcomeNotes, setCbOutcomeNotes] = useState("");
 
   const [followupList, setFollowupList] = useState<FollowupItem[]>([]);
   const [followupAnalytics, setFollowupAnalytics] = useState<FollowupAnalyticsSummary | null>(null);
@@ -229,6 +236,14 @@ export function StaffDashboardPage() {
         });
         if (reqId !== loadSeqRef.current) return;
         setLabReports(labRes);
+      } else if (activeTab === "callbacks" && hasStaffPermission(freshMe, "view_handoffs")) {
+        const cbRes = await staffApi.listCallbacks(token, {
+          department_queue: cbQueueFilter || undefined,
+          priority: cbPriorityFilter || undefined,
+          limit: 50,
+        });
+        if (reqId !== loadSeqRef.current) return;
+        setCallbacksBoard(cbRes);
       }
       setLastRefreshedAt(new Date().toISOString());
     } catch (err) {
@@ -1398,6 +1413,147 @@ export function StaffDashboardPage() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "callbacks" && (
+          <div className="staff-section-stack">
+            <div className="filter-row" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+              <select value={cbQueueFilter} onChange={(e) => setCbQueueFilter(e.target.value)} aria-label="Filter callbacks by department queue">
+                <option value="">All Department Queues</option>
+                <option value="reception">Reception</option>
+                <option value="appointment_assistance">Appointment Assistance</option>
+                <option value="billing_insurance">Billing &amp; Insurance</option>
+                <option value="diagnostics">Diagnostics</option>
+                <option value="clinical_assistance">Clinical Assistance</option>
+              </select>
+              <select value={cbPriorityFilter} onChange={(e) => setCbPriorityFilter(e.target.value)} aria-label="Filter callbacks by priority">
+                <option value="">All Priorities</option>
+                <option value="urgent">Urgent</option>
+                <option value="normal">Normal</option>
+              </select>
+              <button type="button" className="btn btn-secondary" onClick={() => void refreshActiveTab()}>
+                Apply Filter
+              </button>
+              {callbacksBoard && (
+                <span className="kv-chip">
+                  Overdue Callback Windows (distinct from Handoff SLA):{" "}
+                  <strong>{callbacksBoard.overdue_window_count}</strong>
+                </span>
+              )}
+            </div>
+
+            {!callbacksBoard || callbacksBoard.items.length === 0 ? (
+              <div className="empty-box">No synthetic callback requests found in your authorized clinic scope.</div>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Reference</th>
+                      <th>Queue</th>
+                      <th>Priority</th>
+                      <th>Preferred Window (IST)</th>
+                      <th>Status</th>
+                      <th>Owner</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {callbacksBoard.items.map((cb) => (
+                      <tr key={cb.callback_id}>
+                        <td><code>{cb.callback_reference}</code></td>
+                        <td>{cb.department_queue.replace("_", " ")}</td>
+                        <td><strong>{cb.priority.toUpperCase()}</strong></td>
+                        <td>
+                          {cb.preferred_window_label_ist}
+                          {cb.is_window_overdue ? " (Window Expired)" : ""}
+                        </td>
+                        <td><strong>{cb.status}</strong></td>
+                        <td>{cb.assigned_staff_id ? cb.assigned_staff_id.slice(0, 8) : "Unassigned"}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            disabled={actionBusy}
+                            onClick={async () => {
+                              if (!token) return;
+                              const det = await staffApi.getCallbackDetail(token, cb.callback_id);
+                              setSelectedCallback(det);
+                              setCbOutcomeNotes(det.callback.outcome_notes ?? "");
+                            }}
+                          >
+                            Manage
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {selectedCallback && (
+              <div className="stage-box" style={{ marginTop: "0.75rem" }}>
+                <h3>
+                  {selectedCallback.callback.callback_reference} — {selectedCallback.callback.department_queue} ({selectedCallback.callback.status})
+                </h3>
+                <p className="muted-caption">
+                  Reason: {selectedCallback.callback.reason} · Contact: {selectedCallback.callback.contact_phone_e164} · Window: {selectedCallback.callback.preferred_window_label_ist}
+                </p>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.6rem", alignItems: "center" }}>
+                  <input
+                    type="text"
+                    placeholder="Staff outcome notes (required to complete)"
+                    value={cbOutcomeNotes}
+                    onChange={(e) => setCbOutcomeNotes(e.target.value)}
+                    disabled={actionBusy}
+                  />
+                  {(["acknowledged", "in_progress", "unable_to_reach", "completed", "cancelled"] as const).map((nextSt) => (
+                    <button
+                      key={nextSt}
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={actionBusy || selectedCallback.callback.status === nextSt}
+                      onClick={async () => {
+                        if (!token) return;
+                        setActionBusy(true);
+                        setErrorBanner(null);
+                        try {
+                          const updated = await staffApi.updateCallback(
+                            token,
+                            selectedCallback.callback.callback_id,
+                            {
+                              new_status: nextSt,
+                              outcome_notes: cbOutcomeNotes.trim() || null,
+                              expected_version: selectedCallback.callback.version,
+                            },
+                          );
+                          setSelectedCallback(updated);
+                          setNoticeBanner(`Callback ${updated.callback.callback_reference} updated to ${updated.callback.status}.`);
+                          void refreshActiveTab();
+                        } catch (err) {
+                          setErrorBanner(err instanceof ApiClientError ? err.message : "Callback update failed.");
+                        } finally {
+                          setActionBusy(false);
+                        }
+                      }}
+                    >
+                      Mark {nextSt.replace(/_/g, " ")}
+                    </button>
+                  ))}
+                </div>
+                <strong>Immutable Callback Timeline ({selectedCallback.history.length})</strong>
+                <ul>
+                  {selectedCallback.history.map((ev) => (
+                    <li key={ev.event_id} className="muted-caption">
+                      {ev.created_at_ist}: {ev.previous_status ?? "created"} → <strong>{ev.new_status}</strong> ({ev.actor_type}
+                      {ev.notes ? ` — ${ev.notes}` : ""})
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>

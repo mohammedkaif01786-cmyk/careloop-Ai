@@ -557,6 +557,99 @@ export interface PatientLabReportsResponse {
   reports: LabReportItem[];
 }
 
+export type DepartmentQueueKey =
+  | "reception"
+  | "appointment_assistance"
+  | "billing_insurance"
+  | "diagnostics"
+  | "clinical_assistance";
+
+export type CallbackStatus =
+  | "requested"
+  | "assigned"
+  | "acknowledged"
+  | "in_progress"
+  | "completed"
+  | "unable_to_reach"
+  | "cancelled";
+
+export interface AfterHoursStatusResponse {
+  clinic_id: string;
+  clinic_name: string;
+  current_time_ist: string;
+  is_open: boolean;
+  notice: string;
+  next_callback_window_start_utc: string;
+  next_callback_window_end_utc: string;
+  next_callback_window_label_ist: string;
+  urgent_safety_notice: string;
+  is_synthetic_demo: boolean;
+}
+
+export interface CallbackRequestItem {
+  callback_id: string;
+  callback_reference: string;
+  operation_id: string;
+  session_id: string;
+  patient_id?: string | null;
+  patient_name?: string | null;
+  clinic_id: string;
+  clinic_name: string;
+  department_queue: DepartmentQueueKey;
+  priority: "normal" | "urgent";
+  preferred_language: string;
+  reason: string;
+  contact_phone_e164: string;
+  preferred_window_start_utc: string;
+  preferred_window_end_utc: string;
+  preferred_window_label_ist: string;
+  status: CallbackStatus;
+  assigned_staff_id?: string | null;
+  acknowledged_at_ist?: string | null;
+  completed_at_ist?: string | null;
+  cancelled_at_ist?: string | null;
+  outcome_notes?: string | null;
+  is_window_overdue: boolean;
+  version: number;
+  is_synthetic: boolean;
+  created_at_ist: string;
+}
+
+export interface CallbackProposeResponse {
+  operation_id: string;
+  status: "awaiting_confirmation";
+  confirmation_token: string;
+  expires_at: string;
+  summary: {
+    clinic_id: string;
+    clinic_name: string;
+    department_queue: DepartmentQueueKey;
+    reason: string;
+    contact_phone_e164: string;
+    preferred_language: string;
+    preferred_window_label_ist: string;
+    priority: "normal" | "urgent";
+    disclaimer: string;
+  };
+  confirmation_prompt: string;
+}
+
+export interface CallbackOperationResponse {
+  operation_id: string;
+  status: string;
+  verified_post_commit: boolean;
+  callback?: CallbackRequestItem | null;
+  recovery_pending: boolean;
+  reconciled: boolean;
+  message: string;
+}
+
+export interface PatientCallbacksResponse {
+  total: number;
+  disclaimer: string;
+  callbacks: CallbackRequestItem[];
+}
+
 export interface ConversationTurnRequest {
   session_id: string;
   message: string;

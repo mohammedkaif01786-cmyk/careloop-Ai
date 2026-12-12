@@ -230,13 +230,23 @@ def start_fresh_disposable_cluster(password: Optional[str] = None) -> str:
     return test_dsn
 
 
-def apply_migrations_and_seed(test_dsn: str, *, include_009: bool = True, include_010: bool = True, seed: bool = True) -> dict:
-    """Apply migrations 001-008, seed synthetic data, then apply (and re-apply) 009 and 010."""
+def apply_migrations_and_seed(
+    test_dsn: str,
+    *,
+    include_009: bool = True,
+    include_010: bool = True,
+    include_011: bool = True,
+    seed: bool = True,
+) -> dict:
+    """Apply migrations 001-008, seed synthetic data, then apply (and re-apply) 009, 010, and 011."""
     assert_disposable_local_test_db(test_dsn)
     migrations = sorted(MIGRATIONS_DIR.glob("*.sql"))
-    m_001_to_008 = [m for m in migrations if not (m.name.startswith("009_") or m.name.startswith("010_"))]
+    m_001_to_008 = [
+        m for m in migrations if not (m.name.startswith("009_") or m.name.startswith("010_") or m.name.startswith("011_"))
+    ]
     m_009 = MIGRATIONS_DIR / "009_appointment_modifications.sql"
     m_010 = MIGRATIONS_DIR / "010_lab_report_status.sql"
+    m_011 = MIGRATIONS_DIR / "011_handoff_callback_management.sql"
 
     with psycopg.connect(test_dsn) as conn:
         assert_disposable_local_test_db(test_dsn, conn)
@@ -259,27 +269,17 @@ def apply_migrations_and_seed(test_dsn: str, *, include_009: bool = True, includ
             timeout=60,
         )
 
-    if include_009 and m_009.exists():
-        with psycopg.connect(test_dsn) as conn:
-            assert_disposable_local_test_db(test_dsn, conn)
-            sql_009 = m_009.read_text(encoding="utf-8")
-            with conn.cursor() as cur:
-                cur.execute(sql_009)
-            conn.commit()
-            with conn.cursor() as cur:
-                cur.execute(sql_009)
-            conn.commit()
-
-    if include_010 and m_010.exists():
-        with psycopg.connect(test_dsn) as conn:
-            assert_disposable_local_test_db(test_dsn, conn)
-            sql_010 = m_010.read_text(encoding="utf-8")
-            with conn.cursor() as cur:
-                cur.execute(sql_010)
-            conn.commit()
-            with conn.cursor() as cur:
-                cur.execute(sql_010)
-            conn.commit()
+    for enabled, mpath in ((include_009, m_009), (include_010, m_010), (include_011, m_011)):
+        if enabled and mpath.exists():
+            with psycopg.connect(test_dsn) as conn:
+                assert_disposable_local_test_db(test_dsn, conn)
+                sql_text = mpath.read_text(encoding="utf-8")
+                with conn.cursor() as cur:
+                    cur.execute(sql_text)
+                conn.commit()
+                with conn.cursor() as cur:
+                    cur.execute(sql_text)
+                conn.commit()
 
     with psycopg.connect(test_dsn) as conn:
         assert_disposable_local_test_db(test_dsn, conn)
