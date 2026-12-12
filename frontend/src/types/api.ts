@@ -374,6 +374,54 @@ export interface StructuredRegistrationInput {
   email?: string | null;
 }
 
+export interface KnowledgeClinicSummary {
+  clinic_id: string;
+  clinic_key: string;
+  clinic_name: string;
+  departments: string[];
+  is_synthetic_demo: boolean;
+}
+
+export interface KnowledgeAnswerMetadata {
+  status:
+    | "answered"
+    | "clarification_needed"
+    | "clinical_prep_escalated"
+    | "patient_specific_restricted"
+    | "unknown_escalated"
+    | "clinical_safety_blocked";
+  entry_id?: string | null;
+  clinic_id?: string | null;
+  clinic_name?: string | null;
+  department?: string | null;
+  category?: string | null;
+  source_reference?: string | null;
+  version: string;
+  review_status: string;
+  effective_date?: string | null;
+  escalation_destination?: string | null;
+  is_synthetic_demo: boolean;
+  translation_fallback_used: boolean;
+  answered_language: string;
+  clarification_options?: string[];
+}
+
+export interface KnowledgeCategoriesResponse {
+  kb_version: string;
+  effective_date: string;
+  is_synthetic_demo: boolean;
+  synthetic_demo_notice: string;
+  categories: string[];
+  clinics: KnowledgeClinicSummary[];
+}
+
+export interface KnowledgeQueryResponse {
+  answer: string;
+  metadata: KnowledgeAnswerMetadata;
+  safety_blocked: boolean;
+  emergency_guidance_code?: string | null;
+}
+
 export interface ConversationTurnRequest {
   session_id: string;
   message: string;
@@ -384,6 +432,7 @@ export interface ConversationTurnRequest {
   confirm_decision?: "confirm" | "reject" | null;
   registration_data?: StructuredRegistrationInput | null;
   followup_id?: string | null;
+  clinic_id?: string | null;
 }
 
 export interface ConversationTurnResponse {
@@ -403,6 +452,7 @@ export interface ConversationTurnResponse {
   active_context?: ActivePatientContextSummary | null;
   session_appointments?: ConversationAppointmentSummaryItem[];
   synthetic_access_code?: string | null;
+  knowledge_answer?: KnowledgeAnswerMetadata | null;
 }
 
 export interface EmergencyGuidanceAlert {

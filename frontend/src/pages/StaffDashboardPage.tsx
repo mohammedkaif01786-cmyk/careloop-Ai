@@ -18,6 +18,7 @@ import type {
   StaffDashboardSummaryResponse,
   StaffHandoffDetailResponse,
   StaffHandoffTicketItem,
+  StaffKnowledgeCatalogResponse,
   StaffRecoveryDetailResponse,
   StaffRecoveryListResponse,
   StaffSlaSummaryResponse,
@@ -80,6 +81,8 @@ export function StaffDashboardPage() {
   const [analyticsTo, setAnalyticsTo] = useState("");
   const [analyticsIncludeTest, setAnalyticsIncludeTest] = useState(false);
   const [auditList, setAuditList] = useState<StaffAuditListResponse | null>(null);
+  const [knowledgeCatalog, setKnowledgeCatalog] =
+    useState<StaffKnowledgeCatalogResponse | null>(null);
 
   const [followupList, setFollowupList] = useState<FollowupItem[]>([]);
   const [followupAnalytics, setFollowupAnalytics] = useState<FollowupAnalyticsSummary | null>(null);
@@ -208,6 +211,10 @@ export function StaffDashboardPage() {
         if (reqId !== loadSeqRef.current) return;
         setFollowupList(fRes.items);
         setFollowupAnalytics(fAnalytics);
+      } else if (activeTab === "knowledge") {
+        const kbRes = await staffApi.listKnowledgeCatalog(token);
+        if (reqId !== loadSeqRef.current) return;
+        setKnowledgeCatalog(kbRes);
       }
       setLastRefreshedAt(new Date().toISOString());
     } catch (err) {
@@ -1378,6 +1385,60 @@ export function StaffDashboardPage() {
                   </tbody>
                 </table>
               </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "knowledge" && (
+          <div className="staff-section-stack">
+            {!knowledgeCatalog ? (
+              <div className="empty-box">Loading hospital knowledge base catalog...</div>
+            ) : (
+              <>
+                <div className="collected-box">
+                  <span className="kv-chip">
+                    Version: <strong>{knowledgeCatalog.kb_version}</strong>
+                  </span>
+                  <span className="kv-chip">
+                    Effective: <strong>{knowledgeCatalog.effective_date}</strong>
+                  </span>
+                  <span className="kv-chip">
+                    Status: <strong>{knowledgeCatalog.review_status}</strong>
+                  </span>
+                  <span className="kv-chip">
+                    Entries: <strong>{knowledgeCatalog.total_entries}</strong>
+                  </span>
+                  <span className="kv-chip">Read-Only Synthetic Demo Policy Catalog</span>
+                </div>
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Entry ID</th>
+                        <th>Clinic</th>
+                        <th>Department</th>
+                        <th>Category</th>
+                        <th>Languages</th>
+                        <th>Source Ref</th>
+                        <th>Escalation</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {knowledgeCatalog.entries.map((entry) => (
+                        <tr key={entry.entry_id}>
+                          <td><strong>{entry.entry_id}</strong></td>
+                          <td>{entry.clinic_name}</td>
+                          <td>{entry.department}</td>
+                          <td>{entry.category}</td>
+                          <td>{entry.supported_languages.join(", ")}</td>
+                          <td>{entry.source_reference} ({entry.version})</td>
+                          <td>{entry.escalation_destination}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
         )}

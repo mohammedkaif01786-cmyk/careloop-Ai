@@ -8,6 +8,8 @@ import type {
   FollowupItem,
   FollowupRebookStartResponse,
   HealthStatus,
+  KnowledgeCategoriesResponse,
+  KnowledgeQueryResponse,
   NotificationInboxResponse,
   NotificationPreferenceResponse,
   PatientNotificationItem,
@@ -468,6 +470,25 @@ export const careloopApi = {
       `/sessions/${sessionId}/followups/${followupId}/ready`,
       { method: "POST", headers: { "X-Session-Token": sessionToken } },
     );
+    return data;
+  },
+
+  async getKnowledgeCategories(): Promise<KnowledgeCategoriesResponse> {
+    const { data } = await requestJson<KnowledgeCategoriesResponse>("/knowledge/categories", {
+      method: "GET",
+    });
+    return data;
+  },
+
+  async queryHospitalKnowledge(payload: {
+    query: string;
+    clinic_id?: string | null;
+    preferred_language?: string;
+  }): Promise<KnowledgeQueryResponse> {
+    const { data } = await requestJson<KnowledgeQueryResponse>("/knowledge/query", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
     return data;
   },
 };

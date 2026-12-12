@@ -40,6 +40,10 @@ from app.services.gemini_nlu import (
 )
 from app.services.nlu_router import route_administrative_nlu
 from app.services.handoff_service import create_handoff_ticket
+from app.services.hospital_knowledge_service import (
+    is_hospital_knowledge_intent,
+    resolve_hospital_knowledge,
+)
 from app.services.localization import (
     detect_lifecycle_intent,
     extract_multilingual_department,
@@ -651,6 +655,44 @@ def process_conversation_turn(
                     is_locked_clinical=False,
                 ),
                 nlu_status="rejected_prompt_injection",
+            )
+        )
+
+    # 3b. Grounded Hospital Knowledge Gate (runs AFTER clinical lock & clinical safety, BEFORE consent)
+    # Answers general hospital info without requiring registration and without corrupting active workflow state.
+    if (
+        not req.confirmation_token
+        and req.registration_data is None
+        and req.selected_schedule_slot_id is None
+        and is_hospital_knowledge_intent(req.message)
+    ):
+        kb_res = resolve_hospital_knowledge(
+            req.message,
+            clinic_id=req.clinic_id,
+            preferred_language=lang,
+            run_clinical_safety_screen=False,
+        )
+        collected = dict(session.get("collected_slots") or {})
+        stage = map_workflow_stage(session["fsm_state"], collected)
+        return _finalize(
+            ConversationTurnResponse(
+                assistant_message=kb_res.answer,
+                session_state=SessionStageInfo(
+                    fsm_state=session["fsm_state"],
+                    workflow_stage=stage,  # type: ignore[arg-type]
+                    consent_status=session["consent_status"],
+                    patient_id=session.get("patient_id"),
+                    last_checkpoint_seq=session["last_checkpoint_seq"],
+                ),
+                collected_fields=_sanitize_collected_fields(collected),
+                missing_fields=_missing_fields_for_stage(stage, collected, session["consent_status"]),
+                permitted_next_action="follow_verified_workflow",
+                safety_status=SafetyStatusSummary(
+                    classification=ClinicalClassification.ADMINISTRATIVE_REQUEST,
+                    is_locked_clinical=False,
+                ),
+                nlu_status="not_invoked_hospital_knowledge",
+                knowledge_answer=kb_res.metadata,
             )
         )
 

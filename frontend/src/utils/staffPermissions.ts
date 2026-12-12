@@ -9,7 +9,8 @@ export type StaffDashboardTabId =
   | "sla"
   | "workload"
   | "analytics"
-  | "audit";
+  | "audit"
+  | "knowledge";
 
 export interface StaffTabDefinition {
   id: StaffDashboardTabId;
@@ -27,6 +28,7 @@ export const STAFF_DASHBOARD_TABS: readonly StaffTabDefinition[] = [
   { id: "workload", label: "Staff Workload", requiredPermission: "view_own_workload" },
   { id: "analytics", label: "Analytics", requiredPermission: "view_analytics" },
   { id: "audit", label: "Audit Timeline", requiredPermission: "view_audit_history" },
+  { id: "knowledge", label: "Knowledge Base" },
 ];
 
 export function hasStaffPermission(

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClientError, careloopApi } from "../api/client";
 import { EmergencyGuidanceBanner } from "../components/EmergencyGuidanceBanner";
+import { HospitalInfoCard } from "../components/HospitalInfoCard";
 import { JourneyProgress } from "../components/JourneyProgress";
 import { PatientLifecyclePanel } from "../components/PatientLifecyclePanel";
 import { RecoveryAndSessionDrawer } from "../components/RecoveryAndSessionDrawer";
@@ -975,9 +976,21 @@ export function PatientPortalPage({
           setLatencyMetrics(latencyTrackerRef.current.getSnapshot());
 
           setPendingRetry(null);
-          setLastTurnResponse(data);
-          setAvailableSlots(data.available_slots ?? []);
-          setPendingConfirmation(data.pending_confirmation ?? null);
+          const isKnowledgeTurn = data.nlu_status === "not_invoked_hospital_knowledge";
+          setLastTurnResponse((prev) =>
+            isKnowledgeTurn && prev
+              ? {
+                  ...prev,
+                  assistant_message: data.assistant_message,
+                  nlu_status: data.nlu_status,
+                  knowledge_answer: data.knowledge_answer ?? null,
+                }
+              : data,
+          );
+          if (!isKnowledgeTurn) {
+            setAvailableSlots(data.available_slots ?? []);
+            setPendingConfirmation(data.pending_confirmation ?? null);
+          }
           if (data.handoff_status) {
             setHandoffResult(data.handoff_status);
           }
@@ -2688,6 +2701,21 @@ export function PatientPortalPage({
             onMarkNotificationRead={handleMarkNotificationRead}
             onQuickMessage={handleQuickAction}
             onEndConversation={handleCloseConversationLifecycle}
+          />
+
+          {/* Compact Hospital Information & Reception Services */}
+          <HospitalInfoCard
+            locale={speechLocale}
+            busy={busy}
+            isLockedClinical={isLockedClinical}
+            latestKnowledgeAnswer={lastTurnResponse?.knowledge_answer ?? null}
+            onAskQuestion={(query, clinicId) =>
+              executeTurn({
+                message: query,
+                input_channel: "text",
+                clinic_id: clinicId,
+              })
+            }
           />
 
           {/* Guided Action Cards (Consent, Registration, Slots, Confirmation, Receipt) */}

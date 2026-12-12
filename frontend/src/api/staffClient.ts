@@ -14,6 +14,7 @@ import type {
   StaffHandoffDetailResponse,
   StaffHandoffListResponse,
   StaffHandoffTicketItem,
+  StaffKnowledgeCatalogResponse,
   StaffProfile,
   StaffRecoveryDetailResponse,
   StaffRecoveryListResponse,
@@ -391,6 +392,13 @@ export const staffApi = {
       method: "POST",
       token,
       body: JSON.stringify(payload),
+    });
+  },
+
+  listKnowledgeCatalog(token: string): Promise<StaffKnowledgeCatalogResponse> {
+    return staffRequest<StaffKnowledgeCatalogResponse>("/staff/knowledge", {
+      method: "GET",
+      token,
     });
   },
 };

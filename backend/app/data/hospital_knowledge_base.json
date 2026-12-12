@@ -1,0 +1,439 @@
+{
+  "kb_version": "2026.12.v1",
+  "effective_date": "2026-12-01",
+  "review_status": "synthetic_demo_fixture",
+  "is_synthetic_demo": true,
+  "synthetic_demo_notice": "Synthetic demo hospital policy fixture for CODERED '26 demonstration only. Not affiliated with any real hospital or clinician-approved protocol.",
+  "clinics": [
+    {
+      "clinic_id": "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b",
+      "clinic_key": "central",
+      "clinic_name": "CareLoop Central Primary & Specialty Clinic",
+      "departments": ["Primary Care", "Cardiology", "Pediatrics", "Diagnostics", "Billing"]
+    },
+    {
+      "clinic_id": "a6f74011-a2b1-5fa5-8fc7-e428060354a3",
+      "clinic_key": "northside",
+      "clinic_name": "CareLoop Northside Urgent & Family Care",
+      "departments": ["Primary Care", "Urgent Care", "Diagnostics", "Billing"]
+    }
+  ],
+  "entries": [
+    {
+      "entry_id": "KB-DIR-CENTRAL-MAIN",
+      "clinic_id": "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b",
+      "clinic_name": "CareLoop Central Primary & Specialty Clinic",
+      "department": "General",
+      "category": "directions",
+      "aliases": [
+        "where is central clinic",
+        "central clinic address",
+        "central clinic directions",
+        "central reception",
+        "parking central",
+        "wheelchair access central",
+        "entrance central",
+        "check in location central"
+      ],
+      "answers": {
+        "en-IN": "CareLoop Central Primary & Specialty Clinic (Synthetic Demo Facility) is located at Demo Health Plaza, Block A, Main Reception on the Ground Floor. Wheelchair-accessible ramp entry is at Gate 1, visitor parking is in Basement P1, and patient check-in is at the Ground Floor Main Reception desk.",
+        "hi-IN": "CareLoop Central Primary & Specialty Clinic (डेमो सुविधा) डेमो हेल्थ प्लाज़ा, ब्लॉक A में स्थित है। मुख्य रिसेप्शन और चेक-इन डेस्क ग्राउंड फ्लोर पर हैं। गेट 1 पर व्हीलचेयर रैंप और बेसमेंट P1 में पार्किंग उपलब्ध है।",
+        "kn-IN": "CareLoop Central Primary & Specialty Clinic (ಡೆಮೋ ಸೌಲಭ್ಯ) ಡೆಮೋ ಹೆಲ್ತ್ ಪ್ಲಾಜಾ, ಬ್ಲಾಕ್ A ನಲ್ಲಿದೆ. ಮುಖ್ಯ ರಿಸೆಪ್ಷನ್ ಮತ್ತು ಚೆಕ್-ಇನ್ ಡೆಸ್ಕ್ ನೆಲ ಮಹಡಿಯಲ್ಲಿದೆ. ಗೇಟ್ 1 ರಲ್ಲಿ ವೀಲ್‌ಚೇರ್ ಪ್ರವೇಶ ಮತ್ತು ಬೇಸ್‌ಮೆಂಟ್ P1 ನಲ್ಲಿ ಪಾರ್ಕಿಂಗ್ ಲಭ್ಯವಿದೆ."
+      },
+      "source_reference": "SYN-POL-DIR-001",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-DIR-NORTHSIDE-MAIN",
+      "clinic_id": "a6f74011-a2b1-5fa5-8fc7-e428060354a3",
+      "clinic_name": "CareLoop Northside Urgent & Family Care",
+      "department": "General",
+      "category": "directions",
+      "aliases": [
+        "where is northside clinic",
+        "northside clinic address",
+        "northside directions",
+        "northside reception",
+        "parking northside",
+        "wheelchair access northside",
+        "entrance northside"
+      ],
+      "answers": {
+        "en-IN": "CareLoop Northside Urgent & Family Care (Synthetic Demo Facility) is located at Demo Northside Medical Annex, Ground Floor Lobby. Step-free accessible entry is at the Main Front Door, surface parking is beside Wing B, and check-in is at the Ground Floor Reception Desk.",
+        "hi-IN": "CareLoop Northside Urgent & Family Care (डेमो सुविधा) डेमो नॉर्थसाइड मेडिकल एनेक्स, ग्राउंड फ्लोर लॉबी में स्थित है। मुख्य द्वार पर स्टेप-फ्री प्रवेश, विंग B के पास पार्किंग और ग्राउंड फ्लोर पर रिसेप्शन चेक-इन उपलब्ध है।",
+        "kn-IN": "CareLoop Northside Urgent & Family Care (ಡೆಮೋ ಸೌಲಭ್ಯ) ಡೆಮೋ ನಾರ್ತ್‌ಸೈಡ್ ಮೆಡಿಕಲ್ ಅನೆಕ್ಸ್, ನೆಲ ಮಹಡಿ ಲಾಬಿಯಲ್ಲಿದೆ. ಮುಖ್ಯ ದ್ವಾರದಲ್ಲಿ ಸುಲಭ ಪ್ರವೇಶ, ವಿಂಗ್ B ಪಕ್ಕದಲ್ಲಿ ಪಾರ್ಕಿಂಗ್ ಮತ್ತು ನೆಲ ಮಹಡಿಯಲ್ಲಿ ರಿಸೆಪ್ಷನ್ ಚೆಕ್-ಇನ್ ಇದೆ."
+      },
+      "source_reference": "SYN-POL-DIR-002",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-DIR-CARDIOLOGY",
+      "clinic_id": "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b",
+      "clinic_name": "CareLoop Central Primary & Specialty Clinic",
+      "department": "Cardiology",
+      "category": "directions",
+      "aliases": [
+        "where is cardiology",
+        "cardiology floor",
+        "cardiology department directions",
+        "heart department location",
+        "कार्डियोलॉजी कहां है",
+        "ಹೃದ್ರೋಗ ವಿಭಾಗ ಎಲ್ಲಿದೆ"
+      ],
+      "answers": {
+        "en-IN": "At CareLoop Central Primary & Specialty Clinic (Synthetic Demo), the Cardiology Department is on Floor 2, Wing B. Take Elevator Bank A from the Ground Floor Main Reception and follow the Cardiology signage.",
+        "hi-IN": "CareLoop Central Primary & Specialty Clinic (डेमो नीति) में कार्डियोलॉजी विभाग दूसरी मंजिल (Floor 2), विंग B में है। ग्राउंड फ्लोर रिसेप्शन से लिफ्ट बैंक A लें।",
+        "kn-IN": "CareLoop Central Primary & Specialty Clinic (ಡೆಮೋ ನೀತಿ) ನಲ್ಲಿ ಹೃದ್ರೋಗ ವಿಭಾಗ (Cardiology) 2ನೇ ಮಹಡಿ, ವಿಂಗ್ B ನಲ್ಲಿದೆ. ನೆಲ ಮಹಡಿ ರಿಸೆಪ್ಷನ್‌ನಿಂದ ಲಿಫ್ಟ್ ಬ್ಯಾಂಕ್ A ಬಳಸಿ."
+      },
+      "source_reference": "SYN-POL-DIR-003",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-DIR-PEDIATRICS",
+      "clinic_id": "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b",
+      "clinic_name": "CareLoop Central Primary & Specialty Clinic",
+      "department": "Pediatrics",
+      "category": "directions",
+      "aliases": [
+        "where is pediatrics",
+        "pediatrics floor",
+        "children department location",
+        "बाल रोग विभाग कहां है",
+        "ಮಕ್ಕಳ ವಿಭಾಗ ಎಲ್ಲಿದೆ"
+      ],
+      "answers": {
+        "en-IN": "At CareLoop Central Primary & Specialty Clinic (Synthetic Demo), the Pediatrics Department is on Floor 1, Wing C, accessible via Elevator Bank A with a dedicated stroller-friendly waiting lounge.",
+        "hi-IN": "CareLoop Central Primary & Specialty Clinic (डेमो नीति) में बाल रोग (Pediatrics) विभाग पहली मंजिल (Floor 1), विंग C में स्थित है।",
+        "kn-IN": "CareLoop Central Primary & Specialty Clinic (ಡೆಮೋ ನೀತಿ) ನಲ್ಲಿ ಮಕ್ಕಳ ವಿಭಾಗ (Pediatrics) 1ನೇ ಮಹಡಿ, ವಿಂಗ್ C ನಲ್ಲಿದೆ."
+      },
+      "source_reference": "SYN-POL-DIR-004",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-DIR-PRIMARY-CARE-CENTRAL",
+      "clinic_id": "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b",
+      "clinic_name": "CareLoop Central Primary & Specialty Clinic",
+      "department": "Primary Care",
+      "category": "directions",
+      "aliases": [
+        "where is primary care central",
+        "general medicine floor central",
+        "primary care department central"
+      ],
+      "answers": {
+        "en-IN": "At CareLoop Central Primary & Specialty Clinic (Synthetic Demo), Primary Care is on Floor 1, Wing A, directly above Main Reception.",
+        "hi-IN": "CareLoop Central Primary & Specialty Clinic (डेमो नीति) में प्राइमरी केयर (सामान्य चिकित्सा) पहली मंजिल, विंग A में स्थित है।",
+        "kn-IN": "CareLoop Central Primary & Specialty Clinic (ಡೆಮೋ ನೀತಿ) ನಲ್ಲಿ ಪ್ರಾಥಮಿಕ ಆರೈಕೆ (Primary Care) 1ನೇ ಮಹಡಿ, ವಿಂಗ್ A ನಲ್ಲಿದೆ."
+      },
+      "source_reference": "SYN-POL-DIR-005",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-DIR-PRIMARY-CARE-NORTHSIDE",
+      "clinic_id": "a6f74011-a2b1-5fa5-8fc7-e428060354a3",
+      "clinic_name": "CareLoop Northside Urgent & Family Care",
+      "department": "Primary Care",
+      "category": "directions",
+      "aliases": [
+        "where is primary care northside",
+        "general medicine floor northside",
+        "primary care department northside"
+      ],
+      "answers": {
+        "en-IN": "At CareLoop Northside Urgent & Family Care (Synthetic Demo), Primary Care is on Floor 1, Suites 101–104, accessible via the central stairs or elevator.",
+        "hi-IN": "CareLoop Northside Urgent & Family Care (डेमो नीति) में प्राइमरी केयर पहली मंजिल, सुइट 101–104 में स्थित है।",
+        "kn-IN": "CareLoop Northside Urgent & Family Care (ಡೆಮೋ ನೀತಿ) ನಲ್ಲಿ ಪ್ರಾಥಮಿಕ ಆರೈಕೆ 1ನೇ ಮಹಡಿ, ಸೂಟ್ 101–104 ರಲ್ಲಿದೆ."
+      },
+      "source_reference": "SYN-POL-DIR-006",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-DIR-URGENT-CARE",
+      "clinic_id": "a6f74011-a2b1-5fa5-8fc7-e428060354a3",
+      "clinic_name": "CareLoop Northside Urgent & Family Care",
+      "department": "Urgent Care",
+      "category": "directions",
+      "aliases": [
+        "where is urgent care",
+        "urgent care floor",
+        "urgent care department location"
+      ],
+      "answers": {
+        "en-IN": "At CareLoop Northside Urgent & Family Care (Synthetic Demo), Urgent Care is on the Ground Floor immediately inside the Main Entrance. Note: For life-threatening emergencies in India, call 112 immediately.",
+        "hi-IN": "CareLoop Northside Urgent & Family Care (डेमो नीति) में अर्जेंट केयर मुख्य प्रवेश द्वार के पास ग्राउंड फ्लोर पर है। ध्यान दें: जीवन के लिए खतरनाक आपातकाल में तुरंत 112 पर कॉल करें।",
+        "kn-IN": "CareLoop Northside Urgent & Family Care (ಡೆಮೋ ನೀತಿ) ನಲ್ಲಿ ಅರ್ಜೆಂಟ್ ಕೇರ್ ಮುಖ್ಯ ದ್ವಾರದ ಬಳಿ ನೆಲ ಮಹಡಿಯಲ್ಲಿದೆ. ಗಮನಿಸಿ: ತುರ್ತು ಪರಿಸ್ಥಿತಿಯಲ್ಲಿ ತಕ್ಷಣ 112 ಗೆ ಕರೆ ಮಾಡಿ."
+      },
+      "source_reference": "SYN-POL-DIR-007",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-DIR-DIAGNOSTICS-BILLING",
+      "clinic_id": "all",
+      "clinic_name": "CareLoop Demo Clinics (Central & Northside)",
+      "department": "Diagnostics",
+      "category": "directions",
+      "aliases": [
+        "where is diagnostics",
+        "where is the lab",
+        "sample collection location",
+        "where is billing desk",
+        "billing counter location"
+      ],
+      "answers": {
+        "en-IN": "Synthetic Demo Locations: At CareLoop Central, the Diagnostics Sample Collection area is on the Ground Floor East Wing and the Billing & Insurance Desk is in the Ground Floor Main Lobby. At CareLoop Northside, both the Diagnostics Counter and Billing Desk are in the Ground Floor Lobby beside Reception.",
+        "hi-IN": "डेमो स्थान: CareLoop Central में डायग्नोस्टिक्स सैंपल कलेक्शन ग्राउंड फ्लोर ईस्ट विंग में और बिलिंग व बीमा डेस्क मुख्य लॉबी में है। CareLoop Northside में दोनों काउंटर ग्राउंड फ्लोर रिसेप्शन के पास हैं।",
+        "kn-IN": "ಡೆಮೋ ಸ್ಥಳಗಳು: CareLoop Central ನಲ್ಲಿ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್ ಸ್ಯಾಂಪಲ್ ಕಲೆಕ್ಷನ್ ನೆಲ ಮಹಡಿ ಈಸ್ಟ್ ವಿಂಗ್‌ನಲ್ಲಿದೆ ಮತ್ತು ಬಿಲ್ಲಿಂಗ್ ಡೆಸ್ಕ್ ಮುಖ್ಯ ಲಾಬಿಯಲ್ಲಿದೆ. CareLoop Northside ನಲ್ಲಿ ಎರಡೂ ಕೌಂಟರ್‌ಗಳು ನೆಲ ಮಹಡಿ ರಿಸೆಪ್ಷನ್ ಪಕ್ಕದಲ್ಲಿವೆ."
+      },
+      "source_reference": "SYN-POL-DIR-008",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-VISIT-HOURS-GENERAL",
+      "clinic_id": "all",
+      "clinic_name": "CareLoop Demo Clinics (Central & Northside)",
+      "department": "General",
+      "category": "visiting_hours",
+      "aliases": [
+        "visiting hours",
+        "what are your visiting hours",
+        "hospital timings",
+        "opd hours",
+        "clinic timings",
+        "मिलने का समय",
+        "ಭೇಟಿ ಸಮಯ"
+      ],
+      "answers": {
+        "en-IN": "Synthetic Demo Policy — Visiting Hours vs. Outpatient Clinic Hours:\n• General Inpatient/Observation Visiting Hours: 10:00 AM–12:00 PM and 4:00 PM–7:00 PM IST daily (maximum 2 visitors per patient).\n• Outpatient Appointment Hours: CareLoop Central is open Mon–Fri 08:00–18:00 IST and Sat 09:00–13:00 IST (closed Sunday); CareLoop Northside is open Mon–Fri 08:00–20:00 IST and Sat–Sun 09:00–17:00 IST.",
+        "hi-IN": "डेमो नीति — मिलने का समय बनाम ओपीडी समय:\n• सामान्य विजिटिंग समय: प्रतिदिन सुबह 10:00–दोपहर 12:00 और शाम 4:00–7:00 IST (प्रति मरीज अधिकतम 2 आगंतुक)।\n• ओपीडी अपॉइंटमेंट समय: CareLoop Central सोम–शुक्र 08:00–18:00, शनि 09:00–13:00 (रविवार बंद); CareLoop Northside सोम–शुक्र 08:00–20:00, शनि–रवि 09:00–17:00 IST।",
+        "kn-IN": "ಡೆಮೋ ನೀತಿ — ಭೇಟಿ ಸಮಯ ಮತ್ತು ಓಪಿಡಿ ಸಮಯ:\n• ಸಾಮಾನ್ಯ ಭೇಟಿ ಸಮಯ: ಪ್ರತಿದಿನ ಬೆಳಿಗ್ಗೆ 10:00–ಮಧ್ಯಾಹ್ನ 12:00 ಮತ್ತು ಸಂಜೆ 4:00–7:00 IST (ಪ್ರತಿ ರೋಗಿಗೆ ಗರಿಷ್ಠ 2 ಸಂದರ್ಶಕರು).\n• ಓಪಿಡಿ ಸಮಯ: CareLoop Central ಸೋಮ–ಶುಕ್ರ 08:00–18:00, ಶನಿ 09:00–13:00 (ಭಾನುವಾರ ರಜೆ); CareLoop Northside ಸೋಮ–ಶುಕ್ರ 08:00–20:00, ಶನಿ–ಭಾನು 09:00–17:00 IST."
+      },
+      "source_reference": "SYN-POL-VIS-001",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-VISIT-WEEKEND-HOLIDAY",
+      "clinic_id": "all",
+      "clinic_name": "CareLoop Demo Clinics (Central & Northside)",
+      "department": "General",
+      "category": "visiting_hours",
+      "aliases": [
+        "weekend hours",
+        "sunday timings",
+        "holiday policy",
+        "open on saturday",
+        "open on sunday",
+        "वीकेंड समय",
+        "ವಾರಾಂತ್ಯದ ಸಮಯ"
+      ],
+      "answers": {
+        "en-IN": "Synthetic Demo Weekend & Holiday Policy: CareLoop Central is open Saturday 09:00–13:00 IST and closed on Sundays and public holidays. CareLoop Northside Urgent & Family Care is open Saturday and Sunday 09:00–17:00 IST, with reduced holiday hours (09:00–14:00 IST). For special visiting exceptions, please contact Reception.",
+        "hi-IN": "डेमो सप्ताहांत और अवकाश नीति: CareLoop Central शनिवार 09:00–13:00 IST खुला रहता है और रविवार व सार्वजनिक अवकाश पर बंद रहता है। CareLoop Northside शनिवार और रविवार 09:00–17:00 IST खुला रहता है (अवकाश पर 09:00–14:00 IST)। विशेष अपवाद के लिए रिसेप्शन से संपर्क करें।",
+        "kn-IN": "ಡೆಮೋ ವಾರಾಂತ್ಯ ಮತ್ತು ರಜಾ ನೀತಿ: CareLoop Central ಶನಿವಾರ 09:00–13:00 IST ತೆರೆದಿರುತ್ತದೆ ಮತ್ತು ಭಾನುವಾರ ಹಾಗೂ ಸಾರ್ವಜನಿಕ ರಜೆಗಳಲ್ಲಿ ಮುಚ್ಚಿರುತ್ತದೆ. CareLoop Northside ಶನಿವಾರ ಮತ್ತು ಭಾನುವಾರ 09:00–17:00 IST ತೆರೆದಿರುತ್ತದೆ. ವಿಶೇಷ ವಿನಾಯಿತಿಗಳಿಗಾಗಿ ರಿಸೆಪ್ಷನ್ ಸಂಪರ್ಕಿಸಿ."
+      },
+      "source_reference": "SYN-POL-VIS-002",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-POL-COMPANION-CHECKIN",
+      "clinic_id": "all",
+      "clinic_name": "CareLoop Demo Clinics (Central & Northside)",
+      "department": "General",
+      "category": "policies",
+      "aliases": [
+        "companion policy",
+        "can my daughter accompany me",
+        "can someone come with me",
+        "visitor policy",
+        "attendant policy",
+        "check in instructions",
+        "hospital policies",
+        "department restrictions",
+        "क्या मेरी बेटी मेरे साथ आ सकती है",
+        "ನನ್ನ ಮಗಳು ನನ್ನೊಂದಿಗೆ ಬರಬಹುದೇ"
+      ],
+      "answers": {
+        "en-IN": "Synthetic Demo Companion & Check-In Policy:\n• Companions: One family member or caregiver may accompany an outpatient during clinic visits. For Pediatrics, up to two parents/guardians are welcome. Procedure rooms and Cardiology diagnostic suites may limit entry to the patient only unless assistance is needed.\n• Check-In: Please arrive 15 minutes before your verified appointment with a photo ID and your CareLoop booking receipt. For special accessibility or exception requests, our Reception team can assist.",
+        "hi-IN": "डेमो सहयात्री और चेक-इन नीति:\n• सहयात्री: ओपीडी विजिट के दौरान एक परिजन या देखभालकर्ता साथ आ सकते हैं। बाल रोग विभाग में दो अभिभावक साथ आ सकते हैं। जांच कक्षों में विशेष सहायता के अलावा प्रवेश सीमित हो सकता है।\n• चेक-इन: कृपया अपॉइंटमेंट से 15 मिनट पहले पहचान पत्र और बुकिंग रसीद के साथ पहुंचें।",
+        "kn-IN": "ಡೆಮೋ ಜೊತೆಗಾರರು ಮತ್ತು ಚೆಕ್-ಇನ್ ನೀತಿ:\n• ಜೊತೆಗಾರರು: ಓಪಿಡಿ ಭೇಟಿಯ ಸಮಯದಲ್ಲಿ ಒಬ್ಬ ಕುಟುಂಬ ಸದಸ್ಯರು ಜೊತೆಯಲ್ಲಿ ಬರಬಹುದು. ಮಕ್ಕಳ ವಿಭಾಗದಲ್ಲಿ ಇಬ್ಬರು ಪೋಷಕರಿಗೆ ಅವಕಾಶವಿದೆ.\n• ಚೆಕ್-ಇನ್: ದಯವಿಟ್ಟು ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್‌ಗಿಂತ 15 ನಿಮಿಷ ಮುಂಚೆ ಗುರುತಿನ ಚೀಟಿ ಮತ್ತು ಬುಕಿಂಗ್ ರಶೀದಿಯೊಂದಿಗೆ ಬನ್ನಿ."
+      },
+      "source_reference": "SYN-POL-ADM-001",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-BILL-CONSULT-FEES",
+      "clinic_id": "all",
+      "clinic_name": "CareLoop Demo Clinics (Central & Northside)",
+      "department": "Billing",
+      "category": "billing",
+      "aliases": [
+        "consultation fee",
+        "how much is a primary care consultation",
+        "cardiology fee",
+        "pediatrics fee",
+        "urgent care fee",
+        "payment methods",
+        "billing desk",
+        "cost estimate",
+        "फीस कितनी है",
+        "ಶುಲ್ಕ ಎಷ್ಟು"
+      ],
+      "answers": {
+        "en-IN": "Synthetic Demo Billing Information (Indicative Demo Schedule Only):\n• Standard Outpatient Consultation Fees (Demo): Primary Care ₹500, Pediatrics ₹600, Urgent Care ₹750, Cardiology ₹900.\n• Accepted Payment Methods: UPI, Debit/Credit Cards, and Cash at the Ground Floor Billing Desk.\n• Note: Diagnostic tests, procedures, or itemized patient estimates cannot be quoted by this assistant—please contact our Billing Desk for formal cost estimates.",
+        "hi-IN": "डेमो बिलिंग जानकारी (केवल संकेतात्मक डेमो शुल्क):\n• सामान्य ओपीडी परामर्श शुल्क: प्राइमरी केयर ₹500, बाल रोग ₹600, अर्जेंट केयर ₹750, कार्डियोलॉजी ₹900।\n• भुगतान विकल्प: यूपीआई (UPI), डेबिट/क्रेडिट कार्ड और नकद (ग्राउंड फ्लोर बिलिंग डेस्क)।\n• विस्तृत या मरीज-विशिष्ट अनुमान के लिए कृपया बिलिंग डेस्क से संपर्क करें।",
+        "kn-IN": "ಡೆಮೋ ಬಿಲ್ಲಿಂಗ್ ಮಾಹಿತಿ (ಸೂಚಕ ಡೆಮೋ ದರಗಳು ಮಾತ್ರ):\n• ಓಪಿಡಿ ಸಮಾಲೋಚನೆ ಶುಲ್ಕ: ಪ್ರಾಥಮಿಕ ಆರೈಕೆ ₹500, ಮಕ್ಕಳ ವಿಭಾಗ ₹600, ಅರ್ಜೆಂಟ್ ಕೇರ್ ₹750, ಹೃದ್ರೋಗ ₹900.\n• ಪಾವತಿ ವಿಧಾನಗಳು: UPI, ಡೆಬಿಟ್/ಕ್ರೆಡಿಟ್ ಕಾರ್ಡ್ ಮತ್ತು ನಗದು (ನೆಲ ಮಹಡಿ ಬಿಲ್ಲಿಂಗ್ ಡೆಸ್ಕ್).\n• ನಿಖರ ವೆಚ್ಚದ ಅಂದಾಜಿಗಾಗಿ ದಯವಿಟ್ಟು ಬಿಲ್ಲಿಂಗ್ ಡೆಸ್ಕ್ ಸಂಪರ್ಕಿಸಿ."
+      },
+      "source_reference": "SYN-POL-BILL-001",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "BILLING",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-INS-ASSISTANCE",
+      "clinic_id": "all",
+      "clinic_name": "CareLoop Demo Clinics (Central & Northside)",
+      "department": "Billing",
+      "category": "insurance",
+      "aliases": [
+        "insurance",
+        "where can i ask about insurance",
+        "insurance pre approval",
+        "cashless insurance",
+        "reimbursement",
+        "tpa desk",
+        "बीमा जानकारी",
+        "ವಿಮೆ ಮಾಹಿತಿ"
+      ],
+      "answers": {
+        "en-IN": "Synthetic Demo Insurance Assistance: Our Insurance & TPA Assistance Desk is located beside the Ground Floor Billing Desk (Mon–Sat 09:00–17:00 IST). Please bring your policy card, government photo ID, and doctor's consultation note for pre-approval requests. This assistant cannot confirm individual policy coverage, cashless eligibility, or reimbursement approvals—our Billing & Insurance Desk staff will verify those directly.",
+        "hi-IN": "डेमो बीमा सहायता: हमारा बीमा और टीपीए सहायता डेस्क ग्राउंड फ्लोर बिलिंग डेस्क के पास है (सोम–शनि 09:00–17:00 IST)। प्री-अप्रूवल के लिए पॉलिसी कार्ड और फोटो आईडी साथ लाएं। यह सहायक व्यक्तिगत बीमा कवरेज या मंजूरी की पुष्टि नहीं कर सकता—कृपया बिलिंग व बीमा डेस्क से जांच कराएं।",
+        "kn-IN": "ಡೆಮೋ ವಿಮೆ ಸಹಾಯ: ನಮ್ಮ ವಿಮೆ ಮತ್ತು TPA ಸಹಾಯ ಡೆಸ್ಕ್ ನೆಲ ಮಹಡಿ ಬಿಲ್ಲಿಂಗ್ ಡೆಸ್ಕ್ ಪಕ್ಕದಲ್ಲಿದೆ (ಸೋಮ–ಶನಿ 09:00–17:00 IST). ಪೂರ್ವ-ಅನುಮೋದನೆಗಾಗಿ ಪಾಲಿಸಿ ಕಾರ್ಡ್ ಮತ್ತು ಗುರುತಿನ ಚೀಟಿ ತನ್ನಿ. ಈ ಸಹಾಯಕ ವೈಯಕ್ತಿಕ ವಿಮೆ ಕವರೇಜ್ ದೃಢೀಕರಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ—ದಯವಿಟ್ಟು ಬಿಲ್ಲಿಂಗ್ ಡೆಸ್ಕ್ ಸಿಬ್ಬಂದಿಯನ್ನು ಸಂಪರ್ಕಿಸಿ."
+      },
+      "source_reference": "SYN-POL-INS-001",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "BILLING",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-LAB-SAMPLE-COLLECTION",
+      "clinic_id": "all",
+      "clinic_name": "CareLoop Demo Clinics (Central & Northside)",
+      "department": "Diagnostics",
+      "category": "sample_collection",
+      "aliases": [
+        "sample collection",
+        "when can i submit a laboratory sample",
+        "lab timings",
+        "blood sample timing",
+        "diagnostics timings",
+        "सैंपल कलेक्शन समय",
+        "ಲ್ಯಾಬ್ ಸ್ಯಾಂಪಲ್ ಸಮಯ"
+      ],
+      "answers": {
+        "en-IN": "Synthetic Demo Sample Collection Timings:\n• CareLoop Central (Ground Floor East Wing): Mon–Sat 07:30–14:00 IST (closed Sunday).\n• CareLoop Northside (Ground Floor Diagnostics Counter): Daily 08:00–16:00 IST.\n• Please bring your photo ID, verified appointment receipt, and the ordering clinician's test requisition.",
+        "hi-IN": "डेमो सैंपल कलेक्शन समय:\n• CareLoop Central (ग्राउंड फ्लोर ईस्ट विंग): सोम–शनि 07:30–14:00 IST (रविवार बंद)।\n• CareLoop Northside (ग्राउंड फ्लोर डायग्नोस्टिक्स काउंटर): प्रतिदिन 08:00–16:00 IST।\n• कृपया फोटो आईडी, अपॉइंटमेंट रसीद और डॉक्टर की जांच पर्ची साथ लाएं।",
+        "kn-IN": "ಡೆಮೋ ಸ್ಯಾಂಪಲ್ ಕಲೆಕ್ಷನ್ ಸಮಯ:\n• CareLoop Central (ನೆಲ ಮಹಡಿ ಈಸ್ಟ್ ವಿಂಗ್): ಸೋಮ–ಶನಿ 07:30–14:00 IST (ಭಾನುವಾರ ರಜೆ).\n• CareLoop Northside (ನೆಲ ಮಹಡಿ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್ ಕೌಂಟರ್): ಪ್ರತಿದಿನ 08:00–16:00 IST.\n• ದಯವಿಟ್ಟು ಗುರುತಿನ ಚೀಟಿ, ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ರಶೀದಿ ಮತ್ತು ವೈದ್ಯರ ಪರೀಕ್ಷಾ ಚೀಟಿ ತನ್ನಿ."
+      },
+      "source_reference": "SYN-POL-LAB-001",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "DIAGNOSTICS",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-LAB-TEST-PREP-ADMIN",
+      "clinic_id": "all",
+      "clinic_name": "CareLoop Demo Clinics (Central & Northside)",
+      "department": "Diagnostics",
+      "category": "test_preparation",
+      "aliases": [
+        "test preparation",
+        "where can i obtain preparation instructions for my scheduled test",
+        "how to prepare for lab test",
+        "required documents for test",
+        "जांच की तैयारी",
+        "ಪರೀಕ್ಷಾ ಸಿದ್ಧತೆ"
+      ],
+      "answers": {
+        "en-IN": "Synthetic Demo Administrative Test Preparation Guidance: Please arrive 15 minutes before your diagnostics slot with a government photo ID, your appointment confirmation, and your clinician's test requisition. Specific clinical preparation instructions (such as fasting duration or medication timing) are NOT provided by this automated receptionist—please obtain reviewed instructions directly from the Diagnostics Desk or your ordering doctor.",
+        "hi-IN": "डेमो प्रशासनिक जांच तैयारी मार्गदर्शन: कृपया अपने डायग्नोस्टिक्स समय से 15 मिनट पहले फोटो आईडी, अपॉइंटमेंट पुष्टि और डॉक्टर की जांच पर्ची के साथ पहुंचें। विशेष चिकित्सीय तैयारी निर्देश (जैसे उपवास या दवाओं का समय) यह स्वचालित सहायक नहीं देता—कृपया डायग्नोस्टिक्स डेस्क या अपने डॉक्टर से पुष्टि करें।",
+        "kn-IN": "ಡೆಮೋ ಆಡಳಿತಾತ್ಮಕ ಪರೀಕ್ಷಾ ಸಿದ್ಧತೆ ಮಾರ್ಗದರ್ಶನ: ದಯವಿಟ್ಟು ನಿಮ್ಮ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್ ಸಮಯಕ್ಕಿಂತ 15 ನಿಮಿಷ ಮುಂಚೆ ಗುರುತಿನ ಚೀಟಿ, ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ರಶೀದಿ ಮತ್ತು ವೈದ್ಯರ ಚೀಟಿಯೊಂದಿಗೆ ಬನ್ನಿ. ನಿರ್ದಿಷ್ಟ ವೈದ್ಯಕೀಯ ಸಿದ್ಧತೆ ಸೂಚನೆಗಳನ್ನು (ಉಪವಾಸ ಅಥವಾ ಔಷಧಿ ಬದಲಾವಣೆ) ಈ ಸಹಾಯಕ ನೀಡುವುದಿಲ್ಲ—ದಯವಿಟ್ಟು ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್ ಡೆಸ್ಕ್ ಅಥವಾ ನಿಮ್ಮ ವೈದ್ಯರಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ."
+      },
+      "source_reference": "SYN-POL-LAB-002",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "DIAGNOSTICS",
+      "is_synthetic_demo": true
+    },
+    {
+      "entry_id": "KB-POL-WHEELCHAIR-ACCESS-EN-ONLY",
+      "clinic_id": "2c8d45f2-e33c-55db-8d2d-3d950e7f6f3b",
+      "clinic_name": "CareLoop Central Primary & Specialty Clinic",
+      "department": "General",
+      "category": "policies",
+      "aliases": [
+        "wheelchair rental",
+        "porter service",
+        "mobility assistance desk"
+      ],
+      "answers": {
+        "en-IN": "Synthetic Demo Accessibility Service: Complimentary on-site wheelchairs and porter assistance are available at Gate 1 Main Reception at CareLoop Central Primary & Specialty Clinic during clinic hours."
+      },
+      "source_reference": "SYN-POL-ACC-001",
+      "version": "2026.12.v1",
+      "review_status": "synthetic_demo_fixture",
+      "effective_date": "2026-12-01",
+      "escalation_destination": "RECEPTION",
+      "is_synthetic_demo": true
+    }
+  ]
+}

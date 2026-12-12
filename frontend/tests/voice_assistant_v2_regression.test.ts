@@ -898,3 +898,20 @@ test("Phase 1 intake accuracy: punctuated bare phones, grouped digits, excess/in
   assert.match(missingNameDobOnly, /full name and date of birth/i);
   assert.doesNotMatch(missingNameDobOnly, /phone|mobile|synthetic/i);
 });
+
+test("Phase 2 staff knowledge visibility tab is registered without unsecured editing", async () => {
+  const { STAFF_DASHBOARD_TABS, getVisibleStaffTabs } = await import(
+    "../src/utils/staffPermissions.ts"
+  );
+  assert.ok(STAFF_DASHBOARD_TABS.some((t) => t.id === "knowledge"));
+  const visible = getVisibleStaffTabs({
+    user_id: "staff-1",
+    email: "reception@careloop.local",
+    full_name: "Maya Reception",
+    role: "receptionist",
+    clinic_id: "clinic-1",
+    is_active: true,
+    permissions: ["view_appointments", "view_handoffs"],
+  });
+  assert.ok(visible.some((t) => t.id === "knowledge"));
+});

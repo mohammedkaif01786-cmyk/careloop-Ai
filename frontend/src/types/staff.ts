@@ -299,3 +299,36 @@ export interface StaffAuditListResponse {
   offset: number;
   items: RecoveryAttemptEvent[];
 }
+
+export interface StaffKnowledgeEntrySummary {
+  entry_id: string;
+  clinic_id: string;
+  clinic_name: string;
+  department: string;
+  category: string;
+  aliases: string[];
+  supported_languages: string[];
+  source_reference: string;
+  version: string;
+  review_status: string;
+  effective_date: string;
+  escalation_destination: string;
+  is_synthetic_demo: boolean;
+}
+
+export interface StaffKnowledgeCatalogResponse {
+  kb_version: string;
+  effective_date: string;
+  is_synthetic_demo: boolean;
+  review_status: string;
+  categories: string[];
+  clinics: Array<{
+    clinic_id: string;
+    clinic_key: string;
+    clinic_name: string;
+    departments: string[];
+    is_synthetic_demo: boolean;
+  }>;
+  total_entries: number;
+  entries: StaffKnowledgeEntrySummary[];
+}

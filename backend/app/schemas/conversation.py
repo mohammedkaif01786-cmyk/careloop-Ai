@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.schemas.bookings import AvailableSlotItem, BookingOperationResponse
+from app.schemas.knowledge import KnowledgeAnswerMetadata
 from app.schemas.lifecycle import (
     ActivePatientContextSummary,
     ConversationAppointmentSummaryItem,
@@ -38,6 +39,7 @@ class ConversationTurnRequest(BaseModel):
     preferred_language: Optional[str] = Field(default="en-IN", max_length=16)
     registration_data: Optional[StructuredRegistrationInput] = None
     followup_id: Optional[UUID] = None
+    clinic_id: Optional[str] = Field(default=None, max_length=80)
 
 
 class SessionStageInfo(BaseModel):
@@ -101,3 +103,4 @@ class ConversationTurnResponse(BaseModel):
     active_context: Optional[ActivePatientContextSummary] = None
     session_appointments: List[ConversationAppointmentSummaryItem] = Field(default_factory=list)
     synthetic_access_code: Optional[str] = None
+    knowledge_answer: Optional[KnowledgeAnswerMetadata] = None

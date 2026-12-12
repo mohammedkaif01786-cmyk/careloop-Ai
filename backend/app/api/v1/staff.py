@@ -16,6 +16,7 @@ from app.core.staff_auth import (
     require_staff_member,
     require_staff_permission,
 )
+from app.schemas.knowledge import StaffKnowledgeCatalogResponse
 from app.schemas.lifecycle import (
     ConsultationCompleteRequest,
     DemoReminderTriggerRequest,
@@ -61,6 +62,7 @@ from app.services.followup_service import (
     list_staff_followups,
     mark_appointment_consultation_completed,
 )
+from app.services.hospital_knowledge_service import get_staff_knowledge_catalog
 from app.services.patient_context_service import (
     issue_patient_access_credential_in_tx,
     revoke_patient_access_credential,
@@ -560,3 +562,11 @@ def trigger_demo_reminders_endpoint(
         staff_id=staff.user_id,
         run_worker_now=payload.run_worker_now,
     )
+
+
+@router.get("/knowledge", response_model=StaffKnowledgeCatalogResponse)
+def list_staff_knowledge_catalog(
+    _staff: StaffPrincipal = Depends(require_staff_member),
+) -> StaffKnowledgeCatalogResponse:
+    """Authorized read-only visibility of grounded hospital knowledge entries, versions & categories."""
+    return get_staff_knowledge_catalog()
