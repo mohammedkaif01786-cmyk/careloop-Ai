@@ -14,7 +14,11 @@ from app.integrations.brevo_email_adapter import (
     EmailSendPayload,
 )
 from app.services.email_notification_service import mask_email_address, validate_email_format
-from app.services.email_templates import render_transactional_email
+from app.services.email_templates import (
+    DEFAULT_TRUSTED_PORTAL_URL,
+    render_transactional_email,
+    resolve_trusted_portal_url,
+)
 
 
 def _sample_payload(to_email: str = "aarav.demo@example.invalid") -> EmailSendPayload:
@@ -151,3 +155,31 @@ def test_multilingual_email_templates_data_minimization_and_validation():
     with pytest.raises(HTTPException) as exc:
         validate_email_format("not-an-email")
     assert exc.value.status_code == 422
+
+
+def test_phase95_trusted_portal_url_and_responsive_html_templates():
+    # Hosted/production environments MUST enforce HTTPS and reject localhost HTTP or javascript:
+    assert resolve_trusted_portal_url("http://127.0.0.1:5173", app_env="production") == DEFAULT_TRUSTED_PORTAL_URL
+    assert resolve_trusted_portal_url("http://localhost:5173", app_env="production") == DEFAULT_TRUSTED_PORTAL_URL
+    assert resolve_trusted_portal_url("javascript:alert(1)", app_env="development") == DEFAULT_TRUSTED_PORTAL_URL
+    assert resolve_trusted_portal_url("http://127.0.0.1:5173", app_env="development") == "http://127.0.0.1:5173"
+    assert (
+        resolve_trusted_portal_url("https://careloop-ai-frontend.onrender.com/", app_env="production")
+        == "https://careloop-ai-frontend.onrender.com"
+    )
+
+    for lang in ("en-IN", "hi-IN", "kn-IN"):
+        rendered = render_transactional_email(
+            notification_type="booking_confirmed",
+            language_code=lang,
+            reference="APT-DEMO-95",
+            clinic_name="CareLoop Central Clinic",
+            slot_ist="20-12-2026 10:30 AM IST",
+            portal_url="http://127.0.0.1:5173",
+            app_env="production",
+        )
+        assert "max-width:600px" in rendered.body_html
+        assert DEFAULT_TRUSTED_PORTAL_URL in rendered.body_html
+        assert "#email-preferences" in rendered.body_html
+        assert "127.0.0.1" not in rendered.body_html
+

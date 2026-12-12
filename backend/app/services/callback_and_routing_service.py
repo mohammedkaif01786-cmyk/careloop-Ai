@@ -1044,4 +1044,38 @@ def update_staff_callback(
             )
         conn.commit()
 
+    # Phase 9.5: Best-effort staff callback assignment alert & patient callback status update email
+    try:
+        from app.core import database as _db_mod
+        if _db_mod._pool is not None:
+            from app.services.email_notification_service import (
+                enqueue_patient_email_job,
+                enqueue_staff_alert_email,
+            )
+            _detail = get_staff_callback_detail(actor, callback_id)
+            _cb = _detail.callback
+            if req.new_status == "assigned" and next_owner is not None:
+                enqueue_staff_alert_email(
+                    idempotency_key=f"email:staff_cb_assigned:{callback_id}:{next_owner}:v{_cb.version}",
+                    clinic_id=_cb.clinic_id,
+                    clinic_name=_cb.clinic_name,
+                    staff_recipient_id=next_owner,
+                    notification_type="staff_callback_assigned",
+                    reference=_cb.callback_reference,
+                    queue_label=_cb.department_queue,
+                )
+            if _cb.patient_id is not None and req.new_status in {"acknowledged", "completed", "unable_to_reach"}:
+                enqueue_patient_email_job(
+                    idempotency_key=f"email:callback_update:{callback_id}:{req.new_status}:v{_cb.version}",
+                    clinic_id=_cb.clinic_id,
+                    clinic_name=_cb.clinic_name,
+                    patient_id=_cb.patient_id,
+                    notification_type="callback_update",
+                    reference=_cb.callback_reference,
+                    language_code=_cb.preferred_language or "en-IN",
+                )
+            return _detail
+    except Exception:
+        pass
+
     return get_staff_callback_detail(actor, callback_id)

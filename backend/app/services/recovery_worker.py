@@ -1100,6 +1100,34 @@ def run_recovery_sweep(
         except Exception as exc:
             _log_worker_event("sla_sweep_error", worker_id=cfg.worker_id, failure_code=type(exc).__name__)
 
+    # Phase 9.5: Crash-recover missing transactional emails, then dispatch due email jobs
+    try:
+        from app.services.email_notification_service import (
+            dispatch_due_email_jobs,
+            reconcile_missing_transactional_emails,
+        )
+
+        rec_emails = reconcile_missing_transactional_emails(limit=cfg.batch_size)
+        if rec_emails > 0:
+            _log_worker_event(
+                "email_reconcile_sweep",
+                worker_id=cfg.worker_id,
+                outcome=f"reconciled={rec_emails}",
+            )
+
+        email_res = dispatch_due_email_jobs(limit=cfg.batch_size)
+        if email_res.claimed > 0:
+            _log_worker_event(
+                "email_dispatch_sweep",
+                worker_id=cfg.worker_id,
+                outcome=(
+                    f"claimed={email_res.claimed},accepted={email_res.provider_accepted},"
+                    f"suppressed={email_res.suppressed},failed={email_res.failed},uncertain={email_res.uncertain}"
+                ),
+            )
+    except Exception as exc:
+        _log_worker_event("email_dispatch_error", worker_id=cfg.worker_id, failure_code=type(exc).__name__)
+
     summary.duration_ms = round((time.perf_counter() - t0) * 1000, 1)
     return summary
 

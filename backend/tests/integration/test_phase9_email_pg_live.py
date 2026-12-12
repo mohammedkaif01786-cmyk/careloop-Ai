@@ -32,6 +32,7 @@ from app.services.email_notification_service import (
     enqueue_revisit_email_reminders,
     enqueue_staff_alert_email,
     list_staff_email_notifications,
+    reconcile_missing_transactional_emails,
     suppress_obsolete_appointment_emails,
     suppress_obsolete_followup_emails,
     update_patient_email_preferences,
@@ -488,3 +489,59 @@ def test_phase9_email_lifecycle_all_12_scenarios(isolated_pg_pool):
                 """
             )
             assert cur.fetchone()["cnt"] == 0
+
+    # Phase 9.5 Hardening: Live dispatch guard suppresses reminder if appointment was cancelled concurrently
+    update_patient_email_preferences(
+        session={"consent_status": "granted", "patient_id": patient_id},
+        req=PatientEmailPreferencesUpdateRequest(email=patient_email, appointment_email_opt_in=True),
+    )
+    with db_mod.get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE appointments SET status = 'cancelled' WHERE id = %s", (str(appt_id),))
+        conn.commit()
+    stale_rem_job = enqueue_patient_email_job(
+        patient_id=patient_id,
+        clinic_id=clinic_a_id,
+        notification_type="appointment_reminder",
+        idempotency_key=f"email:cancelled_race:{uuid4().hex[:8]}",
+        reference="APT-RACE-1",
+        clinic_name=clinics[0]["name"],
+        language_code="en-IN",
+        related_appointment_id=appt_id,
+        scheduled_for=datetime.now(timezone.utc) - timedelta(minutes=1),
+    )
+    assert stale_rem_job is not None
+    dispatch_due_email_jobs(provider=adapter_ok, limit=10)
+    with db_mod.get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT status, suppression_reason FROM email_notification_jobs WHERE id = %s",
+                (str(stale_rem_job),),
+            )
+            race_row = cur.fetchone()
+            assert race_row["status"] == "suppressed"
+            assert race_row["suppression_reason"] == "appointment_no_longer_confirmed"
+
+    # Phase 9.5 Hardening: Crash-after-commit recovery reconciles verified booking missing an email job
+    from app.services.session_service import create_patient_session
+
+    crash_op_id = uuid4()
+    crash_sess_id = create_patient_session(channel="text").session_id
+    with db_mod.get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO verified_actions (
+                    operation_id, session_id, action_type, proposed_payload, normalized_payload,
+                    status, resulting_appointment_id, target_patient_id, post_commit_verified_at
+                )
+                VALUES (%s, %s, 'book_appointment', '{}'::jsonb, '{"slot_label_ist": "20-12-2026 10:00 AM IST"}'::jsonb,
+                        'verified', %s, %s, now())
+                """,
+                (str(crash_op_id), str(crash_sess_id), str(appt_id), str(patient_id)),
+            )
+        conn.commit()
+    recovered_cnt = reconcile_missing_transactional_emails(limit=10)
+    assert recovered_cnt >= 1
+    # Running again must NOT duplicate
+    assert reconcile_missing_transactional_emails(limit=10) == 0

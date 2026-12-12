@@ -9,7 +9,10 @@ This guide explains how to safely configure and test real transactional emails u
 - **Disabled by default:** `EMAIL_ENABLED=false` prevents any outbound email calls.
 - **Test-mode allowlist:** When `EMAIL_TEST_MODE=true`, CareLoop suppresses any recipient not explicitly listed in `EMAIL_ALLOWED_RECIPIENTS`.
 - **Backend-only credentials:** `BREVO_API_KEY` is read exclusively by the FastAPI backend / worker. Never place it in `VITE_*` variables, frontend code, logs, or Git.
+- **Trusted portal URLs:** In hosted/production environments (`APP_ENV != development`), CareLoop enforces `https://` for `PORTAL_BASE_URL` and rejects `http://localhost`, `http://127.0.0.1`, or non-HTTP(S) schemes.
 - **Truthful delivery status:** A Brevo HTTP `201` response is recorded as `provider_accepted` (with Brevo's `messageId`), never as confirmed `delivered` until delivery webhooks are configured.
+- **Unsubscribe & preference management:** Every patient email includes a localized preference management link (`{PORTAL_BASE_URL}/?tab=preferences#email-preferences`) backed by `PATCH /api/v1/sessions/{session_id}/email-preferences`, which updates `patient_notification_preferences` and immediately suppresses pending reminder jobs.
+- **Automated cloud execution:** See `docs/CLOUD_SCHEDULER_PLAN.md` for running scheduled reminders and crash-recovery sweeps without requiring a local laptop.
 
 ---
 

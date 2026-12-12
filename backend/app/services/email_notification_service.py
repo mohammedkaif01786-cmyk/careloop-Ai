@@ -225,6 +225,7 @@ def enqueue_patient_email_job(
                 clinic_name=clinic_name,
                 portal_url=settings.portal_base_url,
                 slot_ist=slot_ist,
+                app_env=settings.app_env,
             )
 
             cur.execute(
@@ -384,6 +385,7 @@ def enqueue_staff_alert_email(
                 clinic_name=clinic_name,
                 portal_url=settings.portal_base_url,
                 queue_label=queue_label,
+                app_env=settings.app_env,
             )
             cur.execute(
                 """
@@ -419,6 +421,57 @@ def enqueue_staff_alert_email(
             inserted = cur.fetchone()
         conn.commit()
     return inserted["id"] if inserted else None
+
+
+def enqueue_clinic_staff_alert_emails(
+    *,
+    idempotency_prefix: str,
+    clinic_id: Optional[UUID],
+    clinic_name: str,
+    notification_type: str,
+    reference: str,
+    queue_label: str = "Reception",
+    roles: tuple[str, ...] = ("supervisor", "admin", "receptionist"),
+    related_operation_id: Optional[UUID] = None,
+) -> List[UUID]:
+    """Enqueue operational alert emails to active verified staff members in the target clinic."""
+    if clinic_id is None:
+        return []
+    staff_ids: List[UUID] = []
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT user_id
+                FROM staff_profiles
+                WHERE is_active = true
+                  AND (clinic_id = %s OR clinic_id IS NULL)
+                  AND role::text = ANY(%s)
+                  AND email IS NOT NULL
+                LIMIT 5
+                """,
+                (str(clinic_id), list(roles)),
+            )
+            for row in cur.fetchall():
+                staff_ids.append(UUID(str(row["user_id"])))
+    created: List[UUID] = []
+    for sid in staff_ids:
+        try:
+            jid = enqueue_staff_alert_email(
+                idempotency_key=f"{idempotency_prefix}:{sid}",
+                clinic_id=clinic_id,
+                clinic_name=clinic_name,
+                staff_recipient_id=sid,
+                notification_type=notification_type,
+                reference=reference,
+                queue_label=queue_label,
+                related_operation_id=related_operation_id,
+            )
+            if jid is not None:
+                created.append(jid)
+        except Exception:
+            continue
+    return created
 
 
 def dispatch_due_email_jobs(
@@ -505,6 +558,52 @@ def dispatch_due_email_jobs(
             summary.suppressed += 1
             continue
 
+        # Phase 9.5 Hardening: Re-verify live appointment & follow-up state at dispatch time
+        # Prevents a cancelled appointment or closed follow-up from dispatching a reminder under concurrent worker races.
+        stale_reason: Optional[str] = None
+        if j["notification_type"] == "appointment_reminder" and j.get("related_appointment_id"):
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT status FROM appointments WHERE id = %s",
+                        (str(j["related_appointment_id"]),),
+                    )
+                    arow = cur.fetchone()
+                    if not arow or arow.get("status") != "confirmed":
+                        stale_reason = "appointment_no_longer_confirmed"
+        elif str(j["notification_type"]).startswith("revisit_reminder_") and j.get("related_followup_id"):
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT status FROM patient_followups WHERE id = %s",
+                        (str(j["related_followup_id"]),),
+                    )
+                    frow = cur.fetchone()
+                    if not frow or frow.get("status") in {"booked", "completed", "cancelled"}:
+                        stale_reason = "followup_no_longer_open"
+
+        if stale_reason:
+            with get_db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE email_notification_jobs
+                        SET status = 'suppressed', suppression_reason = %s, updated_at = now()
+                        WHERE id = %s
+                        """,
+                        (stale_reason, str(job_id)),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO email_notification_attempts (job_id, attempt_number, provider_name, outcome_status, error_code, error_detail)
+                        VALUES (%s, %s, %s, 'suppressed', %s, 'Suppressed at dispatch time after live entity status re-check.')
+                        """,
+                        (str(job_id), attempt_num, adapter.provider_name, stale_reason),
+                    )
+                conn.commit()
+            summary.suppressed += 1
+            continue
+
         res = adapter.send_email(
             EmailSendPayload(
                 to_email=j["recipient_email"],
@@ -581,6 +680,71 @@ def dispatch_due_email_jobs(
             summary.failed += 1
 
     return summary
+
+
+def reconcile_missing_transactional_emails(limit: int = 20) -> int:
+    """Durable crash-recovery sweep for verified operations that committed before email enqueueing.
+
+    Finds recently verified booking/reschedule/cancel operations (within 24h) that have no
+    matching email_notification_jobs row yet, and idempotently enqueues them using the exact
+    same deterministic idempotency_key (`email:{ntype}:{operation_id}`).
+    """
+    action_to_notif = {
+        "book_appointment": "booking_confirmed",
+        "reschedule_appointment": "booking_rescheduled",
+        "cancel_appointment": "booking_cancelled",
+    }
+    recovered = 0
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT va.operation_id, va.action_type, va.resulting_appointment_id,
+                       va.target_appointment_id, va.target_patient_id, va.normalized_payload,
+                       a.patient_id AS appt_patient_id, a.clinic_id AS appt_clinic_id,
+                       c.name AS clinic_name
+                FROM verified_actions va
+                LEFT JOIN appointments a
+                       ON a.id = COALESCE(va.resulting_appointment_id, va.target_appointment_id)
+                LEFT JOIN clinics c ON c.id = a.clinic_id
+                LEFT JOIN email_notification_jobs ej
+                       ON ej.related_operation_id = va.operation_id
+                      AND ej.notification_type IN ('booking_confirmed', 'booking_rescheduled', 'booking_cancelled')
+                WHERE va.status = 'verified'
+                  AND va.action_type IN ('book_appointment', 'reschedule_appointment', 'cancel_appointment')
+                  AND va.post_commit_verified_at >= now() - interval '24 hours'
+                  AND ej.id IS NULL
+                ORDER BY va.post_commit_verified_at ASC
+                LIMIT %s
+                """,
+                (max(1, min(limit, 50)),),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+
+    for row in rows:
+        ntype = action_to_notif.get(row["action_type"])
+        pat_id = row.get("appt_patient_id") or row.get("target_patient_id")
+        appt_id = row.get("resulting_appointment_id") or row.get("target_appointment_id")
+        if not ntype or not pat_id:
+            continue
+        np = row.get("normalized_payload") or {}
+        ref = f"APT-{str(appt_id)[:8].upper()}" if appt_id else f"OP-{str(row['operation_id'])[:8].upper()}"
+        slot_ist = str(np.get("slot_label_ist") or np.get("replacement_slot_label_ist") or "")
+        jid = enqueue_patient_email_job(
+            idempotency_key=f"email:{ntype}:{row['operation_id']}",
+            clinic_id=row.get("appt_clinic_id"),
+            clinic_name=str(row.get("clinic_name") or np.get("clinic_name") or "CareLoop Demo Clinic"),
+            patient_id=UUID(str(pat_id)),
+            notification_type=ntype,
+            reference=ref,
+            language_code="en-IN",
+            related_operation_id=row["operation_id"],
+            related_appointment_id=appt_id,
+            slot_ist=slot_ist,
+        )
+        if jid is not None:
+            recovered += 1
+    return recovered
 
 
 def list_staff_email_notifications(

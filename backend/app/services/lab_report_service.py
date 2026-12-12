@@ -421,6 +421,26 @@ def update_staff_lab_report_status(
             )
         conn.commit()
 
+    # Phase 9.5: Best-effort privacy-minimized lab report ready email (no measurements or diagnoses)
+    if req.new_status == "ready" and prev_status != "ready":
+        try:
+            from app.core import database as _db_mod
+            if _db_mod._pool is not None:
+                from app.services.email_notification_service import enqueue_patient_email_job
+                _detail = get_staff_lab_report_detail(actor, report_id)
+                enqueue_patient_email_job(
+                    idempotency_key=f"email:lab_report_ready:{report_id}",
+                    clinic_id=_detail.report.clinic_id,
+                    clinic_name=_detail.report.clinic_name,
+                    patient_id=_detail.report.patient_id,
+                    notification_type="lab_report_ready",
+                    reference=_detail.report.report_reference,
+                    language_code="en-IN",
+                )
+                return _detail
+        except Exception:
+            pass
+
     return get_staff_lab_report_detail(actor, report_id)
 
 

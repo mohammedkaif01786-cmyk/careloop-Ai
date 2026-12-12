@@ -55,6 +55,7 @@ def compute_sla_flags(ticket: Dict[str, Any], now_utc: Optional[datetime] = None
 def evaluate_sla_overdue_sweep(*, actor_id: str = "sla_monitor", batch_size: int = 50) -> SlaSweepResult:
     """Detect and idempotently escalate overdue open/unacknowledged and active unresolved tickets."""
     result = SlaSweepResult()
+    escalated_for_alerts: list[Dict[str, Any]] = []
     now_utc = datetime.now(timezone.utc)
 
     with get_db_connection() as conn:
@@ -123,6 +124,15 @@ def evaluate_sla_overdue_sweep(*, actor_id: str = "sla_monitor", batch_size: int
                 else:
                     result.resolution_escalated += 1
 
+                escalated_for_alerts.append(
+                    {
+                        "ticket_id": ticket_id,
+                        "clinic_id": row.get("clinic_id"),
+                        "new_level": new_level,
+                        "operation_id": row.get("operation_id"),
+                    }
+                )
+
                 cur.execute(
                     """
                     INSERT INTO handoff_ownership_history (
@@ -162,6 +172,38 @@ def evaluate_sla_overdue_sweep(*, actor_id: str = "sla_monitor", batch_size: int
                     clinic_id=row.get("clinic_id"),
                 )
         conn.commit()
+
+    # Phase 9.5: Best-effort staff SLA overdue & supervisor escalation email alerts
+    if escalated_for_alerts:
+        try:
+            from app.core import database as _db_mod
+            if _db_mod._pool is not None:
+                from app.services.email_notification_service import enqueue_clinic_staff_alert_emails
+                for item in escalated_for_alerts:
+                    cid = item.get("clinic_id")
+                    if cid is None:
+                        continue
+                    cname = "CareLoop Demo Clinic"
+                    with get_db_connection() as _c:
+                        with _c.cursor() as _cur:
+                            _cur.execute("SELECT name FROM clinics WHERE id = %s", (str(cid),))
+                            _crow = _cur.fetchone()
+                            if _crow and _crow.get("name"):
+                                cname = _crow["name"]
+                    ntype = "staff_sla_overdue" if item["new_level"] == 1 else "staff_supervisor_escalation"
+                    enqueue_clinic_staff_alert_emails(
+                        idempotency_prefix=f"email:{ntype}:{item['ticket_id']}:lvl{item['new_level']}",
+                        clinic_id=UUID(str(cid)),
+                        clinic_name=cname,
+                        notification_type=ntype,
+                        reference=f"HO-{str(item['ticket_id'])[:8].upper()}",
+                        queue_label="Supervisor Escalation" if item["new_level"] >= 2 else "SLA Overdue Queue",
+                        roles=("supervisor", "admin"),
+                        related_operation_id=item.get("operation_id"),
+                    )
+        except Exception:
+            pass
+
     return result
 
 

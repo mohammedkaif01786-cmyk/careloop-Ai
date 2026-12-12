@@ -351,6 +351,31 @@ def create_followup_instruction(
         )
         conn.commit()
 
+    # Phase 9.5: Best-effort clinician-authored revisit email reminder scheduling (3d, 1d, due date)
+    if req.enable_reminders and rec_date is not None:
+        try:
+            from app.core import database as _db_mod
+            if _db_mod._pool is not None:
+                from app.services.email_notification_service import enqueue_revisit_email_reminders
+                _clinic_name = "CareLoop Demo Clinic"
+                with get_db_connection() as _c:
+                    with _c.cursor() as _cur:
+                        _cur.execute("SELECT name FROM clinics WHERE id = %s", (str(appt["clinic_id"]),))
+                        _crow = _cur.fetchone()
+                        if _crow and _crow.get("name"):
+                            _clinic_name = _crow["name"]
+                enqueue_revisit_email_reminders(
+                    followup_id=followup_id,
+                    clinic_id=appt["clinic_id"],
+                    clinic_name=_clinic_name,
+                    patient_id=appt["patient_id"],
+                    recommended_date_ist=rec_date,
+                    reference=f"FUP-{str(followup_id)[:8].upper()}",
+                    language_code="en-IN",
+                )
+        except Exception:
+            pass
+
     return get_followup_by_id(followup_id)
 
 
@@ -475,6 +500,19 @@ def amend_followup_instruction(
             },
         )
         conn.commit()
+
+    # Phase 9.5: Suppress obsolete revisit emails if cancelled or date changed
+    if new_status == "cancelled" or (new_rec_date is not None and new_rec_date != fu.get("recommended_date_ist")):
+        try:
+            from app.core import database as _db_mod
+            if _db_mod._pool is not None:
+                from app.services.email_notification_service import suppress_obsolete_followup_emails
+                suppress_obsolete_followup_emails(
+                    followup_id,
+                    "followup_cancelled" if new_status == "cancelled" else "followup_amended",
+                )
+        except Exception:
+            pass
 
     return get_followup_by_id(followup_id)
 

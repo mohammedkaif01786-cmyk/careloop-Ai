@@ -794,6 +794,7 @@ def _independent_modification_readback(operation_id: UUID) -> Optional[Dict[str,
                 SELECT e.operation_id, e.appointment_id, e.patient_id, e.action_type,
                        e.before_version, e.after_version, e.before_status, e.after_status,
                        e.before_slot_start, e.before_slot_end, e.after_slot_start, e.after_slot_end,
+                       e.before_clinic_id, e.after_clinic_id,
                        e.reason,
                        p.full_name AS provider_name,
                        c.name AS clinic_name
@@ -1426,6 +1427,76 @@ def confirm_and_execute_modification(
                 (scoped_key, f"bookings/{expected_action_type}", req_hash, str(operation_id), json.dumps(res.model_dump(mode="json"))),
             )
         fin_conn.commit()
+
+    # Phase 9.5: Best-effort post-commit transactional email enqueue & stale reminder suppression
+    try:
+        from app.core import database as _db_mod
+        if _db_mod._pool is not None:
+            from app.services.email_notification_service import (
+                enqueue_patient_email_job,
+                suppress_obsolete_appointment_emails,
+            )
+            _pat_id = UUID(str(ev["patient_id"]))
+            _raw_cid = ev.get("after_clinic_id") or ev.get("before_clinic_id")
+            _clinic_id = UUID(str(_raw_cid)) if _raw_cid else None
+            _lang = str((session.get("collected_slots") or {}).get("preferred_language") or "en-IN")
+            _use_rep = bool(session.get("patient_id") and str(session["patient_id"]) != str(_pat_id))
+            _ref = f"APT-{str(ev['appointment_id'])[:8].upper()}"
+            _clinic_name = str(
+                ev.get("clinic_name")
+                or getattr(res, "clinic_name", None)
+                or "CareLoop Demo Clinic"
+            )
+            _slot_label = str(getattr(res, "after_slot_label_ist", None) or "")
+            if expected_action_type == "reschedule_appointment":
+                suppress_obsolete_appointment_emails(ev["appointment_id"], "appointment_rescheduled")
+                enqueue_patient_email_job(
+                    idempotency_key=f"email:booking_rescheduled:{operation_id}",
+                    clinic_id=_clinic_id,
+                    clinic_name=_clinic_name,
+                    patient_id=_pat_id,
+                    notification_type="booking_rescheduled",
+                    reference=_ref,
+                    language_code=_lang,
+                    related_operation_id=operation_id,
+                    related_appointment_id=ev["appointment_id"],
+                    slot_ist=_slot_label,
+                    use_family_representative=_use_rep,
+                )
+                if isinstance(ev.get("after_slot_start"), datetime):
+                    _rem_at = ev["after_slot_start"] - timedelta(hours=2)
+                    if _rem_at > datetime.now(timezone.utc):
+                        enqueue_patient_email_job(
+                            idempotency_key=f"email:appointment_reminder:{ev['appointment_id']}:v{ev['after_version']}",
+                            clinic_id=_clinic_id,
+                            clinic_name=_clinic_name,
+                            patient_id=_pat_id,
+                            notification_type="appointment_reminder",
+                            reference=_ref,
+                            language_code=_lang,
+                            related_operation_id=operation_id,
+                            related_appointment_id=ev["appointment_id"],
+                            slot_ist=_slot_label,
+                            scheduled_for=_rem_at,
+                            use_family_representative=_use_rep,
+                        )
+            else:
+                suppress_obsolete_appointment_emails(ev["appointment_id"], "appointment_cancelled")
+                enqueue_patient_email_job(
+                    idempotency_key=f"email:booking_cancelled:{operation_id}",
+                    clinic_id=_clinic_id,
+                    clinic_name=_clinic_name,
+                    patient_id=_pat_id,
+                    notification_type="booking_cancelled",
+                    reference=_ref,
+                    language_code=_lang,
+                    related_operation_id=operation_id,
+                    related_appointment_id=ev["appointment_id"],
+                    use_family_representative=_use_rep,
+                )
+    except Exception:
+        pass
+
     return res
 
 

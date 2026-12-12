@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 from uuid import UUID
 
@@ -1098,5 +1098,62 @@ def confirm_and_execute_booking(
             metadata={"operation_id": str(operation_id)},
         )
         fin_conn.commit()
+
+    # Phase 9.5: Best-effort post-commit transactional email enqueueing (never rolls back verified booking)
+    try:
+        from app.core import database as _db_mod
+        if _db_mod._pool is not None:
+            from app.services.email_notification_service import (
+                enqueue_patient_email_job,
+                suppress_obsolete_followup_emails,
+            )
+            _pat_id = UUID(str(verified_appt["patient_id"]))
+            _clinic_id = UUID(str(verified_appt["clinic_id"])) if verified_appt.get("clinic_id") else None
+            _lang = str((session.get("collected_slots") or {}).get("preferred_language") or "en-IN")
+            _use_rep = bool(session.get("patient_id") and str(session["patient_id"]) != str(_pat_id))
+            _ref = f"APT-{str(verified_appt['id'])[:8].upper()}"
+            _clinic_name = str(np.get("clinic_name") or "CareLoop Demo Clinic")
+            _slot_ist = str(np.get("slot_label_ist") or "")
+            enqueue_patient_email_job(
+                idempotency_key=f"email:booking_confirmed:{operation_id}",
+                clinic_id=_clinic_id,
+                clinic_name=_clinic_name,
+                patient_id=_pat_id,
+                notification_type="booking_confirmed",
+                reference=_ref,
+                language_code=_lang,
+                related_operation_id=operation_id,
+                related_appointment_id=verified_appt["id"],
+                slot_ist=_slot_ist,
+                use_family_representative=_use_rep,
+            )
+            _slot_start = verified_appt.get("slot_start")
+            if isinstance(_slot_start, str):
+                try:
+                    _slot_start = datetime.fromisoformat(_slot_start)
+                except ValueError:
+                    _slot_start = None
+            if isinstance(_slot_start, datetime):
+                _rem_at = _slot_start - timedelta(hours=2)
+                if _rem_at > datetime.now(timezone.utc):
+                    enqueue_patient_email_job(
+                        idempotency_key=f"email:appointment_reminder:{verified_appt['id']}:v1",
+                        clinic_id=_clinic_id,
+                        clinic_name=_clinic_name,
+                        patient_id=_pat_id,
+                        notification_type="appointment_reminder",
+                        reference=_ref,
+                        language_code=_lang,
+                        related_operation_id=operation_id,
+                        related_appointment_id=verified_appt["id"],
+                        slot_ist=_slot_ist,
+                        scheduled_for=_rem_at,
+                        use_family_representative=_use_rep,
+                    )
+            _fup_id = action.get("followup_id") or np.get("followup_id")
+            if _fup_id:
+                suppress_obsolete_followup_emails(UUID(str(_fup_id)), "followup_rebooked")
+    except Exception:
+        pass
 
     return verified_resp

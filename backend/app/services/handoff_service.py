@@ -325,7 +325,6 @@ def create_handoff_ticket(
                 ),
             )
             conn.commit()
-            return ticket_res
     except Exception as exc:
         return HandoffTicketResult(
             delivery_state=TicketDeliveryState.TICKET_PERSISTENCE_FAILED,
@@ -340,6 +339,39 @@ def create_handoff_ticket(
                 "Do not assume staff have been notified."
             ),
         )
+
+    # Phase 9.5: Best-effort staff handoff email alert for clinic staff (outside commit tx)
+    if ticket_res.persisted and not ticket_res.reused_existing and ticket_res.ticket_id is not None:
+        try:
+            from app.core import database as _db_mod
+            if _db_mod._pool is not None:
+                from app.services.email_notification_service import enqueue_clinic_staff_alert_emails
+                _cid = (
+                    UUID(str(redacted_context["clinic_id"]))
+                    if redacted_context.get("clinic_id")
+                    else None
+                )
+                _cname = "CareLoop Demo Clinic"
+                if _cid is not None:
+                    with get_db_connection() as _c:
+                        with _c.cursor() as _cur:
+                            _cur.execute("SELECT name FROM clinics WHERE id = %s", (str(_cid),))
+                            _crow = _cur.fetchone()
+                            if _crow and _crow.get("name"):
+                                _cname = _crow["name"]
+                enqueue_clinic_staff_alert_emails(
+                    idempotency_prefix=f"email:staff_handoff:{ticket_res.ticket_id}",
+                    clinic_id=_cid,
+                    clinic_name=_cname,
+                    notification_type="staff_urgent_handoff",
+                    reference=f"HO-{str(ticket_res.ticket_id)[:8].upper()}",
+                    queue_label=destination_queue.value,
+                    related_operation_id=operation_id,
+                )
+        except Exception:
+            pass
+
+    return ticket_res
 
 
 def _status_message_for_state(
