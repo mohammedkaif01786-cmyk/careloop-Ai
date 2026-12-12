@@ -1,23 +1,21 @@
-# CareLoop AI — Frontdesk Alignment V2: Phase 3 Implementation Report (Unverified DB Candidate)
+# CareLoop AI — Frontdesk Alignment V2: Phase 3 Verification Report (Database Verification Complete)
 
 - **Project**: CareLoop AI (Team Crimson Codex — CODERED '26, Cassette Labs Track)
 - **Active Branch**: `feature/frontdesk-alignment-v2`
-- **Previous Phase 2 Commit**: `fe5f5e6`
+- **Previous Phase 3 Candidate Commit**: `510a56e`
 - **Preserved Checkpoints**: `hotfix/mobile-stt` (`d0cf857`), `release/codered-round2` (`51c8893`), frozen tag `codered26-round2-mvp` (`51c8893`)
-- **Release Readiness**: **UNVERIFIED CANDIDATE** — Backend unit, frontend unit, TypeScript, Vite production build, secret scan, and Playwright browser QA all **PASSED**, while **genuine PostgreSQL transaction & concurrency acceptance tests remain BLOCKED/PENDING** because the local Windows PostgreSQL 17 folder contains only `bin/` (`share/postgres.bki` and server `lib/` are absent, and Docker is not installed). Neither existing database was modified.
+- **Database Verification Status**: **COMPLETE (22/22 Genuine PostgreSQL 17.12 Scenarios PASSED)** on isolated disposable cluster `careloop_frontdesk_v2_test` (`127.0.0.1:55432`). Neither existing database (local dev or cloud demo `yoiuazoqofwsgnfieefr`) was modified.
 
 ---
 
-## 1. Disposable Database Setup & Target Verification (Blocker Report)
+## 1. Disposable Database Setup & Target Verification
 
-- **Inspection Result**:
-  - `%LOCALAPPDATA%\Programs\PostgreSQL\17\bin` contains client/server executables (`initdb.exe`, `pg_ctl.exe`, `postgres.exe`, `psql.exe`), **but** `%LOCALAPPDATA%\Programs\PostgreSQL\17` contains ONLY `bin\` (missing `share\postgres.bki` and server `lib\` modules such as `btree_gist.dll` / `pgcrypto.dll`).
-  - `initdb.exe` failed cleanly with: `initdb: error: file "C:/Users/moham/AppData/Local/Programs/PostgreSQL/17/share/postgres.bki" does not exist`.
-  - `C:\Program Files\PostgreSQL` does not exist and `docker` is not installed.
-- **Target Protection Verified**: Zero contact with local dev DB or cloud demo DB (`yoiuazoqofwsgnfieefr`); root `.env` untouched (`2026-12-09T00:23:18.7593592+05:30`).
-- **Smallest Safe Setup Procedure to Unblock Live PostgreSQL Acceptance**:
-  1. Download the official EDB PostgreSQL 17 Windows x86-64 binaries zip (or installer) and extract `share\` and `lib\` alongside `%LOCALAPPDATA%\Programs\PostgreSQL\17\bin` (or install PostgreSQL 17 locally).
-  2. Run the fail-closed disposable cluster verification script against `careloop_frontdesk_v2_test` on `127.0.0.1:55432` to execute migrations `001`–`009`, seed synthetic data, and run all 22 live PostgreSQL concurrency, recovery, and RLS tests.
+- **Official Distribution Verified**: Extracted `postgresql-17.12-4-windows-x64-binaries.zip` (386,261,230 bytes) into isolated `%LOCALAPPDATA%\CareLoop\postgresql-test-server\pgsql`. Authenticode signature verified `Valid` (`CN=EnterpriseDB Corporation`); `postgres (PostgreSQL) 17.12`. Existing `%LOCALAPPDATA%\Programs\PostgreSQL\17` runtime untouched.
+- **Isolated Cluster**: Initialized in separate `%LOCALAPPDATA%\CareLoop\postgresql-test-data` with ephemeral `scram-sha-256` credentials, `listen_addresses = '127.0.0.1'`, `port = 55432`, database `careloop_frontdesk_v2_test`.
+- **Reusable Manager & Fail-Closed Guard**: Implemented in `backend/scripts/local_test_postgres.py` (uses `DEVNULL` for `pg_ctl` pipes on Windows + `pg_isready` readiness check + bounded timeouts). `assert_disposable_local_test_db` verifies loopback host, port `55432`, `current_database() == 'careloop_frontdesk_v2_test'`, exact isolated `data_directory`, and rejects any Supabase/cloud target.
+- **Local PG vs. Hosted Supabase Differences**: Disposable cluster creates minimal `anon` and `authenticated` roles plus `auth.uid()` stub so migrations `003`, `005`, `006`, `007`, `008`, and `009` execute verbatim.
+- **Migration 001–009 & Seed Verification (`local_test_postgres.py verify`)**: **PASS** (`clinics=2`, `schedules=640`, `seeded_appointments=5`, `seeded_appointments_v1=5`, `009` re-applied idempotently, `rls_enabled_on_mod_events=true`, `anon_select_denied=true`, `authenticated_insert_denied=true`).
+- **Existing Environments Preserved**: Root `.env` untouched (`2026-12-09T00:23:18.7593592+05:30`); zero contact with local dev DB or cloud demo DB.
 
 ---
 
@@ -86,7 +84,7 @@
 | Frontend Production Bundle Secret Scan | **PASS** | `DIST_SECRET_HITS=0` |
 | Desktop Browser QA (Playwright + Stateless Mock) | **PASS** | `continuous=True, meter_active=True, transcript_editable=True, zero_errors=True` |
 | Simulated Android Mobile QA (Playwright + Stateless Mock) | **PASS** | `continuous=False, zero_mic_contention=True, watchdog_fallback_to_pulse=True, stt_200=True, editable_before_send=True, zero_errors=True` |
-| **Live Disposable PostgreSQL Transaction Tests (22 scenarios)** | **BLOCKED / PENDING** | Local PG 17 missing `share/postgres.bki` & server `lib/` (zero touch to dev/cloud DBs) |
+| **Live Disposable PostgreSQL 17.12 Transaction Tests (22 scenarios)** | **PASS** | **3 multi-scenario tests / 22 scenarios passed, 0 failed, 0 skipped** (`6.78s`, `test_phase3_modifications_pg_live.py`, real concurrent connections via `ThreadPoolExecutor`) |
 | **Physical Device Voice Testing** | **PENDING** | User hardware acceptance pending |
 
 ---
@@ -101,7 +99,7 @@
 
 ## 9. Remaining Limitations & Readiness for Phase 4
 
-- **Live PostgreSQL Concurrency & Constraint Acceptance**: Blocked until a complete local PostgreSQL 17 server (with `share/` + `lib/`) or Docker is available for disposable DB `careloop_frontdesk_v2_test`.
-- **Cloud Database Migration**: `009_appointment_modifications.sql` has **NOT** been applied to local dev DB or cloud demo DB (`yoiuazoqofwsgnfieefr`).
+- **Live PostgreSQL 17.12 Concurrency, Recovery & RLS Acceptance**: **COMPLETE (22/22 PASSED)** on isolated disposable `careloop_frontdesk_v2_test`.
+- **Cloud Database Migration**: `009_appointment_modifications.sql` has **NOT** been applied to local dev DB or cloud demo DB (`yoiuazoqofwsgnfieefr`) — requires separate explicit approval before production/cloud rollout.
 - **Physical Mobile & Desktop Microphone Testing**: Remains **PENDING**.
-- **Local Checkpoint**: Committed locally on `feature/frontdesk-alignment-v2` as an **unverified candidate** (not pushed, not deployed). Stopped before Phase 4 and before any cloud database migration.
+- **Readiness for Phase 4**: Phase 3 database verification is complete and committed locally on `feature/frontdesk-alignment-v2` (not pushed, not deployed). Ready for Phase 4 upon approval.
