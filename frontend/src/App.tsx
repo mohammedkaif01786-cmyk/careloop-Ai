@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { careloopApi } from "./api/client";
+import { HomeLandingPage } from "./pages/HomeLandingPage";
 import { PatientPortalPage } from "./pages/PatientPortalPage";
 import { StaffDashboardPage } from "./pages/StaffDashboardPage";
 import type { HealthStatus } from "./types/api";
@@ -56,8 +57,9 @@ export default function App() {
 
         <nav className="nav-links" aria-label={ui.nav.patientPortal}>
           <NavLink to="/" end>
-            {ui.nav.patientPortal}
+            Home
           </NavLink>
+          <NavLink to="/patient">{ui.nav.patientPortal}</NavLink>
           <NavLink to="/staff">{ui.nav.staffDashboard}</NavLink>
           <span
             className={`status-pill ${
@@ -77,8 +79,9 @@ export default function App() {
 
       <main className="main-container">
         <Routes>
+          <Route path="/" element={<HomeLandingPage />} />
           <Route
-            path="/"
+            path="/patient"
             element={
               <PatientPortalPage
                 locale={patientLocale}
@@ -87,6 +90,7 @@ export default function App() {
             }
           />
           <Route path="/staff" element={<StaffDashboardPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
     </div>
